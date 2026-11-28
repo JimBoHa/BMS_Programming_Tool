@@ -25,6 +25,15 @@ Changes identify the priority, its old and new values, and whether it was releas
 A command with a numeric value of zero still occupies its slot. Review any incomplete
 read or failed quality check before interpreting the comparison.
 
+For a verified Johnson Controls controller, the same read also checks the
+**Restore Command Priority** setting on each identified input. The table shows
+which priorities are selected for restoration after a power failure and flags
+active priorities outside that setting. After a download, compare a fresh
+reading with the baseline to verify the commands actually present. A controller
+can report its current priorities even when it cannot report this optional
+setting. Older saved reports retain their original evidence.
+[Controller Tool Help, Multistate Value Attributes](https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/Controller-Tool-Help/16.0.1/Multistate-Value-Object/Multistate-Value-Attributes)
+
 The input list comes from exposed, commandable root analog, binary and multistate
 network inputs in the native File3 application. Unclassified root inputs are listed
 separately. A priority array records a value and priority. Identifying the supervisor

@@ -127,7 +127,27 @@ def valid_slot(kind, slot):
     return slot.get("type") == tag.get(kind) and valid_input_value(kind, slot["value"])
 
 
-def observe_point(expected, result, target, config):
+def power_failure_setting(property_row):
+    bits = property_row.get("value")
+    if property_row.get("status") != "ok":
+        return {
+            "status": "unavailable",
+            "reason": property_row.get("error") or property_row.get("status") or "missing",
+        }
+    if (
+        property_row.get("datatype") != "BitString"
+        or not isinstance(bits, list)
+        or len(bits) != 16
+        or not all(type(bit) in (int, bool) and bit in (0, 1) for bit in bits)
+    ):
+        return {
+            "status": "unavailable",
+            "reason": "Expected a 16-bit Restore Command Priority setting.",
+        }
+    return {"status": "read", "selected": [i for i, bit in enumerate(bits, 1) if bit]}
+
+
+def observe_point(expected, result, target, config, *, read_restart_setting=False):
     point = {
         **expected,
         "verified": False,
@@ -171,6 +191,8 @@ def observe_point(expected, result, target, config):
             point["values"][key] = row["value"]
         else:
             point["unavailable"][key] = row.get("status", "missing")
+    if read_restart_setting:
+        point["power_failure_setting"] = power_failure_setting(props.get("721", {}))
     v = point["values"]
     kind = expected["object"].split(",", 1)[0]
     for key in ("present-value", "relinquish-default"):
@@ -231,6 +253,13 @@ def compare_points(before, after):
                 if key not in ("priority-array", "object-name")
                 and encoded(old[key]) != encoded(new[key])
             ]
+            previous = original.get("power_failure_setting", {})
+            present = current.get("power_failure_setting", {})
+            if (
+                previous.get("status") == present.get("status") == "read"
+                and previous["selected"] != present["selected"]
+            ):
+                row["changed_fields"].append("power-failure restore setting")
             row["status"] = "changed" if row["priority_changes"] else "unchanged"
         changes.append(row)
     return changes
@@ -389,14 +418,20 @@ class NetworkInputReports:
                     "The controller application identity changed since the baseline reading."
                 )
             points = []
+            read_restart_setting = opening.get("vendor-identifier") == 5
+            properties = [*PROPERTIES, "721"] if read_restart_setting else list(PROPERTIES)
             for p in page:
                 if native.bacnet.require() is not app or native.bacnet.config != config:
                     raise ValueError("The field interface changed during network input inspection.")
                 native.phase("reading network input " + p["object"])
                 result = await self.workspace.properties(
-                    **target, object_ids=[p["object"]], properties=list(PROPERTIES)
+                    **target, object_ids=[p["object"]], properties=properties
                 )
-                points.append(observe_point(p, result, target, config))
+                points.append(
+                    observe_point(
+                        p, result, target, config, read_restart_setting=read_restart_setting
+                    )
+                )
             closing = await verify_device()
             if opening != closing:
                 raise ValueError(

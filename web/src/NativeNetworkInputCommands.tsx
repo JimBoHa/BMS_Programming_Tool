@@ -17,6 +17,9 @@ import {
 } from "./nativeSnapshotRestoreContract";
 
 type Slot = { type: string; value: unknown };
+type PowerFailureSetting =
+  | { status: "read"; selected: number[] }
+  | { status: "unavailable"; reason: string };
 type SourceKind = "native-backup" | "controller-file";
 type CommandSource = Pick<
   SnapshotRestoreArchive,
@@ -28,6 +31,7 @@ type Input = {
   verified: boolean;
   values: Record<string, unknown> & { "priority-array"?: Slot[] };
   unavailable: Record<string, string>;
+  power_failure_setting?: PowerFailureSetting;
 };
 type Change = {
   object: string;
@@ -85,14 +89,23 @@ function valueLabel(value: unknown): string {
   return "Unavailable";
 }
 
-function activePriorities(point: Input) {
+function commandSlots(point: Input) {
   const slots = point.values["priority-array"];
   if (
     !Array.isArray(slots) ||
     slots.length !== 16 ||
-    "priority-array" in point.unavailable
+    "priority-array" in point.unavailable ||
+    !slots.every(
+      (slot) => slot && typeof slot.type === "string" && "value" in slot,
+    )
   )
-    return "Incomplete reading";
+    return undefined;
+  return slots;
+}
+
+function activePriorities(point: Input) {
+  const slots = commandSlots(point);
+  if (!slots) return "Incomplete reading";
   return (
     slots
       .flatMap((slot, i) =>
@@ -101,6 +114,46 @@ function activePriorities(point: Input) {
           : ["P" + (i + 1) + " " + valueLabel(slot.value)],
       )
       .join(", ") || "All released"
+  );
+}
+
+function validSetting(setting?: PowerFailureSetting) {
+  if (setting === undefined) return true;
+  if (setting?.status === "unavailable")
+    return typeof setting.reason === "string";
+  return (
+    setting?.status === "read" &&
+    Array.isArray(setting.selected) &&
+    setting.selected.every(
+      (priority, i, list) =>
+        Number.isInteger(priority) &&
+        priority >= 1 &&
+        priority <= 16 &&
+        (i === 0 || list[i - 1] < priority),
+    )
+  );
+}
+
+function powerFailureLabel(point: Input) {
+  const setting = point.power_failure_setting;
+  if (!setting) return "No setting recorded";
+  if (setting.status === "unavailable")
+    return "Unavailable · " + setting.reason;
+  const format = (priorities: number[]) =>
+    priorities.map((n) => "P" + n).join(", ");
+  const active = point.verified ? commandSlots(point) : undefined;
+  const outside = active?.flatMap((slot, i) =>
+    slot.type !== "null" && !setting.selected.includes(i + 1) ? [i + 1] : [],
+  );
+  return (
+    <>
+      {setting.selected.length
+        ? format(setting.selected) + " selected"
+        : "None selected"}
+      {outside?.length ? (
+        <div>{format(outside)} active outside this setting</div>
+      ) : null}
+    </>
   );
 }
 
@@ -140,6 +193,7 @@ function validRows(r: Report) {
       typeof p.name === "string" &&
       typeof p.verified === "boolean" &&
       p.values &&
+      validSetting(p.power_failure_setting) &&
       p.unavailable &&
       typeof p.unavailable === "object",
   );
@@ -341,6 +395,9 @@ export function NativeNetworkInputCommands({
     }
   }
   const r = doc?.data;
+  const showPowerFailureSetting = r?.points.some(
+    (p) => p.power_failure_setting,
+  );
   return (
     <details
       ref={details}
@@ -443,13 +500,25 @@ export function NativeNetworkInputCommands({
                 aria-label="Controller input priorities"
               >
                 <table>
-                  <caption>Recorded {r.finished_at}</caption>
+                  <caption>
+                    Recorded {r.finished_at}
+                    {showPowerFailureSetting && (
+                      <div>
+                        The power-failure setting shows which priorities the
+                        controller is configured to restore. Verify active
+                        commands again after a download.
+                      </div>
+                    )}
+                  </caption>
                   <thead>
                     <tr>
                       <th>Network input</th>
                       <th>Present value</th>
                       <th>Default</th>
                       <th>Active priorities</th>
+                      {showPowerFailureSetting && (
+                        <th>Power-failure setting</th>
+                      )}
                       <th>Verification</th>
                     </tr>
                   </thead>
@@ -466,6 +535,11 @@ export function NativeNetworkInputCommands({
                           <td>{valueLabel(p.values["present-value"])}</td>
                           <td>{valueLabel(p.values["relinquish-default"])}</td>
                           <td>{activePriorities(p)}</td>
+                          {showPowerFailureSetting && (
+                            <td className="input-restore-setting">
+                              {powerFailureLabel(p)}
+                            </td>
+                          )}
                           <td>
                             {resultLabel(p, change)}
                             {Array.isArray(p.values["status-flags"]) &&

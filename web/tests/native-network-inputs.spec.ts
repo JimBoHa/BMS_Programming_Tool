@@ -75,6 +75,9 @@ test("inspect, compare and reopen network input priorities in the restore workfl
             name: "Room target",
             verified: true,
             unavailable: {},
+            power_failure_setting: compared
+              ? { status: "unavailable", reason: "property: unknown-property" }
+              : { status: "read", selected: [16] },
             values: {
               "present-value": compared ? 21 : 0,
               "relinquish-default": 21,
@@ -135,8 +138,15 @@ test("inspect, compare and reopen network input priorities in the restore workfl
   expect(field).toHaveLength(0);
   await section.getByRole("button", { name: "Read network inputs" }).click();
   await expect(section.getByRole("table")).toContainText("P8 0");
+  await expect(section.getByRole("table")).toContainText("P16 selected");
+  await expect(section.getByRole("table")).toContainText(
+    "P8 active outside this setting",
+  );
   await section.getByRole("button", { name: "Compare with baseline" }).click();
   await expect(section.getByRole("table")).toContainText("P8 0 → Released");
+  await expect(section.getByRole("table")).toContainText(
+    "Unavailable · property: unknown-property",
+  );
   await expect(section.getByRole("table")).toContainText(
     "Other changes: present-value",
   );

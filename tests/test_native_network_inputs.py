@@ -12,7 +12,15 @@ from bacpypes3.app import Application
 from bacpypes3.basetypes import DateTime, PriorityArray, PriorityValue, Reliability, StatusFlags
 from bacpypes3.constructeddata import Any
 from bacpypes3.object import FileObject
-from bacpypes3.primitivedata import Boolean, CharacterString, Null, ObjectIdentifier, Real, Unsigned
+from bacpypes3.primitivedata import (
+    BitString,
+    Boolean,
+    CharacterString,
+    Null,
+    ObjectIdentifier,
+    Real,
+    Unsigned,
+)
 from bms_tool.app import create_app
 from bms_tool.native_network_inputs import compare_points, observe_point, root_network_inputs
 
@@ -120,6 +128,45 @@ def test_bad_quality_or_malformed_data_never_confirms_commands(key, bad):
     assert compare_points([good], [recorded])[0]["status"] == "unverified"
 
 
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"status": "native_error", "error": "property: unknown-property"},
+        {"status": "ok", "datatype": "OctetString", "value": [0] * 16},
+        {"status": "ok", "datatype": "BitString", "value": [1] * 15},
+        {"status": "ok", "datatype": "BitString", "value": [0] * 15 + ["1"]},
+        {},
+    ],
+)
+def test_optional_restart_setting_preserves_command_observation(row):
+    expected, raw = observation()
+    props = raw["objects"][0]["properties"]
+    props["721"] = row
+    found = observe_point(expected, raw, {}, {}, read_restart_setting=True)
+    assert found["verified"] and found["power_failure_setting"]["status"] == "unavailable"
+    assert "power_failure_setting" not in observe_point(expected, raw, {}, {})
+    props["object-name"]["value"] = "Different input"
+    assert "power_failure_setting" not in observe_point(
+        expected, raw, {}, {}, read_restart_setting=True
+    )
+
+
+def test_comparing_restart_settings_preserves_older_observations():
+    expected, raw = observation()
+    older = observe_point(expected, raw, {}, {})
+    props = raw["objects"][0]["properties"]
+    props["721"] = {"status": "ok", "datatype": "BitString", "value": [0] * 16}
+    first = observe_point(expected, raw, {}, {}, read_restart_setting=True)
+    assert first["power_failure_setting"] == {"status": "read", "selected": []}
+    props["721"]["value"] = [1] + [0] * 14 + [1]
+    second = observe_point(expected, raw, {}, {}, read_restart_setting=True)
+    assert second["power_failure_setting"]["selected"] == [1, 16]
+    assert not compare_points([older], [second])[0]["changed_fields"]
+    assert compare_points([first], [second])[0]["changed_fields"] == [
+        "power-failure restore setting"
+    ]
+
+
 @pytest.mark.parametrize("routed", [False, True])
 @pytest.mark.parametrize("source_kind", ["native-backup", "controller-file"])
 async def test_live_read_and_persistent_comparison(
@@ -181,6 +228,7 @@ async def test_live_read_and_persistent_comparison(
             "reliability": Reliability(0),
             "out-of-service": Boolean(False),
             "status-flags": StatusFlags([0] * 4),
+            "721": BitString([0] * 7 + [1] + [0] * 8),
         }[prop]
         await peer.response(
             ReadPropertyACK(
@@ -249,6 +297,7 @@ async def test_live_read_and_persistent_comparison(
         before = first.json()
         assert before["selection"].get("source_kind", "native-backup") == source_kind
         assert before["points"][0]["verified"], before["points"][0]["unavailable"]
+        assert before["points"][0]["power_failure_setting"] == {"status": "read", "selected": [8]}
         assert before["points"][0]["values"]["priority-array"][7] == {"type": "real", "value": 0.0}
         command[0] = None
         options.update(operation_id="compare-network-inputs", baseline_id=before["id"])

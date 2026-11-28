@@ -15,6 +15,19 @@
   letter-spacing: normal;
   text-transform: none;
 }
+.network-input-table .input-restore-setting {
+  min-width: 9rem;
+  overflow-wrap: normal;
+}
+@media (max-width: 600px) {
+  .network-input-table th[scope="row"] {
+    position: sticky;
+    top: auto;
+    left: 0;
+    z-index: 1;
+    color: #435e68;
+  }
+}
 .native-snapshot-restore .restore-confirmation {
   flex-direction: row;
   align-items: flex-start;
