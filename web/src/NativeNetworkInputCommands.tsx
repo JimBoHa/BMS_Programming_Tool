@@ -37,6 +37,7 @@ type Change = {
   object: string;
   status: string;
   changed_fields: string[];
+  previous_state_text?: string[];
   priority_changes: { priority: number; before: Slot; after: Slot }[];
 };
 type Report = {
@@ -72,8 +73,18 @@ type Saved = {
 const base = "/bacnet/controller/native-application/network-inputs";
 const pageSize = 16;
 
-function valueLabel(value: unknown): string {
+function valueLabel(value: unknown, stateText?: unknown): string {
   if (value === null) return "Released";
+  if (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    Array.isArray(stateText)
+  ) {
+    const label = stateText[value - 1];
+    if (typeof label === "string" && label.trim())
+      return label + " (" + value + ")";
+  }
   if (
     typeof value === "number" ||
     typeof value === "boolean" ||
@@ -111,7 +122,12 @@ function activePriorities(point: Input) {
       .flatMap((slot, i) =>
         slot.type === "null"
           ? []
-          : ["P" + (i + 1) + " " + valueLabel(slot.value)],
+          : [
+              "P" +
+                (i + 1) +
+                " " +
+                valueLabel(slot.value, point.values["state-text"]),
+            ],
       )
       .join(", ") || "All released"
   );
@@ -131,6 +147,15 @@ function validSetting(setting?: PowerFailureSetting) {
         priority <= 16 &&
         (i === 0 || list[i - 1] < priority),
     )
+  );
+}
+
+function validStateText(labels: unknown, object: string) {
+  return (
+    labels === undefined ||
+    (object.startsWith("multi-state-value,") &&
+      Array.isArray(labels) &&
+      labels.every((label) => typeof label === "string"))
   );
 }
 
@@ -173,9 +198,9 @@ function resultLabel(point: Input, change?: Change) {
         "P" +
         c.priority +
         " " +
-        valueLabel(c.before.value) +
+        valueLabel(c.before.value, change.previous_state_text) +
         " → " +
-        valueLabel(c.after.value),
+        valueLabel(c.after.value, point.values["state-text"]),
     )
     .join(", ");
 }
@@ -193,6 +218,7 @@ function validRows(r: Report) {
       typeof p.name === "string" &&
       typeof p.verified === "boolean" &&
       p.values &&
+      validStateText(p.values["state-text"], p.object) &&
       validSetting(p.power_failure_setting) &&
       p.unavailable &&
       typeof p.unavailable === "object",
@@ -206,6 +232,7 @@ function validRows(r: Report) {
       (item, index) =>
         item &&
         item.object === r.points[index].object &&
+        validStateText(item.previous_state_text, item.object) &&
         ["unchanged", "changed", "unverified"].includes(item.status) &&
         Array.isArray(item.changed_fields) &&
         Array.isArray(item.priority_changes) &&
@@ -532,8 +559,18 @@ export function NativeNetworkInputCommands({
                             <br />
                             <small>{p.object}</small>
                           </th>
-                          <td>{valueLabel(p.values["present-value"])}</td>
-                          <td>{valueLabel(p.values["relinquish-default"])}</td>
+                          <td>
+                            {valueLabel(
+                              p.values["present-value"],
+                              p.values["state-text"],
+                            )}
+                          </td>
+                          <td>
+                            {valueLabel(
+                              p.values["relinquish-default"],
+                              p.values["state-text"],
+                            )}
+                          </td>
                           <td>{activePriorities(p)}</td>
                           {showPowerFailureSetting && (
                             <td className="input-restore-setting">

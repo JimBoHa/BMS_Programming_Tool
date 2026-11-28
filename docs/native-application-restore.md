@@ -25,6 +25,11 @@ Changes identify the priority, its old and new values, and whether it was releas
 A command with a numeric value of zero still occupies its slot. Review any incomplete
 read or failed quality check before interpreting the comparison.
 
+After reading the command priorities, the tool checks each verified multistate
+input for its state names. The present value, default and active priorities show
+the reported name beside the numeric value. Each side of a priority change uses
+the names recorded in that reading. A missing name leaves the numeric value visible.
+
 For a verified Johnson Controls controller, the same read also checks the
 **Restore Command Priority** setting on each identified input. The table shows
 which priorities are selected for restoration after a power failure and flags

@@ -22,7 +22,12 @@ from bacpypes3.primitivedata import (
     Unsigned,
 )
 from bms_tool.app import create_app
-from bms_tool.native_network_inputs import compare_points, observe_point, root_network_inputs
+from bms_tool.native_network_inputs import (
+    add_state_text,
+    compare_points,
+    observe_point,
+    root_network_inputs,
+)
 
 from .test_controller_application import encoded, native_record
 from .test_native_applications import native_link as native_link  # noqa: F401
@@ -99,6 +104,95 @@ def observation():
         ],
     }
     return point, raw
+
+
+def multistate_observation():
+    point, raw = observation()
+    point.update(object="multi-state-value,7", name="Operating mode")
+    obj = raw["objects"][0]
+    obj["object"] = point["object"]
+    props = obj["properties"]
+    props["object-name"]["value"] = point["name"]
+    props["present-value"]["value"] = 1
+    props["relinquish-default"]["value"] = 2
+    props["priority-array"]["value"][7] = {"type": "unsigned", "value": 1}
+    return point, raw
+
+
+@pytest.mark.parametrize(
+    "state_text",
+    [
+        {"status": "ok", "value": ["Ventilate", "", "Idle"]},
+        {"status": "ok", "value": []},
+        {"status": "ok", "value": ["Run", None]},
+        {"status": "ok", "value": "Run"},
+        {"status": "native_error", "error": "unknown-property"},
+        {},
+    ],
+)
+def test_slot_verification_survives_unavailable_state_labels(state_text):
+    point, raw = multistate_observation()
+    observed = observe_point(point, raw, {}, {})
+    raw["objects"][0]["properties"]["state-text"] = state_text
+    add_state_text(observed, raw, {}, {})
+    assert observed["verified"]
+    expected = ["Ventilate", "", "Idle"]
+    assert observed["values"].get("state-text") == (
+        expected if state_text.get("value") == expected else None
+    )
+    assert observed["values"]["priority-array"][7] == {"type": "unsigned", "value": 1}
+
+
+@pytest.mark.parametrize("mismatch", ["route", "interface", "device", "object", "name", "timeout"])
+def test_optional_state_read_cannot_replace_or_invalidate_verified_commands(mismatch):
+    point, raw = multistate_observation()
+    observed = observe_point(point, raw, {}, {})
+    original = copy.deepcopy(observed)
+    obj = raw["objects"][0]
+    obj["properties"]["state-text"] = {"status": "ok", "value": ["Ready", "Idle"]}
+    if mismatch == "route":
+        raw["target"] = {"address": "different"}
+    elif mismatch == "interface":
+        raw["connector_config"] = {"instance": 9}
+    elif mismatch == "device":
+        raw["identity_verified"] = False
+    elif mismatch == "object":
+        obj["object"] = "multi-state-value,8"
+    elif mismatch == "name":
+        obj["properties"]["object-name"]["value"] = "Different input"
+    else:
+        raw = {"target": {}, "connector_config": {}, "errors": ["Read timed out"]}
+    add_state_text(observed, raw, {}, {})
+    assert observed == original and observed["verified"]
+
+
+def test_each_side_of_a_state_comparison_owns_its_labels():
+    point, raw = multistate_observation()
+    props = raw["objects"][0]["properties"]
+    older = observe_point(point, raw, {}, {})
+    props["state-text"] = {"status": "ok", "value": ["Automatic", "Idle"]}
+    before = observe_point(point, raw, {}, {})
+    add_state_text(before, raw, {}, {})
+    props["state-text"] = {"status": "ok", "value": ["Ready", "Standby"]}
+    props["priority-array"]["value"] = [
+        {"type": "unsigned", "value": 2} if i == 7 else slot
+        for i, slot in enumerate(props["priority-array"]["value"])
+    ]
+    after = observe_point(point, raw, {}, {})
+    add_state_text(after, raw, {}, {})
+    (change,) = compare_points([before], [after])
+    assert change["previous_state_text"] == ["Automatic", "Idle"]
+    assert after["values"]["state-text"] == ["Ready", "Standby"]
+    assert change["changed_fields"] == ["state-text"]
+    assert change["priority_changes"][0]["before"]["value"] == 1
+    assert change["priority_changes"][0]["after"]["value"] == 2
+    (legacy_change,) = compare_points([older], [after])
+    assert "previous_state_text" not in legacy_change and not legacy_change["changed_fields"]
+    props["object-name"]["value"] = "Different input"
+    rejected = observe_point(point, raw, {}, {})
+    props["object-name"]["value"] = point["name"]
+    add_state_text(rejected, raw, {}, {})
+    assert not rejected["verified"] and "state-text" not in rejected["values"]
 
 
 @pytest.mark.parametrize(

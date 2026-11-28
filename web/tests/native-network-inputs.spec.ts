@@ -50,6 +50,11 @@ test("inspect, compare and reopen network input priorities in the restore workfl
       );
       const active = { type: "real", value: 0 };
       if (!compared) slots[7] = active;
+      const modeSlots = Array.from({ length: 16 }, (_, i) =>
+        i === 14
+          ? { type: "unsigned", value: compared ? 2 : 1 }
+          : { type: "null", value: null },
+      );
       const id = compared ? next : baseline;
       const report = {
         profile: "native-network-input-commands/1",
@@ -66,7 +71,7 @@ test("inspect, compare and reopen network input priorities in the restore workfl
           scope: "root-exposed-commandable-file-3",
         },
         finished_at: "2026-01-01T10:00:00Z",
-        input_count: 1,
+        input_count: 2,
         unclassified_root_inputs: [],
         baseline_id: compared ? baseline : null,
         points: [
@@ -84,6 +89,20 @@ test("inspect, compare and reopen network input priorities in the restore workfl
               "priority-array": slots,
             },
           },
+          {
+            object: "multi-state-value,12",
+            name: "Operating mode",
+            verified: true,
+            unavailable: {},
+            values: {
+              "present-value": compared ? 2 : 1,
+              "relinquish-default": 3,
+              "priority-array": modeSlots,
+              "state-text": compared
+                ? ["Ready", "Standby", ""]
+                : ["Automatic", "Idle", ""],
+            },
+          },
         ],
         comparison: compared
           ? [
@@ -94,6 +113,19 @@ test("inspect, compare and reopen network input priorities in the restore workfl
                   { priority: 8, before: active, after: slots[7] },
                 ],
                 changed_fields: ["present-value"],
+              },
+              {
+                object: "multi-state-value,12",
+                status: "changed",
+                priority_changes: [
+                  {
+                    priority: 15,
+                    before: { type: "unsigned", value: 1 },
+                    after: modeSlots[14],
+                  },
+                ],
+                previous_state_text: ["Automatic", "Idle", ""],
+                changed_fields: ["present-value", "state-text"],
               },
             ]
           : null,
@@ -109,8 +141,8 @@ test("inspect, compare and reopen network input priorities in the restore workfl
             finished_at: "2026-01-01T10:00:00Z",
             offset: 0,
             limit: 16,
-            verified: 1,
-            points: 1,
+            verified: 2,
+            points: 2,
           })),
       );
     } else raw = readings.get(url.split("/").at(-1)!)!;
@@ -139,11 +171,21 @@ test("inspect, compare and reopen network input priorities in the restore workfl
   await section.getByRole("button", { name: "Read network inputs" }).click();
   await expect(section.getByRole("table")).toContainText("P8 0");
   await expect(section.getByRole("table")).toContainText("P16 selected");
+  const mode = section.getByRole("row", { name: /Operating mode/ });
+  await expect(
+    mode.getByRole("cell", { name: "Automatic (1)", exact: true }),
+  ).toBeVisible();
+  await expect(
+    mode.getByRole("cell", { name: "3", exact: true }),
+  ).toBeVisible();
+  await expect(mode).toContainText("P15 Automatic (1)");
   await expect(section.getByRole("table")).toContainText(
     "P8 active outside this setting",
   );
   await section.getByRole("button", { name: "Compare with baseline" }).click();
   await expect(section.getByRole("table")).toContainText("P8 0 → Released");
+  await expect(mode).toContainText("P15 Standby (2)");
+  await expect(mode).toContainText("P15 Automatic (1) → Standby (2)");
   await expect(section.getByRole("table")).toContainText(
     "Unavailable · property: unknown-property",
   );
