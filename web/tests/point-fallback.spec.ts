@@ -119,12 +119,34 @@ test("review and verify a named fallback while its higher priority command remai
       panel.getByText("Readback default Low load. Field input Maintenance."),
     ).toBeVisible();
     await expect(
+      panel.getByText(/Default Low load\. Field input Maintenance/),
+    ).toBeVisible();
+    await expect(
+      panel.getByText(/Default Automatic\. Field input Maintenance/),
+    ).toHaveCount(0);
+    await expect(
       panel.getByText("Active commands P15 Maintenance"),
     ).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     const last = panel.getByRole("button", { name: "Open last change" });
+    const earlierError = "The first readback timed out.";
+    await page.route("**/api/bacnet/point-default/history", async (route) => {
+      const response = await route.fetch();
+      const [saved] = await response.json();
+      expect(saved.status).toBe("verified");
+      await route.fulfill({
+        response,
+        json: [{ ...saved, error: earlierError, error_is_historical: true }],
+      });
+    });
     await last.focus();
     await last.press("Enter");
+    const earlier = panel.getByText("Earlier attempt", { exact: true });
+    await expect(earlier).toBeVisible();
+    await expect(panel.getByText(earlierError)).toBeHidden();
+    await earlier.focus();
+    await earlier.press("Enter");
+    await expect(panel.getByText(earlierError)).toBeVisible();
     await expect(
       panel.getByText("Default verified", { exact: true }),
     ).toBeVisible();

@@ -182,9 +182,36 @@ async def test_missing_ack_is_reconciled_after_restart_without_replay(tmp_path):
         peer.response = "silent"
         first = await service.apply(r)
         assert first["status"] == "uncertain"
+        assert first["error"] and not first["error_is_historical"]
         restarted = PointFallbacks(service.path, service.store)
         seen = await restarted.verify(r)
         assert seen["status"] == "requested-value-observed" and seen["after"]["default"] == 2
+        assert seen["error_is_historical"] and seen["error"] == first["error"]
+        assert len(peer.writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_confirmed_write_retains_an_earlier_readback_failure(tmp_path, monkeypatch):
+    async with connected(tmp_path) as (peer, service, target):
+        receipt = await review(service, target)
+        original_snapshot = service.snapshot
+
+        async def interrupted_after_write(session, options):
+            if peer.writes:
+                raise TimeoutError("Initial readback timed out")
+            return await original_snapshot(session, options)
+
+        monkeypatch.setattr(service, "snapshot", interrupted_after_write)
+        interrupted = await service.apply(receipt)
+        assert interrupted["acknowledged"] and interrupted["status"] == "uncertain"
+        assert not interrupted["error_is_historical"]
+
+        reopened = PointFallbacks(service.path, service.store)
+        checked = await reopened.verify(receipt)
+        assert checked["status"] == "verified" and checked["command_slots_preserved"]
+        assert checked["error_is_historical"] and checked["error"] == interrupted["error"]
+        assert reopened.history(target) == [checked]
+        assert await reopened.verify(receipt) == checked
         assert len(peer.writes) == 1
 
 
@@ -196,7 +223,10 @@ async def test_device_rejection_and_expired_review(tmp_path):
             await PointFallbacks(service.path, service.store).apply(r)
         r = await review(service, target)
         peer.response = "reject"
-        assert (await service.apply(r))["status"] == "rejected"
+        result = await service.apply(r)
+        assert (
+            result["status"] == "rejected" and result["error"] and not result["error_is_historical"]
+        )
         assert peer.fallback == 1 and len(peer.writes) == 1
 
 
