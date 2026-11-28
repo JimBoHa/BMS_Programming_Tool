@@ -92,6 +92,11 @@ four-byte typed identities: the root native object header and the root Device
 Object_Identifier property. It does not search and replace numbers or rewrite
 peer identifiers. Gzip output receives a regenerated CRC32 and size trailer.
 
+The format 62/62 reader can recover an Analog Value's Restore Command Priority
+mask from the saved parameter directory. Each of its sixteen bits belongs to
+one command priority. The effective application preserves their order and
+values. Field transfer of an omitted property has a separate datatype check.
+
 Saved parameters are merged using the captured parameter directory's native
 class, object selector, property, storage type and offset. The compiler validates
 slot bounds, overlap, complete dynamic storage coverage and per-value checksums.

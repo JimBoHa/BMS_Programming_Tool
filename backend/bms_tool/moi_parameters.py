@@ -26,6 +26,7 @@ from bacpypes3.primitivedata import (
 
 from .moi_identity import MoiIdentity, sha
 from .mstp import header_crc
+from .native_command_restore import command_restore_mask
 
 # Native storage types, independent of product code and expansion count.
 STORAGE = {
@@ -153,7 +154,10 @@ class ParameterApplication:
                     number = int.from_bytes(payload, "big", signed=kind is Integer)
                     value = _encode([*kind(number).encode(), ClosingTag(2)])
             elif flags == 0x4F:
-                value = _inline(row[12:-2], datatype)
+                if pid == 721 and datatype == 8:
+                    value = command_restore_mask(app, record, oid, row[12:-2])
+                else:
+                    value = _inline(row[12:-2], datatype)
             else:
                 raise ValueError("Unsupported saved parameter storage flags.")
             # Binary Change_Of_State_Time is a read-only runtime timestamp.
