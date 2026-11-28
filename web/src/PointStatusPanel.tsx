@@ -9,6 +9,7 @@ import {
   type JsonDocument,
 } from "./api";
 import { AccumulatorPrescalePanel } from "./AccumulatorPrescalePanel";
+import { PointFallbackEditor } from "./PointFallbackEditor";
 type Diagnostic = {
   envelope: Blob | null;
   core: Blob;
@@ -693,6 +694,32 @@ export function PointStatusPanel({
           </details>
         </div>
       )}
+      {connected &&
+        !busy &&
+        report?.identity_verified &&
+        report.target.address === address.trim() &&
+        report.target.device === device.trim() &&
+        (report.target.router || "") === router.trim() &&
+        (report.target.dnet ?? null) === (dnet.trim() ? Number(dnet) : null) &&
+        report.objects.some(
+          (o: any) =>
+            o.identity_verified && /^multi-state-value,\d+$/.test(o.object),
+        ) && (
+          <PointFallbackEditor
+            key={report.id + defaultsKey + formKey}
+            target={report.target}
+            choices={report.objects
+              .filter(
+                (o: any) =>
+                  o.identity_verified &&
+                  /^multi-state-value,\d+$/.test(o.object),
+              )
+              .map((o: any) => ({
+                object: o.object,
+                name: o.properties["object-name"]?.value || o.object,
+              }))}
+          />
+        )}
       <AccumulatorPrescalePanel nativeReport={report} />
     </section>
   );

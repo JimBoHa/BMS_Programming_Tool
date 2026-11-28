@@ -33,3 +33,25 @@ Prior behavior remains available: Connect's generic Read property retrieves one 
 Validation uses independently authored literal replies over real direct/routed local UDP, API sessions and actual Chromium exports, including malformed native quality, optional native errors, unknown enums, priority Null/signed zero, cancellation and shared Schedule regressions. No site devices or credentials are used.
 
 Per-property receipts also retain [owned dispatch and reply diagnostics](property-dispatch-diagnostics.md). Local handoff timing does not establish socket transmission or device processing latency.
+
+## Change a named multistate fallback
+
+Open a controller, choose **Points & I/O → Detailed point evidence** and read
+the selected Multi-state Value. Expand **Change a multistate fallback** and
+choose the point. **Read current fallback** shows the controller's state names,
+the current input and the active command priorities. The fallback takes effect
+when all 16 priority slots are clear.
+
+Choose a new state and select **Review fallback change**. Review the controller,
+point and old and new states. **Apply fallback to controller** sends one standard
+BACnet WriteProperty request for `relinquish-default`. BMS Studio rereads the
+device identity, point, priority array and default. A changed target, stale
+review or changed command before dispatch requires a fresh review.
+
+**Open last change** retrieves the locally saved receipt. Use **Verify existing
+change** if communication was interrupted. Verification reads the point without
+resending the write. The receipt distinguishes a device rejection, a confirmed
+write, a value observed after a missed reply and a concurrent command change.
+To restore the original default, select its recorded state in a new review.
+For devices with a separate saved configuration, verify that copy before
+claiming the setting will survive a restart.
