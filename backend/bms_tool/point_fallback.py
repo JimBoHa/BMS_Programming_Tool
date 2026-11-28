@@ -214,7 +214,15 @@ class PointFallbacks:
 
     @staticmethod
     def _public(data):
-        return {k: v for k, v in data.items() if k != "generation"}
+        receipt = {k: v for k, v in data.items() if k != "generation"}
+        if receipt.get("error"):
+            receipt["error_is_historical"] = bool(receipt.get("after")) and receipt["status"] in {
+                "verified",
+                "requested-value-observed",
+                "requested-value-observed-priorities-changed",
+                "original-value-observed",
+            }
+        return receipt
 
     def _transition(self, data, prior, status, **updates):
         changed = {**data, **updates, "status": status}

@@ -22,6 +22,7 @@ type Receipt = {
   after?: Reading;
   requested: number;
   error?: string;
+  error_is_historical?: boolean;
 };
 type Choice = { object: string; name: string };
 const base = "/bacnet/point-default/";
@@ -134,9 +135,9 @@ export function PointFallbackEditor({
       }
     }
   }
-  const prior = reading?.reading || change?.before;
-  const activeCommands = prior?.commands.flatMap((value, index) =>
-    value == null ? [] : [`P${index + 1} ${prior.states[value - 1]}`],
+  const observation = reading?.reading || change?.after || change?.before;
+  const activeCommands = observation?.commands.flatMap((value, index) =>
+    value == null ? [] : [`P${index + 1} ${observation.states[value - 1]}`],
   );
   return (
     <details className="nested" aria-label="Multistate fallback setting">
@@ -177,11 +178,11 @@ export function PointFallbackEditor({
           Open last change
         </button>
       </div>
-      {prior && (
+      {observation && (
         <p>
-          {prior.identity.name} · {prior.identity.point_name}. Default{" "}
-          {prior.states[prior.default - 1]}. Field input{" "}
-          {prior.states[prior.value - 1]}.
+          {observation.identity.name} · {observation.identity.point_name}.
+          Default {observation.states[observation.default - 1]}. Field input{" "}
+          {observation.states[observation.value - 1]}.
         </p>
       )}
       {activeCommands && (
@@ -246,7 +247,15 @@ export function PointFallbackEditor({
               persistence requires a saved configuration check.
             </p>
           )}
-          {change.error && <p>{change.error}</p>}
+          {change.error &&
+            (change.error_is_historical ? (
+              <details>
+                <summary>Earlier attempt</summary>
+                <p>{change.error}</p>
+              </details>
+            ) : (
+              <p>{change.error}</p>
+            ))}
         </div>
       )}
       {busy && <p role="status">Checking the selected controller…</p>}

@@ -52,6 +52,11 @@ review or changed command before dispatch requires a fresh review.
 change** if communication was interrupted. Verification reads the point without
 resending the write. The receipt distinguishes a device rejection, a confirmed
 write, a value observed after a missed reply and a concurrent command change.
+After a successful reconciliation, open **Earlier attempt** to see the original
+communication error. An unresolved readback or controller rejection displays its
+error directly. When a receipt has a readback, the displayed default, input and
+active priorities come from that reading. The change summary retains the
+reviewed old and new states.
 To restore the original default, select its recorded state in a new review.
 For devices with a separate saved configuration, verify that copy before
 claiming the setting will survive a restart.
