@@ -147,43 +147,59 @@ def power_failure_setting(property_row):
     return {"status": "read", "selected": [i for i, bit in enumerate(bits, 1) if bit]}
 
 
-def observe_point(expected, result, target, config, *, read_restart_setting=False):
-    point = {
-        **expected,
-        "verified": False,
-        "values": {},
-        "unavailable": {},
-        "finished_at": result.get("finished_at"),
-    }
+def matching_input_properties(expected, result, target, config):
     objects = result.get("objects", [])
     if result.get("target") != target or result.get("connector_config") != config:
-        point["unavailable"]["identity"] = (
-            "The field response belongs to a different route or interface."
-        )
-        return point
+        return {}, {"identity": "The field response belongs to a different route or interface."}
     if result.get("identity_verified") is not True:
         details = " ".join(str(e) for e in result.get("errors", [])[:3])
-        point["unavailable"]["identity"] = (
-            "The responding Device could not be verified. " + details
-        ).strip()
-        return point
+        return {}, {"identity": ("The responding Device could not be verified. " + details).strip()}
     if (
         len(objects) != 1
         or objects[0].get("object") != expected["object"]
         or objects[0].get("identity_verified") is not True
     ):
-        point["unavailable"]["identity"] = (
-            "The requested BACnet input did not return its expected object identifier."
-        )
-        return point
+        return {}, {
+            "identity": "The requested BACnet input did not return its expected object identifier."
+        }
     props = objects[0].get("properties", {})
     if (
         props.get("object-name", {}).get("status") != "ok"
         or props["object-name"].get("value") != expected["name"]
     ):
-        point["unavailable"]["object-name"] = (
-            "The live name differs from the retained input, or is unreadable."
-        )
+        return {}, {
+            "object-name": "The live name differs from the retained input, or is unreadable."
+        }
+    return props, {}
+
+
+def add_state_text(point, result, target, config):
+    if not point["verified"] or not point["object"].startswith("multi-state-value,"):
+        return
+    props, errors = matching_input_properties(point, result, target, config)
+    if errors:
+        return
+    labels = props.get("state-text", {})
+    texts = labels.get("value")
+    if (
+        labels.get("status") == "ok"
+        and isinstance(texts, list)
+        and texts
+        and all(isinstance(text, str) for text in texts)
+    ):
+        point["values"]["state-text"] = texts
+
+
+def observe_point(expected, result, target, config, *, read_restart_setting=False):
+    props, errors = matching_input_properties(expected, result, target, config)
+    point = {
+        **expected,
+        "verified": False,
+        "values": {},
+        "unavailable": errors,
+        "finished_at": result.get("finished_at"),
+    }
+    if errors:
         return point
     for key in PROPERTIES:
         row = props.get(key, {})
@@ -253,6 +269,14 @@ def compare_points(before, after):
                 if key not in ("priority-array", "object-name")
                 and encoded(old[key]) != encoded(new[key])
             ]
+            if row["priority_changes"] and "state-text" in old:
+                row["previous_state_text"] = old["state-text"]
+            if (
+                "state-text" in old
+                and "state-text" in new
+                and old["state-text"] != new["state-text"]
+            ):
+                row["changed_fields"].append("state-text")
             previous = original.get("power_failure_setting", {})
             present = current.get("power_failure_setting", {})
             if (
@@ -399,9 +423,12 @@ class NetworkInputReports:
             if before and before["connector_config"] != config:
                 raise ValueError("Reconnect the field interface used for the baseline reading.")
 
-            async def verify_device():
+            def verify_interface():
                 if native.bacnet.require() is not app or native.bacnet.config != config:
                     raise ValueError("The field interface changed during network input inspection.")
+
+            async def verify_device():
+                verify_interface()
                 async with native.path._path(options) as session:
                     PropertyEvidence.pin(session, options.router)
                     actual = await native.instances._identity(session, options.device)
@@ -421,8 +448,7 @@ class NetworkInputReports:
             read_restart_setting = opening.get("vendor-identifier") == 5
             properties = [*PROPERTIES, "721"] if read_restart_setting else list(PROPERTIES)
             for p in page:
-                if native.bacnet.require() is not app or native.bacnet.config != config:
-                    raise ValueError("The field interface changed during network input inspection.")
+                verify_interface()
                 native.phase("reading network input " + p["object"])
                 result = await self.workspace.properties(
                     **target, object_ids=[p["object"]], properties=properties
@@ -432,6 +458,15 @@ class NetworkInputReports:
                         p, result, target, config, read_restart_setting=read_restart_setting
                     )
                 )
+            for point in points:
+                if point["verified"] and point["object"].startswith("multi-state-value,"):
+                    verify_interface()
+                    labels = await self.workspace.properties(
+                        **target,
+                        object_ids=[point["object"]],
+                        properties=["object-name", "state-text"],
+                    )
+                    add_state_text(point, labels, target, config)
             closing = await verify_device()
             if opening != closing:
                 raise ValueError(
