@@ -226,6 +226,11 @@ equality. Missing/unavailable values and the read budget remain explicit; no
 calibration command or old-value write is introduced. This does not complete
 physical calibration, actuator tests or general runtime verification.
 
+Points & I/O also supports a reviewed change to a commandable Multi-state
+Value's relinquish default. The receipt records the named fallback, current
+input and priority array, including readback after an interrupted write.
+See [multistate fallback editing](docs/native-point-status.md#change-a-named-multistate-fallback).
+
 [Native point-name editing](docs/native-point-names.md) now belongs to the
 selected point's Configuration within Points & I/O. It preserves the existing
 point identifier, logic references, I/O setup and other merged settings, and

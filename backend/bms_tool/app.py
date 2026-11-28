@@ -197,6 +197,7 @@ from .operation_power import OperationPower
 from .parallel_fan_purge_template import parallel_fan_purge_template_router
 from .physical_capacity import capacity_router
 from .plant_signals import PlantSignals, plant_signal_router
+from .point_fallback import fallback_router
 from .point_status import PointStatus, PointStatusCancel, PointStatusExport, PointStatusRequest
 from .program_source import SourceMode, source_response
 from .read_phase_trace import MAX_BYTES as READ_TRACE_MAX_BYTES
@@ -813,6 +814,7 @@ def create_app(state_dir=None, *, operation_power=None):
     app.state.native_boolean_copies = boolean_copies
     app.state.native_boolean_compiler = boolean_compiler
     app.include_router(native_application_router(native_applications))
+    app.include_router(fallback_router(device_details, store))
     app.include_router(batch_bundle_inspection_router())
     app.include_router(inspection_router())
     app.include_router(backup_import_router(native_applications.storage))
