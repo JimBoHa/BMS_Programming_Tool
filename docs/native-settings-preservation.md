@@ -17,6 +17,12 @@ Before accepting a transfer as verified, BMS Studio now also checks:
    state: they can advance while the controller operates and can reset during a
    restart. These differences are reported separately from fixed configuration.
 
+Some format 62/62 captures contain an old Analog Value description immediately
+before its active replacement. BMS Studio checks both typed strings and their
+object and property identifiers. The effective application uses the active
+description, including when it is empty. The original backup retains both
+records and the merge receipt identifies the historical record by its digest.
+
 The transfer receipt includes a `preservation` evidence record with verified
 parameter counts, hashes and observed counter changes. Original backups retain
 their pre-transfer values; the review describes possible resets rather than
