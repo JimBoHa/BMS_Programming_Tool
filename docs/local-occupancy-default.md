@@ -1,0 +1,17 @@
+# Local occupancy default
+
+A controller with an Occupancy Mode Determination module uses its **Default Occupancy** after its schedule, sensor, override and timed bypass release. For example, a controller with an Unoccupied default can still run Occupied during a scheduled workday. **Not Set** on a schedule input lets the module consider its other inputs. The schedule can issue either an Occupied or an Unoccupied command.
+
+## Change a controller's fallback
+
+1. Open the controller from its trunk scan or known address. In **Program**, retain a current native application backup.
+2. Open **Schedules → Local occupancy default** and select **Find controller backups**. Select the backup and the desired default.
+3. Select **Review change**. Check the controller, current default, effective mode, schedule, sensor, override and bypass timer. An already configured controller completes here with a readback.
+4. Apply the reviewed default. Verification reads the live module, its separate effective output, the application file and its saved parameters. It also compares the schedule input's relinquish default and all 16 command slots.
+5. If the response is interrupted, use **Read back controller setting**. An outstanding receipt can be reopened from the controller. A lost reply requires a readback before a new edit.
+
+This workflow changes one retained setting on a supported native module. It supports switching between Occupied and Unoccupied. The original backup and change receipt remain available if the prior value is needed. For a subsequent edit, capture the current state and review the change again. A peer-controlled terminal with no local occupancy module requires inspection of its upstream sequence.
+
+On slower networks the reader can request related properties together. It checks the controller identity, module inputs, effective output and schedule priorities in separate replies. Where the controller supports a large enough reply, one request reads the identity, type, size and modification time of all three configuration files. The reader compares this directory before and after retrieving the files. Controllers that report an unsupported multiple-property service can use individual reads. A mismatched identity, property, datatype or explicit property denial ends the review.
+
+During a backup or saved-setting check, a missing file reply can be read again at the same byte offset. The retry budget grows with file size, up to twelve extra reads per file and four at any one offset. An ordinary file or grouped property request can wait up to 15 seconds for its reply. The reader checks the source and length and reads both saved-parameter files twice. This retry applies only to reads.

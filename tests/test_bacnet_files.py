@@ -15,12 +15,15 @@ from bacpypes3.basetypes import (
     AtomicReadFileACKAccessMethodChoice,
     AtomicReadFileACKAccessMethodRecordAccess,
     AtomicReadFileACKAccessMethodStreamAccess,
+    AtomicReadFileRequestAccessMethodChoice,
+    AtomicReadFileRequestAccessMethodChoiceStreamAccess,
     DateTime,
 )
 from bacpypes3.errors import ExecutionError
 from bacpypes3.local.device import ArrayOfObjectIdentifier, DeviceObject
 from bacpypes3.local.networkport import NetworkPortObject
 from bacpypes3.object import FileObject
+from bms_tool.bacnet_exchange import confirmed_exchange
 from bms_tool.bacnet_files import BacnetFiles
 from bms_tool.connections import Bacnet
 from bms_tool.storage import Store
@@ -164,6 +167,37 @@ async def link(tmp_path):
         connector.close()
         server.close()
         await asyncio.sleep(0.02)
+
+
+async def test_owned_delayed_file_read_keeps_the_local_device_timer_and_sends_once(
+    link, monkeypatch
+):
+    peer, connector, _, target = link
+    native = connector.require()
+    original_read = peer.do_AtomicReadFileRequest
+    native.asap.device_object.apduTimeout = 35
+
+    async def slow_reply(request):
+        await asyncio.sleep(0.12)
+        await original_read(request)
+
+    monkeypatch.setattr(peer, "do_AtomicReadFileRequest", slow_reply)
+    request = AtomicReadFileRequest(
+        destination=connector.target_address(target["address"]),
+        fileIdentifier=peer.stream.objectIdentifier,
+        accessMethod=AtomicReadFileRequestAccessMethodChoice(
+            streamAccess=AtomicReadFileRequestAccessMethodChoiceStreamAccess(
+                fileStartPosition=0, requestedOctetCount=15
+            )
+        ),
+    )
+    reply = await confirmed_exchange(
+        native, request, single_attempt=True, read_response_timeout=0.8
+    )
+    assert isinstance(reply, AtomicReadFileACK)
+    assert bytes(reply.accessMethod.streamAccess.fileData) == peer.payload[:15]
+    assert len(peer.atomic_requests) == 1 and int(native.asap.device_object.apduTimeout) == 35
+    assert not native.asap.clientTransactions
 
 
 async def inspect(link, index=0):

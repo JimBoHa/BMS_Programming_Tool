@@ -41,13 +41,15 @@ class ApplicationFiles:
         self.timeout, self.gap = timeout, gap
         self.wire = ApplicationWire(path)
 
-    async def exchange(self, session, request, expected, *, before_send=None):
+    async def exchange(self, session, request, expected, *, before_send=None, slow_read=False):
         self.path._guard(session)
         delay = self.gap - (time.monotonic() - session.get("last_file_request", 0))
         if delay > 0:
             await asyncio.sleep(delay)
         request.pduDestination = session["target"]
         session["last_file_request"] = time.monotonic()
+        timeout = 15 if slow_read else self.timeout
+        timing = {"read_response_timeout": timeout} if slow_read else {"response_timeout": timeout}
         try:
             async with self.wire.receive(session, request) as proof:
                 reply = await asyncio.wait_for(
@@ -56,9 +58,9 @@ class ApplicationFiles:
                         request,
                         single_attempt=True,
                         before_send=before_send,
-                        response_timeout=self.timeout,
+                        **timing,
                     ),
-                    self.timeout + 2,
+                    timeout + 2,
                 )
             session["last_application_wire"] = self.wire.validate(reply, session, request, proof)
         except ErrorRejectAbortNack as exc:
@@ -77,6 +79,9 @@ class ApplicationFiles:
             )
         return reply
 
+    async def ordinary_read_exchange(self, session, request, expected):
+        return await self.exchange(session, request, expected, slow_read=True)
+
     async def state(self, session, state, *, password=None, before_send=None):
         if state not in STATES:
             raise ValueError("Only backup/restore lifecycle states are supported.")
@@ -86,13 +91,18 @@ class ApplicationFiles:
         )
         await self.exchange(session, request, SimpleAckPDU, before_send=before_send)
 
-    async def read(self, session, file_id, *, chunk=416):
+    async def read(self, session, file_id, *, chunk=416, read_retries=0, slow_read=False):
         if type(file_id) is not int or not 1 <= file_id <= 4194302:
             raise ValueError("Select an actual File identifier.")
         if type(chunk) is not int or not 32 <= chunk <= 416:
             raise ValueError("Application File chunk exceeds the unsegmented profile.")
+        if type(read_retries) is not int or not 0 <= read_retries <= 12:
+            raise ValueError("Ordinary file reads support up to twelve extra requests per file.")
         result = bytearray()
-        for _ in range(8192):
+        chunks = 0
+        retries_at_offset = 0
+        exchange = self.ordinary_read_exchange if slow_read else self.exchange
+        while chunks < 8192:
             offset = len(result)
             request = AtomicReadFileRequest(
                 fileIdentifier=(10, file_id),
@@ -104,12 +114,25 @@ class ApplicationFiles:
                 ),
             )
             try:
-                reply = await self.exchange(session, request, AtomicReadFileACK)
+                reply = await exchange(session, request, AtomicReadFileACK)
             except (ValueError, TimeoutError, OSError) as exc:
+                missing = (
+                    isinstance(exc, TimeoutError)
+                    or str(exc) == "Application File operation rejected: no-response"
+                )
+                if missing and read_retries and retries_at_offset < 4:
+                    read_retries -= 1
+                    retries_at_offset += 1
+                    session.setdefault("file_read_retries", []).append(
+                        {"file": file_id, "offset": offset}
+                    )
+                    await asyncio.sleep(0.5)
+                    continue
                 raise ValueError(
                     f"Backup File {file_id} read failed at byte offset {offset}: "
                     + (str(exc) or type(exc).__name__)
                 ) from exc
+            chunks += 1
             access = reply.accessMethod.streamAccess
             if access is None or int(access.fileStartPosition) != offset:
                 raise ValueError("Application File reply has an unexpected stream position.")
@@ -117,6 +140,7 @@ class ApplicationFiles:
             if len(data) > chunk or len(result) + len(data) > MAX_FILE_BYTES:
                 raise ValueError("Application File exceeds its bounded capture profile.")
             result.extend(data)
+            retries_at_offset = 0
             if reply.endOfFile:
                 if not result:
                     raise ValueError("Application backup File is empty.")

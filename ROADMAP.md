@@ -155,6 +155,12 @@ only the selected weekday for a complete valid date, preserves wildcard/unfinish
 text, and uses the existing edit/review retirement path. It queries no clock or
 field interface and changes no native profile or deployment authority.
 
+The [local occupancy default](docs/local-occupancy-default.md) workflow in
+Schedules changes the native Occupancy Mode Determination fallback on a
+verified controller. Readback checks the separate effective output, native
+saved setting and schedule command priorities. Peer-controlled applications
+without this module require separate evaluation of their upstream sequence.
+
 [Native Schedule exception deployment](docs/native-schedule-exception-deployment.md)
 now adds fresh selected-controller review, one whole-array write attempt, exact
 static context/Calendar identity/revision checks, an independent durable journal

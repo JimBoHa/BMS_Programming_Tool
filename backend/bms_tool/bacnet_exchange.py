@@ -8,7 +8,12 @@ the caller's task and track the exact peer/invoke ID through every exit path.
 import asyncio
 import math
 
-from bacpypes3.apdu import ConfirmedRequestPDU
+from bacpypes3.apdu import (
+    AtomicReadFileRequest,
+    ConfirmedRequestPDU,
+    ReadPropertyMultipleRequest,
+    ReadPropertyRequest,
+)
 from bacpypes3.appservice import COMPLETED, ClientSSM
 from bacpypes3.basetypes import Segmentation
 from bacpypes3.comm import ApplicationServiceElement
@@ -34,10 +39,29 @@ class _OwnedResponseFuture(asyncio.Future):
 
 
 async def confirmed_exchange(
-    app, request, *, single_attempt=False, before_send=None, response_timeout=None, observer=None
+    app,
+    request,
+    *,
+    single_attempt=False,
+    before_send=None,
+    response_timeout=None,
+    read_response_timeout=None,
+    observer=None,
 ):
     # This opt-in budget measures the reply interval, not synchronous durable
     # preparation. Its caller must retain a finite overall operation deadline.
+    if read_response_timeout is not None:
+        if (
+            response_timeout is not None
+            or before_send is not None
+            or not isinstance(
+                request, (AtomicReadFileRequest, ReadPropertyRequest, ReadPropertyMultipleRequest)
+            )
+        ):
+            raise ValueError(
+                "The ordinary read response budget requires a read request without a write callback or separate timeout."
+            )
+        response_timeout = read_response_timeout
     if response_timeout is not None:
         if not single_attempt or type(response_timeout) not in (int, float):
             raise ValueError(
@@ -49,6 +73,8 @@ async def confirmed_exchange(
             raise ValueError("Response timeout must be finite and positive.") from exc
         if not math.isfinite(response_timeout) or response_timeout <= 0:
             raise ValueError("Response timeout must be finite and positive.")
+        if read_response_timeout is not None and response_timeout > 15:
+            raise ValueError("The ordinary read response budget is limited to 15 seconds.")
     target = request.pduDestination
     # Mirror BACpypes3 0.0.110 Application.request registration, with a bounded
     # identifier search and no detached create_task to transmit after return.
@@ -100,6 +126,10 @@ async def confirmed_exchange(
                 if not isinstance(encoded, ConfirmedRequestPDU):
                     raise ValueError("Single-attempt dispatch requires a confirmed request.")
                 transaction = ClientSSM(app.asap, target)
+                if read_response_timeout is not None:
+                    # Only this owned read receives the larger native timer. The device
+                    # object and transactions for other callers retain their own timers.
+                    transaction.apduTimeout = math.ceil(response_timeout * 1000)
                 transaction.numberOfApduRetries = 0
                 transaction.segmentationSupported = Segmentation.noSegmentation
                 original_send = transaction.request
