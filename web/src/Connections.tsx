@@ -30,6 +30,7 @@ import { ControllerProbePanel } from "./ControllerProbePanel";
 import { HardwareSurveyPanel } from "./HardwareSurveyPanel";
 import { EnumMappingPanel, type EnumMappingWork } from "./EnumMappingPanel";
 import { ScheduleInventoryPanel } from "./ScheduleInventoryPanel";
+import { NativeOccupancyDefault } from "./NativeOccupancyDefault";
 import { ScheduleLibraryPanel } from "./ScheduleLibraryPanel";
 import { calendarWork } from "./nativeCalendar";
 import { weeklyWork } from "./nativeWeeklyWork";
@@ -1591,6 +1592,16 @@ export function Connections({
               <EnumMappingPanel work={enumWork} />
             </TaskMount>
             <TaskMount active={showTool("schedules")} preserve={false}>
+              {controller &&
+                controllerReady &&
+                visible &&
+                status.config?.transport !== "mstp" &&
+                !status.config?.bbmd_address && (
+                  <NativeOccupancyDefault
+                    key={controllerKey(controller) + controller.interfaceKey}
+                    controller={controller}
+                  />
+                )}
               <ScheduleInventoryPanel
                 calendarWorkspace={calendarWorkspace.current}
                 weeklyWorkspace={weeklyWorkspace.current}

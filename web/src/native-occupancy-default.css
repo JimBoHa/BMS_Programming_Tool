@@ -1,0 +1,41 @@
+.native-occupancy-default {
+  margin-block: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border, #b9cccd);
+  border-radius: 0.4rem;
+}
+.native-occupancy-default summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.native-occupancy-default fieldset {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  margin-block: 0.8rem;
+  border: 0;
+  padding: 0;
+}
+.native-occupancy-default label {
+  display: grid;
+  gap: 0.25rem;
+}
+.native-occupancy-default dl {
+  display: grid;
+  grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr);
+  gap: 0.3rem 1rem;
+  margin: 0.8rem 0;
+}
+.native-occupancy-default dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.native-occupancy-default :is(summary, button, select):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.native-occupancy-default p[role="status"]:empty {
+  display: none;
+}

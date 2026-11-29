@@ -197,6 +197,8 @@ from .native_wire_transfer import (
     validate_wire_evidence,
     verify_wire_preservation,
 )
+from .occupancy_commissioning import KIND as OCCUPANCY_DEFAULT_KIND
+from .occupancy_commissioning import OccupancyCommissioning, Verify, occupancy_router
 from .property_evidence import PropertyEvidence
 
 # A routed native backup consists of many separately acknowledged File chunks.
@@ -296,6 +298,7 @@ class NativeApplications(
         self.wire = MceWire(self.path)
         self.wire.transport.timeout = request_timeout
         self.storage = ApplicationStore(store)
+        self.occupancy_defaults = OccupancyCommissioning(self)
         self.default_recovery = NativeDefaultRecovery(NativeBackupRecords(self.storage))
         self.boolean_recovery = NativeBooleanRecovery(NativeBackupRecords(self.storage))
         self.enum_recovery = NativeEnumRecovery(NativeBackupRecords(self.storage))
@@ -2388,6 +2391,10 @@ class NativeApplications(
         receipt = self.storage.receipt(request.receipt_id)
         intent = receipt["intent"]
         options = DeviceDetailsRequest(**intent["target"], device=intent["identity"]["device"])
+        if intent.get("change_kind") == OCCUPANCY_DEFAULT_KIND:
+            return await self.occupancy_defaults.verify(
+                Verify(**options.model_dump(), **request.model_dump())
+            )
         async with self.operation(request.operation_id, "readback"):
             self.instances._endpoint(options, self.bacnet.require())
             if self.bacnet.config.get("local_address") != intent["connector_config"].get(
@@ -2414,6 +2421,7 @@ def native_application_router(service):
     )
 
     router = APIRouter(prefix="/api/bacnet/controller/native-application")
+    router.include_router(occupancy_router(service.occupancy_defaults))
     library = NativeBackupLifecycle(service.storage)
     integrity = NativeBackupIntegrity(service.storage)
 

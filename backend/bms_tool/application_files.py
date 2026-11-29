@@ -86,13 +86,16 @@ class ApplicationFiles:
         )
         await self.exchange(session, request, SimpleAckPDU, before_send=before_send)
 
-    async def read(self, session, file_id, *, chunk=416):
+    async def read(self, session, file_id, *, chunk=416, read_retries=0):
         if type(file_id) is not int or not 1 <= file_id <= 4194302:
             raise ValueError("Select an actual File identifier.")
         if type(chunk) is not int or not 32 <= chunk <= 416:
             raise ValueError("Application File chunk exceeds the unsegmented profile.")
+        if type(read_retries) is not int or not 0 <= read_retries <= 4:
+            raise ValueError("Ordinary file reads support up to four extra requests per file.")
         result = bytearray()
-        for _ in range(8192):
+        chunks = 0
+        while chunks < 8192:
             offset = len(result)
             request = AtomicReadFileRequest(
                 fileIdentifier=(10, file_id),
@@ -106,10 +109,22 @@ class ApplicationFiles:
             try:
                 reply = await self.exchange(session, request, AtomicReadFileACK)
             except (ValueError, TimeoutError, OSError) as exc:
+                missing = (
+                    isinstance(exc, TimeoutError)
+                    or str(exc) == "Application File operation rejected: no-response"
+                )
+                if missing and read_retries:
+                    read_retries -= 1
+                    session.setdefault("file_read_retries", []).append(
+                        {"file": file_id, "offset": offset}
+                    )
+                    await asyncio.sleep(0.5)
+                    continue
                 raise ValueError(
                     f"Backup File {file_id} read failed at byte offset {offset}: "
                     + (str(exc) or type(exc).__name__)
                 ) from exc
+            chunks += 1
             access = reply.accessMethod.streamAccess
             if access is None or int(access.fileStartPosition) != offset:
                 raise ValueError("Application File reply has an unexpected stream position.")
