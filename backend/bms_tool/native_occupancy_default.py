@@ -192,39 +192,48 @@ def effective_mode(states):
     return states["default"] if sensor == "Not Set" else sensor
 
 
-async def grouped_values(session, binding, exchange):
-    groups = (
-        (binding["device"], DeviceObject, (75, 120, 77, 70, 44)),
-        (
-            binding["module"],
-            _ModuleProperties,
-            (75, 77, *(p for p, _ in INPUTS.values()), BYPASS_TIMER),
-        ),
-        (binding["output"], MultiStateValueObject, (75, 77, 81, 103, 110, 85)),
-    )
-    values = {}
-    for obj, schema, props in groups:
-        request = ReadPropertyMultipleRequest(
-            listOfReadAccessSpecs=[
-                ReadAccessSpecification(
-                    objectIdentifier=ObjectIdentifier(obj),
-                    listOfPropertyReferences=[
-                        PropertyReference(propertyIdentifier=p) for p in props
-                    ],
-                )
-            ]
+async def read_property_group(session, groups, exchange):
+    """Read the exact object/property selections on the pinned route in one ordinary request."""
+    specifications = [
+        ReadAccessSpecification(
+            objectIdentifier=ObjectIdentifier(obj),
+            listOfPropertyReferences=[PropertyReference(propertyIdentifier=p) for p in props],
         )
-        reply = await exchange(session, request, ReadPropertyMultipleACK)
-        rows = reply.listOfReadAccessResults
-        if (
-            len(rows) != 1
-            or str(rows[0].objectIdentifier) != obj
-            or len(rows[0].listOfResults) != len(props)
-        ):
+        for obj, _, props in groups
+    ]
+    for attempt in range(2):
+        request = ReadPropertyMultipleRequest(listOfReadAccessSpecs=specifications)
+        try:
+            reply = await exchange(session, request, ReadPropertyMultipleACK)
+            break
+        except (TimeoutError, ValueError) as exc:
+            reason = str(exc) or "timeout"
+            missing = (
+                isinstance(exc, TimeoutError)
+                or reason == "Application File operation rejected: no-response"
+            )
+            if missing and attempt == 0:
+                session.setdefault("occupancy_group_retries", []).append(reason)
+                await asyncio.sleep(0.5)
+                continue
+            if not missing and reason not in {
+                "Application File operation rejected: unrecognized-service",
+                "Application File operation rejected: segmentation-not-supported",
+            }:
+                raise
+            session.setdefault("occupancy_read_fallbacks", []).append(reason)
+            return None
+
+    rows = reply.listOfReadAccessResults
+    if len(rows) != len(groups):
+        raise ValueError("The grouped occupancy read contains a different object count.")
+    values = {}
+    for (obj, schema, props), row in zip(groups, rows, strict=True):
+        if str(row.objectIdentifier) != obj or len(row.listOfResults) != len(props):
             raise ValueError(
                 "The grouped occupancy read contains a different object or property count."
             )
-        for prop, result in zip(props, rows[0].listOfResults, strict=True):
+        for prop, result in zip(props, row.listOfResults, strict=True):
             if int(result.propertyIdentifier) != prop or result.propertyArrayIndex is not None:
                 raise ValueError(
                     "The grouped occupancy read returned a different property or index."
@@ -243,6 +252,25 @@ async def grouped_values(session, binding, exchange):
     return values
 
 
+async def grouped_values(session, binding, exchange):
+    groups = (
+        (binding["device"], DeviceObject, (75, 120, 77, 70, 44)),
+        (
+            binding["module"],
+            _ModuleProperties,
+            (75, 77, *(p for p, _ in INPUTS.values()), BYPASS_TIMER),
+        ),
+        (binding["output"], MultiStateValueObject, (75, 77, 81, 103, 110, 85)),
+    )
+    values = {}
+    for group in groups:
+        part = await read_property_group(session, [group], exchange)
+        if part is None:
+            return None
+        values.update(part)
+    return values
+
+
 async def observe(path, session, binding, firmware, *, exchange=None):
     """Verify the named native module, controller and separate effective output on the pinned route."""
     if "evidence_layer" not in session:
@@ -255,18 +283,7 @@ async def observe(path, session, binding, firmware, *, exchange=None):
     reader = ApplicationWire(path).reader
     budget = ReadBudget(max_requests=24)
     remaining_read_retries = 3
-    grouped = None
-    if exchange is not None:
-        try:
-            grouped = await grouped_values(session, binding, exchange)
-        except (TimeoutError, ValueError) as exc:
-            if not isinstance(exc, TimeoutError) and str(exc) not in {
-                "Application File operation rejected: no-response",
-                "Application File operation rejected: unrecognized-service",
-                "Application File operation rejected: segmentation-not-supported",
-            }:
-                raise
-            session.setdefault("occupancy_read_fallbacks", []).append(str(exc) or "timeout")
+    grouped = await grouped_values(session, binding, exchange) if exchange is not None else None
 
     async def read(obj, prop, schema):
         nonlocal remaining_read_retries

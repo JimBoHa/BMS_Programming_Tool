@@ -6,8 +6,8 @@ import sqlite3
 import time
 from typing import Literal
 
-from bacpypes3.object import MultiStateValueObject
-from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
+from bacpypes3.object import FileObject, MultiStateValueObject
+from bacpypes3.primitivedata import ObjectIdentifier, PropertyIdentifier, Unsigned
 from fastapi import APIRouter
 from pydantic import Field
 
@@ -108,21 +108,37 @@ def schedule_input(data, binding):
     return {"object": str(oid), "name": name}
 
 
-async def settings(path, session, point):
+async def settings(service, session, point):
+    path = service.path
     reader, budget = ApplicationWire(path).reader, ReadBudget(max_requests=12)
+    obj = point["object"]
+    grouped = await native.read_property_group(
+        session,
+        [(obj, MultiStateValueObject, (75, 77, 81, 103, 110, 104, 87))],
+        service.files.ordinary_read_exchange,
+    )
+    remaining_retries = 2
 
     async def prop(number):
-        value, proof = await reader.read(
-            session,
-            budget,
-            point["object"],
-            number,
-            MultiStateValueObject,
-            timeout=path.timeout,
-            request_gap=path.request_gap,
-        )
+        nonlocal remaining_retries
+        if grouped is not None:
+            return grouped[obj, number]
+        while True:
+            value, proof = await reader.read(
+                session,
+                budget,
+                obj,
+                number,
+                MultiStateValueObject,
+                timeout=path.timeout,
+                request_gap=path.request_gap,
+            )
+            if proof["status"] != "timeout" or remaining_retries == 0:
+                break
+            remaining_retries -= 1
+            await asyncio.sleep(0.5)
         if proof["status"] != "ok":
-            raise ValueError(f"Could not read schedule input property {number}.")
+            raise ValueError(f"Could not read schedule input property {number}: {proof['status']}.")
         return value
 
     if (
@@ -155,32 +171,50 @@ async def ordinary_files(service, session, device):
         raise ValueError("The controller is not operational.")
     chunk = min(416, apdu - 64)
 
-    async def metadata(i):
-        file = f"file,{i}"
-        result = [
-            await service.path._read(session, file, prop)
-            for prop in ("object-identifier", "file-type", "file-size", "modification-date")
-        ]
-        if str(result[0]) != file or not 0 < int(result[2]) <= 2 * 1024 * 1024:
-            raise ValueError("Ordinary native File identity or size is invalid.")
-        if i == 3 and str(result[1]).lower() not in (".moi", ".moz"):
-            raise ValueError("The source does not expose a supported native application File.")
-        return tuple(str(v) for v in result)
+    names = ("object-identifier", "file-type", "file-size", "modification-date")
+    fields = tuple(PropertyIdentifier(name) for name in names)
+    native_files = (3, 11, 12)
+    groups = [(f"file,{i}", FileObject, fields) for i in native_files]
 
-    initial = {i: await metadata(i) for i in (3, 11, 12)}
+    async def directory():
+        grouped = (
+            await native.read_property_group(session, groups, service.files.ordinary_read_exchange)
+            if apdu >= 480
+            else None
+        )
+        entries = {}
+        for i in native_files:
+            obj = f"file,{i}"
+            values = (
+                [grouped[obj, prop] for prop in fields]
+                if grouped is not None
+                else [await service.path._read(session, obj, name) for name in names]
+            )
+            if str(values[0]) != obj or not 0 < int(values[2]) <= 2 * 1024 * 1024:
+                raise ValueError("Ordinary native File identity or size is invalid.")
+            if i == 3 and str(values[1]).lower() not in (".moi", ".moz"):
+                raise ValueError("The source does not expose a supported native application File.")
+            entries[i] = tuple(str(v) for v in values)
+        return entries
+
+    initial = await directory()
 
     async def contents(i):
         size = int(initial[i][2])
         extra_reads = min(12, 3 + size // (16 * chunk))
-        return await service.files.read(session, i, chunk=chunk, read_retries=extra_reads)
+        return await service.files.read(
+            session, i, chunk=chunk, read_retries=extra_reads, slow_read=True
+        )
 
     files = {i: await contents(i) for i in initial}
     for i in initial:
-        if len(files[i]) != int(initial[i][2]) or await metadata(i) != initial[i]:
+        if len(files[i]) != int(initial[i][2]):
             raise ValueError("The native File changed during capture.")
     for i in (11, 12):
         if await contents(i) != files[i]:
             raise ValueError("Saved settings changed during the ordinary File read.")
+    if await directory() != initial:
+        raise ValueError("The native File directory changed during capture.")
     return files
 
 
@@ -243,9 +277,9 @@ class OccupancyCommissioning:
                         "Capture the current controller application and saved settings, then review again."
                     )
                 states = await native.observe(
-                    s.path, session, binding, firmware, exchange=s.files.exchange
+                    s.path, session, binding, firmware, exchange=s.files.ordinary_read_exchange
                 )
-                schedule = await settings(s.path, session, point)
+                schedule = await settings(s, session, point)
                 expected = native.STATES[native.saved_setting(files, binding)["code"]]
                 if states["default"] != expected:
                     raise ValueError("Live and saved local occupancy defaults disagree.")
@@ -300,7 +334,7 @@ class OccupancyCommissioning:
                 point = {k: body["schedule"][k] for k in ("object", "name")}
                 if (
                     await ordinary_files(s, session, options.device) != before
-                    or await settings(s.path, session, point) != body["schedule"]
+                    or await settings(s, session, point) != body["schedule"]
                 ):
                     raise ValueError("Saved program or schedule commands changed after review.")
 
@@ -329,7 +363,7 @@ class OccupancyCommissioning:
                         body["states"],
                         body["desired"],
                         before_send=dispatch,
-                        read_exchange=s.files.exchange,
+                        read_exchange=s.files.ordinary_read_exchange,
                     )
                     s.storage.event(receipt_id, "property-response", response)
                     if response["rejected"]:
@@ -362,9 +396,11 @@ class OccupancyCommissioning:
         s = self.service
         firmware = body["identity"]["firmware-revision"]
         after = await ordinary_files(s, session, body["identity"]["device"])
-        states = await native.observe(s.path, session, binding, firmware, exchange=s.files.exchange)
+        states = await native.observe(
+            s.path, session, binding, firmware, exchange=s.files.ordinary_read_exchange
+        )
         point = {k: body["schedule"][k] for k in ("object", "name")}
-        schedule = await settings(s.path, session, point)
+        schedule = await settings(s, session, point)
         if schedule != body["schedule"]:
             raise ValueError(
                 "Schedule configuration or command priorities changed during commissioning."

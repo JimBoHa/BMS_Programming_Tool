@@ -3,7 +3,23 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
-from bacpypes3.primitivedata import CharacterString, ObjectIdentifier, Unsigned
+from bacpypes3.apdu import ReadPropertyMultipleACK
+from bacpypes3.basetypes import (
+    DateTime,
+    ErrorType,
+    PriorityValue,
+    ReadAccessResult,
+    ReadAccessResultElement,
+    ReadAccessResultElementChoice,
+)
+from bacpypes3.object import FileObject, MultiStateValueObject
+from bacpypes3.primitivedata import (
+    CharacterString,
+    Null,
+    ObjectIdentifier,
+    PropertyIdentifier,
+    Unsigned,
+)
 from bms_tool import occupancy_commissioning as oc
 from bms_tool.app import create_app
 from bms_tool.application_files import ApplicationFiles
@@ -54,6 +70,180 @@ def test_schedule_source_and_driven_default_follow_the_native_graph(ports, valid
     else:
         with pytest.raises(ValueError):
             oc.schedule_input(base, binding)
+
+
+@pytest.mark.parametrize(
+    "apdu,fault",
+    [
+        (480, None),
+        (128, None),
+        (480, "unsupported"),
+        (480, "denied"),
+        (480, "wrong object"),
+        (480, "changed directory"),
+        (480, "changed saved bytes"),
+    ],
+)
+async def test_read_ordinary_files_validates_both_directories_and_saved_bytes(apdu, fault):
+    payload = {3: b"base", 11: b"index", 12: b"saved data"}
+    metadata = {
+        obj: {
+            "object-identifier": ObjectIdentifier(("file", obj)),
+            "file-type": CharacterString(".moi" if obj == 3 else ".bin"),
+            "file-size": Unsigned(len(data)),
+            "modification-date": DateTime("2026-01-05 12:00:00"),
+        }
+        for obj, data in payload.items()
+    }
+    batches, singles, files_read = [], [], []
+
+    async def single(session, obj, prop):
+        if obj == "device,42":
+            return {"max-apdu-length-accepted": apdu, "system-status": 0}[prop]
+        singles.append((obj, prop))
+        return metadata[int(ObjectIdentifier(obj)[1])][prop]
+
+    async def exchange(session, request, expected):
+        assert expected is ReadPropertyMultipleACK
+        specs = request.listOfReadAccessSpecs
+        batches.append([str(spec.objectIdentifier) for spec in specs])
+        if fault == "unsupported":
+            raise ValueError("Application File operation rejected: unrecognized-service")
+        rows = []
+        for spec in specs:
+            i = int(spec.objectIdentifier[1])
+            results = []
+            for ref in spec.listOfPropertyReferences:
+                prop = ref.propertyIdentifier
+                assert ref.propertyArrayIndex is None
+                value = metadata[i][str(prop)]
+                assert isinstance(value, FileObject.get_property_type(PropertyIdentifier(prop)))
+                if (
+                    fault == "changed directory"
+                    and len(batches) == 2
+                    and i == 11
+                    and str(prop) == "file-size"
+                ):
+                    value = Unsigned(int(value) + 1)
+                choice = ReadAccessResultElementChoice(propertyValue=value)
+                if fault == "denied" and i == 12:
+                    choice = ReadAccessResultElementChoice(
+                        propertyAccessError=ErrorType(
+                            errorClass="property", errorCode="read-access-denied"
+                        )
+                    )
+                results.append(ReadAccessResultElement(propertyIdentifier=prop, readResult=choice))
+            obj = (
+                ObjectIdentifier(("file", 13))
+                if fault == "wrong object" and i == 12
+                else spec.objectIdentifier
+            )
+            rows.append(ReadAccessResult(objectIdentifier=obj, listOfResults=results))
+        return ReadPropertyMultipleACK(listOfReadAccessResults=rows)
+
+    async def contents(session, i, *, chunk, read_retries, slow_read):
+        assert slow_read
+        assert 32 <= chunk <= 416 and 1 <= read_retries <= 12
+        files_read.append(i)
+        if fault == "changed saved bytes" and files_read.count(12) == 2:
+            return b"different!"
+        return payload[i]
+
+    service = SimpleNamespace(
+        path=SimpleNamespace(_read=single),
+        files=SimpleNamespace(ordinary_read_exchange=exchange, read=contents),
+    )
+    call = oc.ordinary_files(service, {}, "device,42")
+    if fault in ("denied", "wrong object"):
+        with pytest.raises(ValueError, match="grouped"):
+            await call
+        assert not singles and not files_read
+    elif fault in ("changed directory", "changed saved bytes"):
+        with pytest.raises(ValueError, match="changed"):
+            await call
+    else:
+        assert await call == payload
+        assert files_read == [3, 11, 12, 11, 12]
+        assert len(singles) == (24 if apdu == 128 or fault == "unsupported" else 0)
+        assert batches == ([["file,3", "file,11", "file,12"]] * 2 if apdu == 480 else [])
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "unsupported service", "denied", "wrong point", "invalid slot"]
+)
+async def test_schedule_review_reads_all_priority_slots_and_checks_quality(monkeypatch, fault):
+    point = {"object": "multi-state-value,37", "name": "Schedule input"}
+    slots = [PriorityValue(null=Null(())) for i in range(16)]
+    slots[5] = PriorityValue(unsigned=Unsigned(9 if fault == "invalid slot" else 2))
+    data = {
+        75: point["object"],
+        77: point["name"],
+        81: False,
+        103: 0,
+        110: ["Not Set", "Occupied", "Unoccupied"],
+        104: 1,
+        87: slots,
+    }
+    single_calls = []
+
+    def typed(prop):
+        return MultiStateValueObject.get_property_type(PropertyIdentifier(prop))(data[prop])
+
+    async def exchange(session, request, expected):
+        assert expected is ReadPropertyMultipleACK
+        (spec,) = request.listOfReadAccessSpecs
+        assert str(spec.objectIdentifier) == point["object"]
+        if fault == "unsupported service":
+            raise ValueError("Application File operation rejected: unrecognized-service")
+        results = []
+        for ref in spec.listOfPropertyReferences:
+            prop = int(ref.propertyIdentifier)
+            value = ReadAccessResultElementChoice(propertyValue=typed(prop))
+            if fault == "denied" and prop == 87:
+                value = ReadAccessResultElementChoice(
+                    propertyAccessError=ErrorType(
+                        errorClass="property", errorCode="read-access-denied"
+                    )
+                )
+            results.append(ReadAccessResultElement(propertyIdentifier=prop, readResult=value))
+        return ReadPropertyMultipleACK(
+            listOfReadAccessResults=[
+                ReadAccessResult(
+                    objectIdentifier="multi-state-value,2"
+                    if fault == "wrong point"
+                    else point["object"],
+                    listOfResults=results,
+                )
+            ]
+        )
+
+    async def read(session, budget, obj, number, schema, **timing):
+        assert obj == point["object"] and schema is MultiStateValueObject
+        single_calls.append(number)
+        if number == 77 and single_calls.count(77) == 1:
+            return None, {"status": "timeout"}
+        return typed(number), {"status": "ok"}
+
+    service = SimpleNamespace(
+        path=SimpleNamespace(timeout=1, request_gap=0),
+        files=SimpleNamespace(ordinary_read_exchange=exchange),
+    )
+    monkeypatch.setattr(
+        oc, "ApplicationWire", lambda _: SimpleNamespace(reader=SimpleNamespace(read=read))
+    )
+    result = oc.settings(service, {}, point)
+    if fault in ("denied", "wrong point", "invalid slot"):
+        with pytest.raises(ValueError):
+            await result
+        assert not single_calls
+    else:
+        assert await result == {
+            **point,
+            "labels": data[110],
+            "fallback": 1,
+            "priorities": [None] * 5 + [2] + [None] * 10,
+        }
+        assert single_calls == ([75, 77, 77, 81, 103, 110, 104, 87] if fault else [])
 
 
 @pytest.mark.parametrize(
@@ -267,7 +457,7 @@ def station(tmp_path, monkeypatch):
     async def dispatch(
         path, session, binding, firmware, before, desired, *, before_send, read_exchange
     ):
-        assert read_exchange == service.files.exchange
+        assert read_exchange == service.files.ordinary_read_exchange
         assert await states() == before and binding["module"].startswith("524,")
         before_send(None)
         peer.writes.append(desired)

@@ -5,6 +5,7 @@ import json
 import time
 
 import pytest
+from bacpypes3.apdu import AtomicReadFileRequest, AtomicWriteFileRequest, WritePropertyRequest
 from bms_tool import bacnet_exchange
 
 from .test_native_schedule_write import apply_options, assert_retired, link, preview
@@ -138,6 +139,23 @@ async def test_response_budget_rejects_invalid_values_before_registration(budget
     with pytest.raises(ValueError, match="finite|single_attempt"):
         await bacnet_exchange.confirmed_exchange(
             None, None, single_attempt=True, response_timeout=budget
+        )
+
+
+@pytest.mark.parametrize(
+    "request_type,options",
+    [
+        (WritePropertyRequest, {}),
+        (AtomicWriteFileRequest, {}),
+        (AtomicReadFileRequest, {"before_send": lambda _: None}),
+        (AtomicReadFileRequest, {"response_timeout": 1}),
+        (AtomicReadFileRequest, {"read_response_timeout": 16}),
+    ],
+)
+async def test_read_budget_rejects_commands_callbacks_and_unbounded_waits(request_type, options):
+    with pytest.raises(ValueError, match="ordinary read"):
+        await bacnet_exchange.confirmed_exchange(
+            None, request_type(), single_attempt=True, **{"read_response_timeout": 1, **options}
         )
 
 

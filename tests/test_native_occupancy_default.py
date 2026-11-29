@@ -171,7 +171,16 @@ async def test_read_checks_both_occupancy_outputs_and_the_actual_timer(monkeypat
 
 
 @pytest.mark.parametrize(
-    "fault", [None, "unsupported", "wrong property", "wrong sender object", "wrong type", "denied"]
+    "fault",
+    [
+        None,
+        "unsupported",
+        "one timeout",
+        "wrong property",
+        "wrong sender object",
+        "wrong type",
+        "denied",
+    ],
 )
 async def test_grouped_source_checked_occupancy_reads(monkeypatch, fault):
     binding = occ.program_binding(files()[3])
@@ -214,6 +223,8 @@ async def test_grouped_source_checked_occupancy_reads(monkeypatch, fault):
         (spec,) = request.listOfReadAccessSpecs
         obj = str(spec.objectIdentifier)
         batches.append(obj)
+        if fault == "one timeout" and len(batches) == 1:
+            raise TimeoutError()
         if fault == "unsupported":
             raise ValueError("Application File operation rejected: unrecognized-service")
         results = []
@@ -248,7 +259,7 @@ async def test_grouped_source_checked_occupancy_reads(monkeypatch, fault):
     call = occ.observe(
         SimpleNamespace(timeout=1, request_gap=0), sess, binding, "1.0", exchange=exchange
     )
-    if fault not in (None, "unsupported"):
+    if fault not in (None, "unsupported", "one timeout"):
         with pytest.raises(ValueError):
             await call
         assert not singles
@@ -259,7 +270,10 @@ async def test_grouped_source_checked_occupancy_reads(monkeypatch, fault):
             and observed["effective"] == "Bypass"
             and observed["bypass_timer"]
         )
-        if fault:
+        if fault == "one timeout":
+            assert batches == [device, device, module, output] and not singles
+            assert sess["occupancy_group_retries"] == ["timeout"]
+        elif fault:
             assert batches == [device] and len(singles) == sum(len(row) for row in fields.values())
             assert sess["occupancy_read_fallbacks"]
         else:
