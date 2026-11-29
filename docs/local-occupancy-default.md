@@ -18,4 +18,4 @@ During a backup or saved-setting check, a missing file reply can be read again a
 
 Some format 62 applications retain an earlier copy of an Analog Output's Restore Command Priority setting alongside the current copy. The occupancy review checks the owning output, the order of the two records, and the encoding of all 16 priorities in each copy. After the occupancy edit, verification compares both copies byte for byte with the original backup.
 
-The same review preserves paired Analog Value descriptions on supported applications. It validates the native owner and the text in both copies, including on controllers that also retain priority masks.
+The same review preserves paired Analog Value descriptions on supported applications. It validates the native owner for class 526 or 527 and the text in both copies, including on controllers that also retain priority masks.

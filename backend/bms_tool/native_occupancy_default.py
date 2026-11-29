@@ -108,8 +108,11 @@ def saved_setting(files, binding):
                 raise ValueError("Saved directory points outside the captured values.")
             spans.append((start, end))
         elif flags == 0x0F and datatype == 7:
-            image, owner, inactive, active = retained_pair(files[3], static, offset, 526, 7)
-            _superseded_description(image, owner, inactive, active)
+            native_class = int.from_bytes(entry[10:12], "big")
+            image, owner, inactive, active = retained_pair(
+                files[3], static, offset, native_class, 7
+            )
+            _superseded_description(image, owner, inactive, active, supported_classes=(526, 527))
         elif flags == 0x0F:
             output_restore_pair(files[3], static, offset)
         elif flags != 0x4F:

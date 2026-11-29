@@ -68,10 +68,11 @@ def _inline(data, datatype):
     return _encode([*tags[1:-1], ClosingTag(2)])
 
 
-def _superseded_description(app, record, row, following):
+def _superseded_description(app, record, row, following, *, supported_classes=(526,)):
     """Recognize an inactive description immediately preceding its active copy."""
     oid = int.from_bytes(row[2:6], "big")
     instance = oid & 4194303
+    native_class = int.from_bytes(row[10:12], "big")
     size = int.from_bytes(following[:2], "big")
     if (
         (app.reader.scalar(app.root, 4128), app.reader.scalar(app.root, 4129)) != (62, 62)
@@ -79,7 +80,8 @@ def _superseded_description(app, record, row, following):
         or row[9] != 7
         or oid >> 22 != 2
         or record is None
-        or record["class_id"] != 526
+        or native_class not in supported_classes
+        or record["class_id"] != native_class
         or app.reader.scalar(record, 75) != f"analog-value,{instance}"
         or not 14 <= size <= len(following)
         or following[2:8] != row[2:8]
@@ -93,7 +95,7 @@ def _superseded_description(app, record, row, following):
             raise ValueError("A paired inline description requires exactly one character string.")
         _atomic(tags[0], CharacterString)
     return {
-        "class": 526,
+        "class": native_class,
         "instance": instance,
         "property": 28,
         "role": "superseded-inline-description",
