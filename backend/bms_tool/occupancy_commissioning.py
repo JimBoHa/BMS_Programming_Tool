@@ -168,12 +168,18 @@ async def ordinary_files(service, session, device):
         return tuple(str(v) for v in result)
 
     initial = {i: await metadata(i) for i in (3, 11, 12)}
-    files = {i: await service.files.read(session, i, chunk=chunk, read_retries=3) for i in initial}
+
+    async def contents(i):
+        size = int(initial[i][2])
+        extra_reads = min(12, 3 + size // (16 * chunk))
+        return await service.files.read(session, i, chunk=chunk, read_retries=extra_reads)
+
+    files = {i: await contents(i) for i in initial}
     for i in initial:
         if len(files[i]) != int(initial[i][2]) or await metadata(i) != initial[i]:
             raise ValueError("The native File changed during capture.")
     for i in (11, 12):
-        if await service.files.read(session, i, chunk=chunk, read_retries=3) != files[i]:
+        if await contents(i) != files[i]:
             raise ValueError("Saved settings changed during the ordinary File read.")
     return files
 
@@ -236,7 +242,9 @@ class OccupancyCommissioning:
                     raise ValueError(
                         "Capture the current controller application and saved settings, then review again."
                     )
-                states = await native.observe(s.path, session, binding, firmware)
+                states = await native.observe(
+                    s.path, session, binding, firmware, exchange=s.files.exchange
+                )
                 schedule = await settings(s.path, session, point)
                 expected = native.STATES[native.saved_setting(files, binding)["code"]]
                 if states["default"] != expected:
@@ -321,6 +329,7 @@ class OccupancyCommissioning:
                         body["states"],
                         body["desired"],
                         before_send=dispatch,
+                        read_exchange=s.files.exchange,
                     )
                     s.storage.event(receipt_id, "property-response", response)
                     if response["rejected"]:
@@ -353,7 +362,7 @@ class OccupancyCommissioning:
         s = self.service
         firmware = body["identity"]["firmware-revision"]
         after = await ordinary_files(s, session, body["identity"]["device"])
-        states = await native.observe(s.path, session, binding, firmware)
+        states = await native.observe(s.path, session, binding, firmware, exchange=s.files.exchange)
         point = {k: body["schedule"][k] for k in ("object", "name")}
         schedule = await settings(s.path, session, point)
         if schedule != body["schedule"]:

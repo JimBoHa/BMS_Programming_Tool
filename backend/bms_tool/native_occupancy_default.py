@@ -3,7 +3,15 @@
 import asyncio
 from itertools import pairwise
 
-from bacpypes3.apdu import ErrorRejectAbortNack, SimpleAckPDU, WritePropertyRequest
+from bacpypes3.apdu import (
+    ErrorRejectAbortNack,
+    ReadPropertyMultipleACK,
+    ReadPropertyMultipleRequest,
+    SimpleAckPDU,
+    WritePropertyRequest,
+)
+from bacpypes3.basetypes import PropertyReference, ReadAccessSpecification
+from bacpypes3.errors import RejectException
 from bacpypes3.object import DeviceObject, MultiStateValueObject
 from bacpypes3.pdu import Address
 from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, ObjectIdentifier
@@ -184,7 +192,58 @@ def effective_mode(states):
     return states["default"] if sensor == "Not Set" else sensor
 
 
-async def observe(path, session, binding, firmware):
+async def grouped_values(session, binding, exchange):
+    groups = (
+        (binding["device"], DeviceObject, (75, 120, 77, 70, 44)),
+        (
+            binding["module"],
+            _ModuleProperties,
+            (75, 77, *(p for p, _ in INPUTS.values()), BYPASS_TIMER),
+        ),
+        (binding["output"], MultiStateValueObject, (75, 77, 81, 103, 110, 85)),
+    )
+    values = {}
+    for obj, schema, props in groups:
+        request = ReadPropertyMultipleRequest(
+            listOfReadAccessSpecs=[
+                ReadAccessSpecification(
+                    objectIdentifier=ObjectIdentifier(obj),
+                    listOfPropertyReferences=[
+                        PropertyReference(propertyIdentifier=p) for p in props
+                    ],
+                )
+            ]
+        )
+        reply = await exchange(session, request, ReadPropertyMultipleACK)
+        rows = reply.listOfReadAccessResults
+        if (
+            len(rows) != 1
+            or str(rows[0].objectIdentifier) != obj
+            or len(rows[0].listOfResults) != len(props)
+        ):
+            raise ValueError(
+                "The grouped occupancy read contains a different object or property count."
+            )
+        for prop, result in zip(props, rows[0].listOfResults, strict=True):
+            if int(result.propertyIdentifier) != prop or result.propertyArrayIndex is not None:
+                raise ValueError(
+                    "The grouped occupancy read returned a different property or index."
+                )
+            access = result.readResult
+            if access.propertyAccessError is not None or access.propertyValue is None:
+                raise ValueError(
+                    f"The controller declined the grouped read of {obj} property {prop}."
+                )
+            try:
+                values[obj, prop] = access.propertyValue.cast_out(schema.get_property_type(prop))
+            except (ValueError, TypeError, AttributeError, RejectException) as exc:
+                raise ValueError(
+                    f"The grouped read of {obj} property {prop} has an unexpected datatype."
+                ) from exc
+    return values
+
+
+async def observe(path, session, binding, firmware, *, exchange=None):
     """Verify the named native module, controller and separate effective output on the pinned route."""
     if "evidence_layer" not in session:
         router = (
@@ -196,9 +255,23 @@ async def observe(path, session, binding, firmware):
     reader = ApplicationWire(path).reader
     budget = ReadBudget(max_requests=24)
     remaining_read_retries = 3
+    grouped = None
+    if exchange is not None:
+        try:
+            grouped = await grouped_values(session, binding, exchange)
+        except (TimeoutError, ValueError) as exc:
+            if not isinstance(exc, TimeoutError) and str(exc) not in {
+                "Application File operation rejected: no-response",
+                "Application File operation rejected: unrecognized-service",
+                "Application File operation rejected: segmentation-not-supported",
+            }:
+                raise
+            session.setdefault("occupancy_read_fallbacks", []).append(str(exc) or "timeout")
 
     async def read(obj, prop, schema):
         nonlocal remaining_read_retries
+        if grouped is not None:
+            return grouped[obj, prop]
         while True:
             value, evidence = await reader.read(
                 session,
@@ -256,11 +329,13 @@ async def observe(path, session, binding, firmware):
     return states
 
 
-async def write_reviewed(path, session, binding, firmware, reviewed, desired, *, before_send):
+async def write_reviewed(
+    path, session, binding, firmware, reviewed, desired, *, before_send, read_exchange=None
+):
     """One reviewed, journalled configuration write. The caller verifies saved files independently."""
     if desired not in STATES[:2] or not callable(before_send):
         raise ValueError("Select a named occupancy default and provide a durable dispatch journal.")
-    fresh = await observe(path, session, binding, firmware)
+    fresh = await observe(path, session, binding, firmware, exchange=read_exchange)
     if fresh != reviewed or fresh["default"] == desired:
         raise ValueError("Occupancy review is stale or the selected setting already applies.")
     request = WritePropertyRequest(

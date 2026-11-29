@@ -96,6 +96,48 @@ async def test_ordinary_file_read_retries_only_a_missing_read_at_the_same_offset
 
 
 @pytest.mark.parametrize(
+    "budget,misses,failed_at",
+    [
+        (12, {i: 1 for i in range(10)}, None),
+        (6, {i: 1 for i in range(10)}, 6),
+        (12, {2: 5}, 2),
+    ],
+)
+async def test_large_file_read_bounds_missing_replies_per_file_and_offset(
+    monkeypatch, budget, misses, failed_at
+):
+    fs = ApplicationFiles(SimpleNamespace(), writable_files={3})
+    session = {}
+    waiting = misses.copy()
+
+    async def exchange(link, request, expected):
+        offset = int(request.accessMethod.streamAccess.fileStartPosition)
+        if waiting.get(offset, 0):
+            waiting[offset] -= 1
+            raise TimeoutError()
+        return SimpleNamespace(
+            endOfFile=offset == 9,
+            accessMethod=SimpleNamespace(
+                streamAccess=SimpleNamespace(fileStartPosition=offset, fileData=bytes([offset]))
+            ),
+        )
+
+    async def short_delay(_):
+        pass
+
+    monkeypatch.setattr(fs, "exchange", exchange)
+    monkeypatch.setattr("bms_tool.application_files.asyncio.sleep", short_delay)
+    if failed_at is None:
+        assert await fs.read(session, 3, read_retries=budget) == bytes(range(10))
+    else:
+        with pytest.raises(ValueError, match=f"byte offset {failed_at}:"):
+            await fs.read(session, 3, read_retries=budget)
+    attempted = [item["offset"] for item in session["file_read_retries"]]
+    assert len(attempted) <= budget
+    assert all(attempted.count(offset) <= 4 for offset in set(attempted))
+
+
+@pytest.mark.parametrize(
     "name,ambiguous,valid",
     [
         ("OCC-SCHEDULE", False, True),
@@ -203,7 +245,7 @@ def station(tmp_path, monkeypatch):
     async def read_files(*args):
         return peer.files
 
-    async def states(*args):
+    async def states(*args, **kwargs):
         return {
             "default": peer.state,
             "effective": "Occupied",
@@ -222,7 +264,10 @@ def station(tmp_path, monkeypatch):
             "priorities": list(peer.commands),
         }
 
-    async def dispatch(path, session, binding, firmware, before, desired, *, before_send):
+    async def dispatch(
+        path, session, binding, firmware, before, desired, *, before_send, read_exchange
+    ):
+        assert read_exchange == service.files.exchange
         assert await states() == before and binding["module"].startswith("524,")
         before_send(None)
         peer.writes.append(desired)

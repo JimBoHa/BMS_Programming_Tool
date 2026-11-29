@@ -91,10 +91,11 @@ class ApplicationFiles:
             raise ValueError("Select an actual File identifier.")
         if type(chunk) is not int or not 32 <= chunk <= 416:
             raise ValueError("Application File chunk exceeds the unsegmented profile.")
-        if type(read_retries) is not int or not 0 <= read_retries <= 4:
-            raise ValueError("Ordinary file reads support up to four extra requests per file.")
+        if type(read_retries) is not int or not 0 <= read_retries <= 12:
+            raise ValueError("Ordinary file reads support up to twelve extra requests per file.")
         result = bytearray()
         chunks = 0
+        retries_at_offset = 0
         while chunks < 8192:
             offset = len(result)
             request = AtomicReadFileRequest(
@@ -113,8 +114,9 @@ class ApplicationFiles:
                     isinstance(exc, TimeoutError)
                     or str(exc) == "Application File operation rejected: no-response"
                 )
-                if missing and read_retries:
+                if missing and read_retries and retries_at_offset < 4:
                     read_retries -= 1
+                    retries_at_offset += 1
                     session.setdefault("file_read_retries", []).append(
                         {"file": file_id, "offset": offset}
                     )
@@ -132,6 +134,7 @@ class ApplicationFiles:
             if len(data) > chunk or len(result) + len(data) > MAX_FILE_BYTES:
                 raise ValueError("Application File exceeds its bounded capture profile.")
             result.extend(data)
+            retries_at_offset = 0
             if reply.endOfFile:
                 if not result:
                     raise ValueError("Application backup File is empty.")

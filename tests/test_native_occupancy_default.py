@@ -3,9 +3,22 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
-from bacpypes3.apdu import SimpleAckPDU
+from bacpypes3.apdu import ReadPropertyMultipleACK, SimpleAckPDU
+from bacpypes3.basetypes import (
+    ErrorType,
+    ReadAccessResult,
+    ReadAccessResultElement,
+    ReadAccessResultElementChoice,
+)
+from bacpypes3.object import DeviceObject, MultiStateValueObject
 from bacpypes3.pdu import Address
-from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, ObjectIdentifier
+from bacpypes3.primitivedata import (
+    Boolean,
+    CharacterString,
+    Enumerated,
+    ObjectIdentifier,
+    PropertyIdentifier,
+)
 from bms_tool import native_occupancy_default as occ
 from bms_tool.mstp import header_crc
 
@@ -157,6 +170,102 @@ async def test_read_checks_both_occupancy_outputs_and_the_actual_timer(monkeypat
         assert observed["bypass_timer"] is True and observed["bypass"] == "Inactive"
 
 
+@pytest.mark.parametrize(
+    "fault", [None, "unsupported", "wrong property", "wrong sender object", "wrong type", "denied"]
+)
+async def test_grouped_source_checked_occupancy_reads(monkeypatch, fault):
+    binding = occ.program_binding(files()[3])
+    device, module, output = (binding[k] for k in ("device", "module", "output"))
+    schema = {device: DeviceObject, module: occ._ModuleProperties, output: MultiStateValueObject}
+    fields = {
+        device: {75: device, 77: binding["name"], 70: binding["model"], 120: 5, 44: "1.0"},
+        module: {
+            75: module,
+            77: binding["reference"],
+            3111: 1,
+            3110: 0,
+            3112: 4,
+            50032: 2,
+            50208: 3,
+            50209: 2,
+            3132: True,
+        },
+        output: {
+            75: output,
+            77: "EFF-OCC",
+            81: False,
+            103: 0,
+            110: ["Occupied", "Unoccupied", "Bypass", "Standby"],
+            85: 3,
+        },
+    }
+    batches, singles = [], []
+
+    def typed(obj, prop):
+        return schema[obj].get_property_type(PropertyIdentifier(prop))(fields[obj][prop])
+
+    async def read(session, budget, obj, prop, actual_schema, **options):
+        assert schema[obj] == actual_schema
+        singles.append((obj, prop))
+        return typed(obj, prop), {"status": "ok"}
+
+    async def exchange(session, request, expected):
+        assert expected is ReadPropertyMultipleACK
+        (spec,) = request.listOfReadAccessSpecs
+        obj = str(spec.objectIdentifier)
+        batches.append(obj)
+        if fault == "unsupported":
+            raise ValueError("Application File operation rejected: unrecognized-service")
+        results = []
+        for selector in spec.listOfPropertyReferences:
+            prop = int(selector.propertyIdentifier)
+            assert selector.propertyArrayIndex is None
+            native = typed(obj, prop)
+            result = ReadAccessResultElementChoice(propertyValue=native)
+            if obj == module and prop == 3111:
+                if fault == "wrong property":
+                    prop = 3110
+                if fault == "wrong type":
+                    result = ReadAccessResultElementChoice(propertyValue=CharacterString("Unknown"))
+                if fault == "denied":
+                    result = ReadAccessResultElementChoice(
+                        propertyAccessError=ErrorType(
+                            errorClass="property", errorCode="read-access-denied"
+                        )
+                    )
+            results.append(ReadAccessResultElement(propertyIdentifier=prop, readResult=result))
+        identifier = "device,555" if fault == "wrong sender object" and obj == device else obj
+        return ReadPropertyMultipleACK(
+            listOfReadAccessResults=[
+                ReadAccessResult(objectIdentifier=identifier, listOfResults=results)
+            ]
+        )
+
+    monkeypatch.setattr(
+        occ, "ApplicationWire", lambda _: SimpleNamespace(reader=SimpleNamespace(read=read))
+    )
+    sess = {"evidence_layer": True}
+    call = occ.observe(
+        SimpleNamespace(timeout=1, request_gap=0), sess, binding, "1.0", exchange=exchange
+    )
+    if fault not in (None, "unsupported"):
+        with pytest.raises(ValueError):
+            await call
+        assert not singles
+    else:
+        observed = await call
+        assert (
+            observed["default"] == "Unoccupied"
+            and observed["effective"] == "Bypass"
+            and observed["bypass_timer"]
+        )
+        if fault:
+            assert batches == [device] and len(singles) == sum(len(row) for row in fields.values())
+            assert sess["occupancy_read_fallbacks"]
+        else:
+            assert batches == [device, module, output] and not singles
+
+
 @pytest.mark.parametrize("alias", ["offset", "selector", "unknown storage"])
 def test_ambiguous_dynamic_storage_refused(alias):
     before = files()
@@ -225,7 +334,7 @@ async def test_review_dispatches_only_the_module_enum_without_priority(
     binding = occ.program_binding(files()[3])
     review = {"default": "Occupied", "effective": "Occupied"}
 
-    async def observe(*args):
+    async def observe(*args, **kwargs):
         return {**review, "effective": "Unoccupied"} if stale else review.copy()
 
     class Wire:
