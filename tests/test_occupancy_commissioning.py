@@ -21,12 +21,14 @@ from bacpypes3.primitivedata import (
     Unsigned,
 )
 from bms_tool import occupancy_commissioning as oc
+from bms_tool import occupancy_elapsed_time as timer
 from bms_tool.app import create_app
 from bms_tool.application_files import ApplicationFiles
 from bms_tool.native_occupancy_default import program_binding
 
 from .test_controller_application import encoded, native_record
 from .test_native_occupancy_default import files, saved
+from .test_occupancy_elapsed_time import counter_files, with_time
 
 
 def wired_application(application, ports):
@@ -390,9 +392,9 @@ def test_nested_occupancy_activity_preserves_its_binary_safety_input(name, ambig
 
 
 @pytest.fixture
-def station(tmp_path, monkeypatch):
+def station(tmp_path, monkeypatch, request):
     service = create_app(tmp_path).state.native_applications
-    original = files()
+    original = getattr(request, "param", files)()
     binding = program_binding(original[3])
     target = {"address": "40:5", "dnet": 40, "router": "192.0.2.1"}
     identity = {
@@ -567,3 +569,92 @@ async def test_already_configured_is_read_only(station):
     )
     assert review["status"] == "already_configured" and "token" not in review
     assert not peer.writes
+
+
+@pytest.mark.parametrize("station", [counter_files], indirect=True)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "lost-ack",
+        "other",
+        "inactive-proof",
+        "reset",
+        "implausible",
+        "bad-crc",
+        "lost-proof",
+        "unchanged-without-counter",
+    ],
+)
+async def test_counter_evidence_in_ordinary_apply_and_read_only_reconciliation(
+    station, monkeypatch, fault
+):
+    service, peer, request = station
+    plain = oc.ordinary_files
+    position = timer.selected_counter(peer.files)["offset"]
+    samples = []
+
+    async def read_clock(session, groups, exchange):
+        oid, _, fields = groups[0]
+        assert fields == (75, 77, 81, 103, 111, 33)
+        seconds = 100 + len(samples)
+        if fault in ("inactive-proof", "unchanged-without-counter") and not samples:
+            seconds = 50
+        if fault == "lost-proof" and samples:
+            raise TimeoutError("No readback")
+        if fault == "implausible" and samples:
+            seconds = 9000
+        samples.append(seconds)
+        return {
+            (oid, field): value
+            for field, value in zip(
+                fields,
+                [oid, "Equipment status", False, 0, (0, 0, 0, 0), Unsigned(seconds)],
+                strict=True,
+            )
+        }
+
+    async def read_files(*args):
+        data = await plain(*args)
+        if peer.writes and peer.state == "Unoccupied" and fault != "unchanged-without-counter":
+            data = with_time(data, position, 70 if fault == "reset" else 100)
+            if fault == "bad-crc":
+                data[12] = (
+                    data[12][: position + 4]
+                    + bytes([data[12][position + 4] ^ 1])
+                    + data[12][position + 5 :]
+                )
+            if fault == "other":
+                data[12] = bytes([data[12][0] ^ 1]) + data[12][1:]
+        return data
+
+    monkeypatch.setattr(timer.native, "read_property_group", read_clock)
+    monkeypatch.setattr(oc, "ordinary_files", read_files)
+    editor = service.occupancy_defaults
+    review = await editor.review(request)
+    assert review["elapsed_active_time_review"]["status"] == (
+        "unavailable" if fault in ("inactive-proof", "unchanged-without-counter") else "observed"
+    )
+    if fault == "lost-ack":
+        peer.behavior = "drop-ack"
+    outcome = await editor.apply(apply_request(request, review))
+    result = outcome["result"]
+    if fault == "lost-ack":
+        assert result["status"] == "unknown"
+        outcome = await service.reconcile(
+            operation_id="counter-readback", receipt_id=review["receipt_id"]
+        )
+        result = outcome["latest_readback"]
+    if fault in ("none", "lost-ack"):
+        assert result["status"] == "verified"
+        proof = result["preservation"]
+        assert proof["other_configuration_preserved"] and not proof["other_saved_bytes_identical"]
+        assert proof["elapsed_active_time"]["saved_seconds"] == 100
+        assert [v["seconds"] for v in proof["elapsed_active_time"]["after"]] == [101, 102]
+    elif fault == "unchanged-without-counter":
+        assert (
+            result["status"] == "verified" and result["preservation"]["other_saved_bytes_identical"]
+        )
+    else:
+        assert result["status"] == "unknown" and outcome["pending"]
+    assert peer.writes == ["Unoccupied"]

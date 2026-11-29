@@ -20,4 +20,6 @@ Some format 62 applications retain an earlier copy of an Analog Output's Restore
 
 The same review preserves paired Analog Value descriptions on supported applications. It validates the native owner for class 526 or 527 and the text in both copies, including on controllers that also retain priority masks.
 
+A running binary input can save its elapsed active time while an occupancy change is being verified. When the backup identifies one supported input, Review records its live counter. If that counter advances during Apply, verification checks the original and closing counter checksums, takes two more readings from the same input and compares every other saved byte. The receipt records all three readings and both saved values. A second changed setting, an input fault or a counter that cannot be reconciled leaves the change pending for readback.
+
 On CVM03050 controllers running 10.0.0.2125 or 11.0.2.8, the factory application may carry an earlier Device instance. The occupancy workflow can establish the current assignment from the saved Device identifier, model, format versions and controller name. It checks the occupancy block and schedule connection against both copies, then reads the selected controller again before applying the reviewed default. The original backup supplies the byte comparison for verification.

@@ -85,6 +85,16 @@ def program_binding(application):
     }
 
 
+def directory_rows(static):
+    offset = 0
+    while offset < len(static):
+        size = int.from_bytes(static[offset : offset + 2], "big")
+        if size < 14 or offset + size > len(static):
+            raise ValueError("Invalid saved directory framing.")
+        yield offset, static[offset : offset + size]
+        offset += size
+
+
 def saved_setting(files, binding):
     """Locate the selected persisted enum in the controller's own directory; never serialize a replacement."""
     static, dynamic = files[11], files[12]
@@ -92,12 +102,8 @@ def saved_setting(files, binding):
     selector = ((int(oid[0]) << 22) | int(oid[1])).to_bytes(4, "big") + DEFAULT.to_bytes(2, "big")
     selected = None
     spans = []
-    offset = 0
-    while offset < len(static):
-        size = int.from_bytes(static[offset : offset + 2], "big")
-        if size < 14 or offset + size > len(static):
-            raise ValueError("Invalid saved directory framing.")
-        entry = static[offset : offset + size]
+    for offset, entry in directory_rows(static):
+        size = len(entry)
         flags, datatype = entry[8:10]
         if flags in (0x27, 0x67, 0x6F, 0xEF):
             if size != 16 or datatype not in STORAGE:
@@ -137,7 +143,6 @@ def saved_setting(files, binding):
             if code not in range(len(STATES)):
                 raise ValueError("Saved occupancy default is outside its state set.")
             selected = {"code": code, "offset": position, "directory_offset": offset}
-        offset += size
     spans.sort()
     if any(next_start < end for (_, end), (next_start, _) in pairwise(spans)):
         raise ValueError("Saved parameter slots overlap.")
@@ -146,6 +151,10 @@ def saved_setting(files, binding):
         "offset": None,
         "directory_offset": None,
     }
+
+
+class OtherSavedChanges(ValueError):
+    """A separate saved value changed alongside the requested occupancy edit."""
 
 
 def verify_saved_change(before, after, binding, desired):
@@ -162,14 +171,16 @@ def verify_saved_change(before, after, binding, desired):
             or start != len(before[12])
             or after[12][:-3] != before[12]
         ):
-            raise ValueError("Additional saved configuration changed with the new occupancy entry.")
+            raise OtherSavedChanges(
+                "Additional saved configuration changed with the new occupancy entry."
+            )
     elif (
         old["offset"] != start
         or before[11] != after[11]
         or before[12][:start] != after[12][:start]
         or before[12][start + 3 :] != after[12][start + 3 :]
     ):
-        raise ValueError("Unrelated existing saved configuration changed.")
+        raise OtherSavedChanges("Unrelated existing saved configuration changed.")
     return {
         "previous": STATES[old["code"]],
         "saved": STATES[new["code"]],

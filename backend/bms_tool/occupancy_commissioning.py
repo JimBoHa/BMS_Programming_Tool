@@ -12,6 +12,7 @@ from fastapi import APIRouter
 from pydantic import Field
 
 from . import native_occupancy_default as native
+from . import occupancy_elapsed_time
 from .application_wire import ApplicationWire
 from .device_details import DeviceDetailsRequest
 from .moi_application import _list, _structs
@@ -329,6 +330,9 @@ class OccupancyCommissioning:
                     return {**body, "status": "already_configured"}
                 if expected not in native.STATES[:2]:
                     raise ValueError("The existing default uses another occupancy mode.")
+                counter = await occupancy_elapsed_time.baseline(s, session, files)
+                if counter is not None:
+                    body["elapsed_active_time_review"] = counter
                 return {
                     **s.retain_plan(body, options, session["app"], session["config"]),
                     "status": "reviewed",
@@ -439,11 +443,18 @@ class OccupancyCommissioning:
                 "states": states,
                 "schedule": schedule,
             }
-        proof = native.verify_saved_change(
-            before, after, binding, native.STATES.index(body["desired"])
-        )
         if states["default"] != body["desired"]:
             raise ValueError("The live and saved default disagree at readback.")
+        desired = native.STATES.index(body["desired"])
+        try:
+            proof = native.verify_saved_change(before, after, binding, desired)
+        except native.OtherSavedChanges:
+            counter = body.get("elapsed_active_time_review") or {}
+            if counter.get("status") != "observed":
+                raise
+            proof = await occupancy_elapsed_time.verify(
+                s, session, before, after, binding, desired, counter
+            )
         return {
             "status": "verified",
             "may_have_applied": True,
