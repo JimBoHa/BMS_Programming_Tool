@@ -29,11 +29,8 @@ from .test_controller_application import encoded, native_record
 from .test_native_occupancy_default import files, saved
 
 
-@pytest.mark.parametrize(
-    "ports,valid", [([50208], True), ([50208, 3111], False), ([50208, 50208], False), ([], False)]
-)
-def test_schedule_source_and_driven_default_follow_the_native_graph(ports, valid):
-    base = bytearray(files()[3])
+def wired_application(application, ports):
+    base = bytearray(application)
 
     def wire(port):
         return b"\x3e" + b"".join(encoded(Unsigned(v)) for v in (0, 663, 1, port)) + b"\x3f"
@@ -60,7 +57,14 @@ def test_schedule_source_and_driven_default_follow_the_native_graph(ports, valid
     struct.pack_into("<I", base, 10, struct.unpack_from("<I", base, 10)[0] + 2)
     for record in (parent, schedule):
         base.extend(struct.pack("<H", len(record) + 2) + record)
-    base = bytes(base)
+    return bytes(base)
+
+
+@pytest.mark.parametrize(
+    "ports,valid", [([50208], True), ([50208, 3111], False), ([50208, 50208], False), ([], False)]
+)
+def test_schedule_source_and_driven_default_follow_the_native_graph(ports, valid):
+    base = wired_application(files()[3], ports)
     binding = program_binding(base)
     if valid:
         assert oc.schedule_input(base, binding) == {
@@ -465,7 +469,7 @@ def station(tmp_path, monkeypatch):
             return {"rejected": True, "acknowledged": False, "reason": "Write rejected"}
         if peer.behavior != "delayed":
             peer.state = desired
-            peer.files = saved(original, 1)
+            peer.files = saved(peer.files, 1)
         if peer.behavior == "drop-ack":
             raise TimeoutError("Reply lost")
         return {"rejected": False, "acknowledged": True}

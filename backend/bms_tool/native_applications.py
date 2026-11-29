@@ -665,7 +665,7 @@ class NativeApplications(
             source_digest = receipt.pop("evidence_sha256")
             return evidence({**receipt, "snapshot_evidence_sha256": source_digest})
 
-    def check_capture(self, options):
+    def capture_on_route(self, options):
         receipt, files = self.storage.load(options.capture_id)
         if (
             receipt["target"] != self.target(options)
@@ -675,6 +675,10 @@ class NativeApplications(
             raise ValueError(
                 "Select a backup captured from this exact controller route and interface."
             )
+        return receipt, files
+
+    def check_capture(self, options):
+        receipt, files = self.capture_on_route(options)
         if not receipt.get("source_identity_matches"):
             raise ValueError(
                 receipt.get("source_identity_error")

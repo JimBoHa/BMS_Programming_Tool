@@ -19,3 +19,5 @@ During a backup or saved-setting check, a missing file reply can be read again a
 Some format 62 applications retain an earlier copy of an Analog Output's Restore Command Priority setting alongside the current copy. The occupancy review checks the owning output, the order of the two records, and the encoding of all 16 priorities in each copy. After the occupancy edit, verification compares both copies byte for byte with the original backup.
 
 The same review preserves paired Analog Value descriptions on supported applications. It validates the native owner for class 526 or 527 and the text in both copies, including on controllers that also retain priority masks.
+
+On CVM03050 controllers running 10.0.0.2125 or 11.0.2.8, the factory application may carry an earlier Device instance. The occupancy workflow can establish the current assignment from the saved Device identifier, model, format versions and controller name. It checks the occupancy block and schedule connection against both copies, then reads the selected controller again before applying the reviewed default. The original backup supplies the byte comparison for verification.

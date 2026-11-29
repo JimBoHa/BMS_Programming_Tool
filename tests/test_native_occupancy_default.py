@@ -26,8 +26,10 @@ from .test_controller_application import encoded, native_record
 from .test_moi_parameters import parameters_source
 
 
-def files(*, duplicate=False, default=None, internal_input=False):
-    base, directory, values = parameters_source(compressed=False)
+def files(*, duplicate=False, default=None, internal_input=False, base_files=None):
+    base, directory, values = (
+        base_files if base_files is not None else parameters_source(compressed=False)
+    )
     props = [
         (75, encoded(ObjectIdentifier((524, 17)))),
         (32527, encoded(CharacterString("controller/logic.524_17"))),
