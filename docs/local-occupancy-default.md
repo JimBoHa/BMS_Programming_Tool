@@ -17,3 +17,5 @@ On slower networks the reader can request related properties together. It checks
 During a backup or saved-setting check, a missing file reply can be read again at the same byte offset. The retry budget grows with file size, up to twelve extra reads per file and four at any one offset. An ordinary file or grouped property request can wait up to 15 seconds for its reply. The reader checks the source and length and reads both saved-parameter files twice. This retry applies only to reads.
 
 Some format 62 applications retain an earlier copy of an Analog Output's Restore Command Priority setting alongside the current copy. The occupancy review checks the owning output, the order of the two records, and the encoding of all 16 priorities in each copy. After the occupancy edit, verification compares both copies byte for byte with the original backup.
+
+The same review preserves paired Analog Value descriptions on supported applications. It validates the native owner for class 526 or 527 and the text in both copies, including on controllers that also retain priority masks.

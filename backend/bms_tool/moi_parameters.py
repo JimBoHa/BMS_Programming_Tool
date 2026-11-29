@@ -13,6 +13,7 @@ import zlib
 from bacpypes3.pdu import PDUData
 from bacpypes3.primitivedata import (
     Boolean,
+    CharacterString,
     ClosingTag,
     Enumerated,
     Integer,
@@ -24,6 +25,7 @@ from bacpypes3.primitivedata import (
     Unsigned,
 )
 
+from .moi_application import _atomic
 from .moi_identity import MoiIdentity, sha
 from .mstp import header_crc
 
@@ -66,6 +68,42 @@ def _inline(data, datatype):
     return _encode([*tags[1:-1], ClosingTag(2)])
 
 
+def _superseded_description(app, record, row, following, *, supported_classes=(526,)):
+    """Recognize an inactive description immediately preceding its active copy."""
+    oid = int.from_bytes(row[2:6], "big")
+    instance = oid & 4194303
+    native_class = int.from_bytes(row[10:12], "big")
+    size = int.from_bytes(following[:2], "big")
+    if (
+        (app.reader.scalar(app.root, 4128), app.reader.scalar(app.root, 4129)) != (62, 62)
+        or int.from_bytes(row[6:8], "big") != 28
+        or row[9] != 7
+        or oid >> 22 != 2
+        or record is None
+        or native_class not in supported_classes
+        or record["class_id"] != native_class
+        or app.reader.scalar(record, 75) != f"analog-value,{instance}"
+        or not 14 <= size <= len(following)
+        or following[2:8] != row[2:8]
+        or following[8] != 0x4F
+        or following[9:12] != row[9:12]
+    ):
+        raise ValueError("Unqualified inactive inline description or missing active partner.")
+    for entry in (row, following[:size]):
+        tags = TagList.decode(PDUData(_inline(bytes(entry[12:-2]), 7)[:-1]))
+        if len(tags) != 1:
+            raise ValueError("A paired inline description requires exactly one character string.")
+        _atomic(tags[0], CharacterString)
+    return {
+        "class": native_class,
+        "instance": instance,
+        "property": 28,
+        "role": "superseded-inline-description",
+        "directory_sha256": sha(row),
+        "policy": "Original backup retains this record. The following active description supplies the application value.",
+    }
+
+
 class ParameterApplication:
     def __init__(self, archive, static, dynamic):
         self.application = app = MoiIdentity(archive)
@@ -96,8 +134,14 @@ class ParameterApplication:
             repeated_unsaved = flags == 0x27 and selectors.get(selector) == (0x27, cid)
             if cid > 1023 or (selector in selectors and not repeated_unsaved):
                 raise ValueError("Static parameter selector is invalid or duplicated.")
-            selectors[selector] = (flags, cid)
             record = objects.get((cid << 22) | (oid & 4194303))
+            if flags == 0x0F:
+                self.retained_runtime_parameters.append(
+                    _superseded_description(app, record, row, memoryview(static)[offset + length :])
+                )
+                offset += length
+                continue
+            selectors[selector] = (flags, cid)
             # A directory may retain the root's logical reference identity
             # (for example 8-1) while the native root header uses its assigned
             # BACnet Device instance. Resolve only the exact declared reference
