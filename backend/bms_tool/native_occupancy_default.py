@@ -22,6 +22,7 @@ from .moi_identity import MoiIdentity
 from .moi_parameters import STORAGE
 from .mstp import header_crc
 from .property_evidence import PropertyEvidence, ReadBudget
+from .saved_output_restore import output_restore_pair
 
 DEFAULT = 3111
 BYPASS_TIMER = 3132
@@ -105,6 +106,8 @@ def saved_setting(files, binding):
             if end > len(dynamic):
                 raise ValueError("Saved directory points outside the captured values.")
             spans.append((start, end))
+        elif flags == 0x0F:
+            output_restore_pair(files[3], static, offset)
         elif flags != 0x4F:
             raise ValueError("Unknown saved parameter storage layout.")
         if (
