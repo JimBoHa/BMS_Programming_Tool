@@ -19,10 +19,11 @@ from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, Object
 from .application_wire import ApplicationWire
 from .bacnet_exchange import confirmed_exchange
 from .moi_identity import MoiIdentity
-from .moi_parameters import STORAGE
+from .moi_parameters import STORAGE, _superseded_description
 from .mstp import header_crc
 from .property_evidence import PropertyEvidence, ReadBudget
 from .saved_output_restore import output_restore_pair
+from .saved_parameter_pair import retained_pair
 
 DEFAULT = 3111
 BYPASS_TIMER = 3132
@@ -106,6 +107,9 @@ def saved_setting(files, binding):
             if end > len(dynamic):
                 raise ValueError("Saved directory points outside the captured values.")
             spans.append((start, end))
+        elif flags == 0x0F and datatype == 7:
+            image, owner, inactive, active = retained_pair(files[3], static, offset, 526, 7)
+            _superseded_description(image, owner, inactive, active)
         elif flags == 0x0F:
             output_restore_pair(files[3], static, offset)
         elif flags != 0x4F:
