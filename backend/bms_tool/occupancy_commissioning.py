@@ -17,6 +17,7 @@ from .device_details import DeviceDetailsRequest
 from .moi_application import _list, _structs
 from .moi_identity import MoiIdentity, seal, sha
 from .property_evidence import PropertyEvidence, ReadBudget
+from .saved_device_assignment import assigned_application, supported_assignment
 
 KIND = "occupancy-default"
 PROFILE = "native-occupancy-default/1"
@@ -218,6 +219,30 @@ async def ordinary_files(service, session, device):
     return files
 
 
+def binding_for_capture(files, identity, *, source_identity_matches):
+    binding = native.program_binding(files[3])
+    if not source_identity_matches:
+        data = assigned_application(files, identity)
+        effective = native.program_binding(data)
+        if any(
+            binding[key] != effective[key] for key in ("module", "reference", "output", "formats")
+        ) or schedule_input(files[3], binding) != schedule_input(data, effective):
+            raise ValueError("Saved settings changed the occupancy module or its schedule wiring.")
+        binding = {
+            **binding,
+            "device": effective["device"],
+            "name": effective["name"],
+            "model": effective["model"],
+        }
+    if (
+        binding["device"] != identity["device"]
+        or binding["name"] != identity["object-name"]
+        or binding["model"] != identity["model-name"]
+    ):
+        raise ValueError("The retained program and captured device identity differ.")
+    return binding
+
+
 class OccupancyCommissioning:
     def __init__(self, service):
         self.service = service
@@ -235,7 +260,10 @@ class OccupancyCommissioning:
             if row["target"] == target
             and row["device"] == options.device
             and row["connector_config"] == s.bacnet.config
-            and row.get("source_identity_matches")
+            and (
+                row.get("source_identity_matches")
+                or supported_assignment(row.get("application") or {}, row["identity"])
+            )
         ]
         receipts = [
             {
@@ -251,16 +279,15 @@ class OccupancyCommissioning:
         return {"captures": captures, "receipts": receipts}
 
     def source(self, options):
-        record, files = self.service.check_capture(options)
+        record, files = self.service.capture_on_route(options)
         if record["evidence_sha256"] != options.snapshot_sha256:
             raise ValueError("The selected backup no longer matches its reviewed fingerprint.")
-        binding = native.program_binding(files[3])
-        if (
-            binding["device"] != options.device
-            or binding["name"] != record["identity"]["object-name"]
-            or binding["model"] != record["identity"]["model-name"]
-        ):
-            raise ValueError("The retained program and captured device identity differ.")
+        identity = record["identity"]
+        if identity["device"] != options.device:
+            raise ValueError("The responding controller differs from the captured Device.")
+        binding = binding_for_capture(
+            files, identity, source_identity_matches=record.get("source_identity_matches") is True
+        )
         return record, files, binding
 
     async def review(self, options):
