@@ -47,23 +47,33 @@ def qualify_parameter_additions(application, parameter_merge):
             raise ValueError("An omitted saved field no longer has its original native object.")
         expected = ROOT_TYPES.get(pid) if record is app.root else MODULE_TYPES.get((cid, pid))
         versions = app.summary()["format_versions"]
-        if versions == {"acs": 62, "dmcs": 62} and cid == 241 and pid in (69, 3930):
+        if versions == {"acs": 62, "dmcs": 62} and (cid, pid) in {
+            (241, 65),  # Analog Output Max Pres Value
+            (241, 69),  # Analog Output Min Pres Value
+            (241, 3930),  # Analog Output Use COV Min Send Time
+            (251, 104),  # Position Adjust Output Relinquish Default
+            (628, 3930),  # Analog Input Use COV Min Send Time
+        }:
             declared = app.reader.scalar(record, 75)
+            input_object = cid == 628
             if (
                 not isinstance(declared, str)
                 or (record["properties"].get(75, {}).get("scalar") or {}).get("datatype")
                 != "ObjectIdentifier"
-                or int(ObjectIdentifier(declared)[0]) != 1
+                or int(ObjectIdentifier(declared)[0]) != (0 if input_object else 1)
             ):
-                raise ValueError("The saved configuration has no declared native Analog Output.")
+                label = "Analog Input" if input_object else "Analog Output"
+                raise ValueError(f"The saved configuration has no declared native {label}.")
             value = app.reader.scalar(record, pid)
-            if pid == 69:  # Minimum Present Value
+            if pid in (65, 69, 104):
                 if type(value) is not float or not math.isfinite(value):
-                    raise ValueError("Saved output minimum must be a finite application Real.")
+                    raise ValueError(
+                        "Saved output limit or default must be a finite application Real."
+                    )
                 expected = 4
-            else:  # Use COV Min Send Time, inherited from the output's native base class
+            else:
                 if type(value) is not bool:
-                    raise ValueError("Saved output COV timing selection must be a Boolean.")
+                    raise ValueError("Saved COV timing selection must be a Boolean.")
                 expected = 1
         if (versions["acs"], versions["dmcs"]) in ANALOG_DEFAULT_FORMATS:
             expected = ANALOG_DEFAULT_TYPES.get((cid, pid), expected)

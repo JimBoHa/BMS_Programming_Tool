@@ -20,6 +20,12 @@ data models do not inherit that declaration. An unknown property or mismatched
 application datatype blocks capture eligibility and transfer review before a
 restore can begin. Original application and PSS files remain available locally.
 
+On ACS/DMCS 62/62, reconstruction preserves finite minimum and maximum values
+on native Analog Outputs and the finite relinquish default of a position-adjust
+output. It also preserves the Boolean COV minimum-send-time selection on the
+qualified native analog input and output classes. Each field requires the
+corresponding declared BACnet object type and application datatype.
+
 The storage merger remains independently usable for local analysis. Its ability
 to decode a saved slot does not grant field-transfer eligibility. Identity,
 point-name, Real/Boolean-default and wire-source transfers all enforce the same

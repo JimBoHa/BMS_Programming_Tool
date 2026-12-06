@@ -170,6 +170,20 @@ def test_saved_analog_output_configuration_round_trips(pid, kind, payload):
 
 
 @pytest.mark.parametrize(
+    "cid,external,pid,kind,payload",
+    [
+        (241, 1, 65, 4, struct.pack(">f", 85.5)),
+        (251, 1, 104, 4, struct.pack(">f", 33.75)),
+        (628, 0, 3930, 1, bytes([0])),
+        (628, 0, 3930, 1, bytes([1])),
+    ],
+)
+def test_actual_analog_owner_and_type_qualify_a_saved_setting(cid, external, pid, kind, payload):
+    image, report = saved_analog_output_setting(pid, kind, payload, cid=cid, external=external)
+    assert qualify_parameter_additions(image, report)["qualified_fields"] == 1
+
+
+@pytest.mark.parametrize(
     "pid,kind,payload,options",
     [
         (69, 2, bytes(4), {}),
@@ -180,12 +194,18 @@ def test_saved_analog_output_configuration_round_trips(pid, kind, payload):
         (3930, 1, bytes([0]), {"versions": (62, 60)}),
         (69, 4, bytes(4), {"versions": (60, 60)}),
         (69, 4, bytes(4), {"cid": 251}),
+        (65, 4, struct.pack(">f", float("-inf")), {}),
+        (104, 4, struct.pack(">f", float("nan")), {"cid": 251}),
+        (104, 4, bytes(4), {"cid": 241}),
+        (104, 4, bytes(4), {"cid": 251, "external": 0}),
+        (3930, 1, bytes([0]), {"cid": 628, "external": 1}),
+        (3930, 1, bytes([0]), {"cid": 628, "external": 0, "versions": (60, 60)}),
     ],
 )
 def test_output_configuration_requires_declared_owner_release_and_scalar(
     pid, kind, payload, options
 ):
-    with pytest.raises(ValueError, match="finite|Boolean|Analog Output|Unqualified"):
+    with pytest.raises(ValueError, match="finite|Boolean|Analog Output|Analog Input|Unqualified"):
         image, report = saved_analog_output_setting(pid, kind, payload, **options)
         qualify_parameter_additions(image, report)
 
