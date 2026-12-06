@@ -160,3 +160,21 @@ identity, operational status and an exact expanded-application readback. This is
 one field acceptance result; it does not establish support for every model.
 Read-only acquisition and offline binary equivalence alone do not establish
 physical application acceptance.
+
+
+## Checking an acknowledged program after a failed start
+
+Use the pending transfer receipt in the native application readback workflow.
+The check remains available after restarting BMS Tool. If the same station,
+model and firmware report `No Application`, the tool checks the file and
+end-of-restore acknowledgements and compares the controller archive against the
+exact bytes retained before dispatch. This also covers program edits such as
+default values, wiring, input configuration and execution order. Identity and
+instance edits retain their own readback workflows.
+
+When every transferred byte matches, the receipt reports
+`image_present_application_not_running` and identifies the verified backup
+available for recovery. The receipt remains pending. A missing reviewed image,
+a different digest or an incomplete comparison leaves startup unconfirmed.
+The check performs ordinary file reads. A recovery transfer requires its own
+review and confirmation.

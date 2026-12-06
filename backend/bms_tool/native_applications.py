@@ -1547,24 +1547,23 @@ class NativeApplications(
         identity = observed.get("identity")
         if program_edit and identity is not None and identity != intent["identity"]:
             result["error"] = "Controller identity changed during the native application transfer."
-            if inline_operation is inline_shadow:
-                from .native_application_start_failure import inspect_failed_start
+            from .native_application_start_failure import inspect_failed_start
 
-                failure = await inspect_failed_start(self, session, intent, identity, inline_image)
-                if failure is not None:
-                    result["application_start"] = failure
-                    result["read_only"] = True
-                    result["backup_effects"] = {
-                        **backup_effects(),
-                        "scope": "acknowledged image readback after a failed application start",
-                        "possible_state_commands": [],
-                        "file_reads": [3],
-                    }
-                    if failure["status"] == "image_present_application_not_running":
-                        result["error"] = (
-                            "The controller retains the acknowledged image and reports no running "
-                            "application. Its original recovery image is available."
-                        )
+            failure = await inspect_failed_start(self, session, intent, identity, inline_image)
+            if failure is not None:
+                result["application_start"] = failure
+                result["read_only"] = True
+                result["backup_effects"] = {
+                    **backup_effects(),
+                    "scope": "acknowledged image readback after a failed application start",
+                    "possible_state_commands": [],
+                    "file_reads": [3],
+                }
+                if failure["status"] == "image_present_application_not_running":
+                    result["error"] = (
+                        "The controller retains the acknowledged image and reports no running "
+                        "application. Its original recovery image is available."
+                    )
             return result
         if identity is not None:
             try:
