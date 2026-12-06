@@ -11,7 +11,7 @@ class LegacyInlineSequenceCompiler(CompactInlineSequenceCompiler):
     separate_root_layout = True
     allow_floating = True
 
-    def export(self, *, shadow, grouped=False, position_additions=False):
+    def export(self, *, shadow, grouped=False, position_additions=False, parent_first=False):
         payload, details = super().export(shadow=shadow)
         if not grouped:
             return payload, details
@@ -20,7 +20,7 @@ class LegacyInlineSequenceCompiler(CompactInlineSequenceCompiler):
 
         payload, hierarchy = ActivityDrawing(
             self.application, payload, details, position_additions=position_additions
-        ).encode()
+        ).encode(parent_first=parent_first)
         new_objects = hierarchy["added_objects"]
         return payload, {
             **details,

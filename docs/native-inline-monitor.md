@@ -157,9 +157,11 @@ The command line accepts a native application, its static and dynamic parameter 
 ```sh
 bms-tool inline-reheat-draft --application program.bin --static static.bin \
   --dynamic saved.bin --prototype library.bin --first-instance 3000000 \
-  --purpose control --layout positioned-activities
+  --purpose control --layout ordered-activities
 ```
 
 Repeat the command with the returned `--review-sha256` and a new `--output` filename to save the exact reviewed copy. The command checks the native model and format in the supplied files. The capture-based interface additionally verifies the recorded firmware and vendor.
 
-The CLI retains `--layout activities` as its default for reproducing earlier reviews.
+For new grouped reviews, Studio writes each generated Activity before its ports and blocks and keeps its descendants together. It checks every record against the reviewed content after reopening the file. The original records retain their relative order and the root drawing footer stays at the end. The record-order check covers file structure. A restart and live sequence readback on the target firmware establish controller operation.
+
+New CLI reviews use `--layout ordered-activities` by default. Previously reviewed files can still be reproduced with `--layout activities` or `--layout positioned-activities`. Exporting an older sealed CLI review that omitted the layout also reproduces its original file.

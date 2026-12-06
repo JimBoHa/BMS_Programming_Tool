@@ -45,6 +45,7 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
     if purpose not in ("observe", "control") or layout not in (
         "activities",
         "positioned-activities",
+        "ordered-activities",
         "flat",
     ):
         raise ValueError("Unknown inline reheat draft purpose or layout.")
@@ -60,7 +61,8 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
     candidate, details = compiler.export(
         shadow=purpose == "observe",
         grouped=layout != "flat",
-        position_additions=layout == "positioned-activities",
+        position_additions=layout in ("positioned-activities", "ordered-activities"),
+        parent_first=layout == "ordered-activities",
     )
     review = {
         "profile": PROFILE,
@@ -83,7 +85,9 @@ class RetainedDraft(MonitorReview):
     prototype_capture_id: Identifier
     prototype_sha256: Hash
     purpose: Literal["observe", "control"] = "observe"
-    layout: Literal["activities", "positioned-activities", "flat"] = "activities"
+    layout: Literal["activities", "positioned-activities", "ordered-activities", "flat"] = (
+        "activities"
+    )
     sampling: Literal["paired", "clock-edge"] = "paired"
 
 
@@ -145,16 +149,24 @@ def local_draft(options):
         )
     }
     prototype = _bounded(options.prototype, MAX_SOURCE)
-    candidate, review = compile_draft(
-        files,
-        prototype,
-        options.first_instance,
-        options.purpose,
-        options.layout,
-        getattr(options, "sampling", "paired"),
-    )
+
+    def compile_layout(layout):
+        return compile_draft(
+            files,
+            prototype,
+            options.first_instance,
+            options.purpose,
+            layout,
+            getattr(options, "sampling", "paired"),
+        )
+
+    candidate, review = compile_layout(options.layout or "ordered-activities")
     fingerprint = seal(review)
     if options.output is not None:
+        if options.layout is None and options.review_sha256 != fingerprint:
+            # Older CLI reviews omitted the layout when they sealed an "activities" export.
+            candidate, review = compile_layout("activities")
+            fingerprint = seal(review)
         if options.review_sha256 != fingerprint:
             raise ValueError("Review the current files, layout and valve wiring before saving.")
         writer = NamedTemporaryFile(

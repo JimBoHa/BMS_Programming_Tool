@@ -88,7 +88,8 @@ test("review and save a grouped native control draft with the field connection c
   expect(response.status()).toBe(200);
   const r = await response.json();
   expect(r.sampling).toBe("clock-edge");
-  expect(r.layout).toBe("positioned-activities");
+  expect(r.layout).toBe("ordered-activities");
+  expect(r.compilation.activity_layout.record_order).toBe("parent-first");
   expect(r.production_transfer_qualified).toBe(false);
   expect(r.controller_queries).toBe(false);
   await expect(

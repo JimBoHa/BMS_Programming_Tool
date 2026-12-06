@@ -38,7 +38,9 @@ def main():
     inline.add_argument("--first-instance", type=int, required=True)
     inline.add_argument("--purpose", choices=("observe", "control"), default="observe")
     inline.add_argument(
-        "--layout", choices=("flat", "activities", "positioned-activities"), default="activities"
+        "--layout",
+        choices=("flat", "activities", "positioned-activities", "ordered-activities"),
+        help="Defaults to the grouped, parent-first native record order for new reviews.",
     )
     inline.add_argument("--sampling", choices=("paired", "clock-edge"), default="paired")
     inline.add_argument("--output", type=Path)

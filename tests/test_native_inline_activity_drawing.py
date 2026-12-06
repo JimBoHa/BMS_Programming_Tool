@@ -10,6 +10,7 @@ from bacpypes3.primitivedata import Enumerated
 from bms_tool.__main__ import main
 from bms_tool.moi_application import _structs
 from bms_tool.moi_identity import MoiIdentity, sha
+from bms_tool.native_activity_record_order import order_activity_records
 from bms_tool.native_inline_activity_drawing import ActivityDrawing, Port
 from bms_tool.native_inline_activity_plan import plan_activities
 from bms_tool.native_inline_draft import compile_draft, local_draft
@@ -57,6 +58,71 @@ def compiler(model="FX-PCV1630-0"):
     program = LegacyInlineSequenceCompiler(files, donor, 200)
     program.body()
     return program
+
+
+@pytest.mark.parametrize(
+    ("model", "sampling", "purpose", "root_layout"),
+    [
+        ("FX-PCV1630-0", "clock-edge", "control", True),
+        ("MS-VMA1630-0", "clock-edge", "observe", True),
+        ("FX-PCV1630-0", "paired", "observe", False),
+        ("MS-VMA1630-0", "paired", "control", False),
+    ],
+)
+def test_grouped_record_order_preserves_records_and_keeps_each_new_subtree_together(
+    model, sampling, purpose, root_layout
+):
+    files = drawing_source(model, root_layout=root_layout)
+    donor = authored_source(catalog=True, model=model, wide=True)[3]
+    args = (files, donor, 200, purpose)
+    legacy, previous = compile_draft(*args, "positioned-activities", sampling)
+    ordered, current = compile_draft(*args, "ordered-activities", sampling)
+    source, old, new = (MoiIdentity(v) for v in (files[3], legacy, ordered))
+
+    def frames(app):
+        return {app.data[r["offset"] + 6 : r["offset"] + 10]: r["sha256"] for r in app.records}
+
+    prior, before, after = (frames(app) for app in (source, old, new))
+    assert old.data != new.data and before == after
+    assert [oid for oid in after if oid in prior] == list(prior)
+    if root_layout:
+        assert old.records[-1]["class_id"] == new.records[-1]["class_id"] == 127
+    assert previous["compilation"]["new_avs"] == current["compilation"]["new_avs"]
+    assert current["compilation"]["activity_layout"]["record_order"] == "parent-first"
+    assert current["controller_queries"] is current["production_transfer_qualified"] is False
+    refs = [new.reader.scalar(r, 32527) or "" for r in new.records]
+    for index, (oid, ref) in enumerate(zip(after, refs, strict=True)):
+        if oid in prior:
+            continue
+        parent = ref.rpartition(".")[0]
+        assert refs.index(parent) < index
+        children = [i for i, p in enumerate(refs) if p.startswith(ref + ".")]
+        assert children == list(range(index + 1, index + 1 + len(children)))
+    assert order_activity_records(source, new, current["compilation"]["root_ref"]).source == ordered
+
+
+def test_grouped_record_order_rejects_an_orphaned_new_pin():
+    from bacpypes3.primitivedata import CharacterString
+
+    build = compiler()
+    old, report = build.export(shadow=True, grouped=True)
+    app = MoiIdentity(old)
+    root = report["root_ref"]
+    pin = next(
+        r
+        for r in app.records
+        if r["class_id"] == 527
+        and (app.reader.scalar(r, 32527) or "").startswith(root + ".536_")
+        and app.reader.scalar(r, 32527) not in build.application.reader.records
+    )
+    records = [
+        replace_properties(app, r, {32527: encoded(CharacterString(root + ".absent.pin"))})
+        if r is pin
+        else app.data[r["offset"] : r["end_offset"]]
+        for r in app.records
+    ]
+    with pytest.raises(ValueError, match="owning Activity"):
+        order_activity_records(build.application, MoiIdentity(archive(app, records)), root)
 
 
 @pytest.mark.parametrize("sampling", ["clock-edge", "paired"])
@@ -165,7 +231,7 @@ def test_cli_requires_unchanged_review_before_writing_new_local_file(tmp_path, m
     main()
     reviewed = json.loads(capsys.readouterr().out)
     assert not reviewed["controller_queries"] and not reviewed["local_copy_written"]
-    assert reviewed["purpose"] == "observe" and reviewed["layout"] == "activities"
+    assert reviewed["purpose"] == "observe" and reviewed["layout"] == "ordered-activities"
     output = tmp_path / "drawing.moi"
     opts = Namespace(
         **dict(zip(flags, paths, strict=True)),
@@ -187,6 +253,20 @@ def test_cli_requires_unchanged_review_before_writing_new_local_file(tmp_path, m
     with pytest.raises(FileExistsError):
         main()
     output.unlink()
+
+    old = local_draft(
+        Namespace(**{**vars(opts), "layout": "activities", "purpose": "observe", "output": None})
+    )
+    monkeypatch.setattr(
+        sys, "argv", cli + ["--output", str(output), "--review-sha256", old["review_sha256"]]
+    )
+    main()
+    assert json.loads(capsys.readouterr().out)["layout"] == "activities"
+    assert sha(output.read_bytes()) == old["compilation"]["candidate_sha256"]
+    output.unlink()
+    monkeypatch.setattr(
+        sys, "argv", cli + ["--output", str(output), "--review-sha256", reviewed["review_sha256"]]
+    )
 
     def fail_publish(*args):
         raise OSError("storage unavailable")
@@ -230,6 +310,7 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
     assert archive["inline_draft_profile"] == "native-inline-local-program-draft/1"
     assert archive["inline_edge_sampling"] is True
     assert archive["inline_positioned_activities"] is True
+    assert archive["inline_ordered_activities"] is True
     options = {
         **target,
         **selector,
@@ -262,6 +343,7 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
         for change in (
             {"sampling": "clock-edge"},
             {"layout": "positioned-activities"},
+            {"layout": "ordered-activities"},
             {"layout": "flat"},
             {"purpose": "observe"},
             {"first_instance": 30000},
