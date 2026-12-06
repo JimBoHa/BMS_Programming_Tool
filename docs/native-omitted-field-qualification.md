@@ -20,6 +20,11 @@ data models do not inherit that declaration. An unknown property or mismatched
 application datatype blocks capture eligibility and transfer review before a
 restore can begin. Original application and PSS files remain available locally.
 
+For a format 62/62 application with root Device class 194, the verifier also
+preserves a saved BACnet Location when it is one CharacterString. It accepts an
+empty location and checks that saved settings did not change the Device identity
+or format used to qualify the field.
+
 The storage merger remains independently usable for local analysis. Its ability
 to decode a saved slot does not grant field-transfer eligibility. Identity,
 point-name, Real/Boolean-default and wire-source transfers all enforce the same
