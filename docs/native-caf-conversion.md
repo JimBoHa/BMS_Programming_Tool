@@ -35,3 +35,37 @@ for the same stored numeric code. Keep both original release XML files private.
 
 Conversion and editing use this computer. Firmware startup, vendor-editor
 acceptance and operation of equipment require separate verification.
+
+## Build a native copy from a reviewed CAF
+
+Start with the CAF exported from the original native application. Save your
+edits and open the saved CAF. Under **Changes → CAF changes**, expand **Build a
+native application copy**. Reuse the source files from the conversion or
+choose the original application, the same release definitions and the same
+parameter pair. Select **Review native copy**. Review each original and
+replacement value, then select **Save reviewed native copy**.
+
+The return path supports existing Float and Boolean signal defaults, drawing
+coordinates, reassignment of an existing wire's source using Studio's wiring
+checks, and execution-order edits that preserve each wire's ordering
+relationship. Both compressed and uncompressed application files retain their
+source encoding. An unedited CAF returns the effective source byte for byte.
+The tool rejects changed object membership, unsupported properties, ambiguous
+wiring and incompatible document structure.
+
+The build patches the selected value leaves in the original records, rebuilds
+their framing, then independently reopens the native output as a CAF and
+compares every engineering property with the edited document. The review binds
+every input, including saved parameters, to the resulting native-file digest.
+Field commissioning and restore use their existing device-specific workflows.
+
+```sh
+bms-tool caf-to-native --application original.moi --release release.xml \
+  --catalog classCache.xml --edited tuned.caf
+bms-tool caf-to-native --application original.moi --release release.xml \
+  --catalog classCache.xml --edited tuned.caf \
+  --review-sha256 "$REVIEW_SHA256" --output tuned.moi
+```
+
+Use the review digest printed by the first command. Supply `--static` and
+`--dynamic` on both commands when using separately saved commissioning values.

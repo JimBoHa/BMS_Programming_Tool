@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { apiBlobDocument } from "./api";
 import { sha256Blob } from "./activityContracts";
 import "./native-caf-open.css";
+import { NativeCafBuild, type BuildDocument } from "./NativeCafBuild";
 
 const fields = [
   ["application", "Native application (.moi or .moz)", ".moi,.moz"],
@@ -12,11 +13,19 @@ const fields = [
 ] as const;
 type Key = (typeof fields)[number][0];
 
+export type NativeFiles = Partial<Record<Key, File>>;
+
 export function NativeCafOpen({
   context,
   open,
   initial,
+  build,
+  reuse,
+  remember,
 }: {
+  build?: BuildDocument;
+  reuse?: NativeFiles;
+  remember: (files: NativeFiles) => void;
   initial: File | null;
   context: () => string;
   open: (
@@ -26,6 +35,7 @@ export function NativeCafOpen({
   ) => Promise<boolean>;
 }) {
   const [files, setFiles] = useState<Partial<Record<Key, File>>>({});
+  const [reused, setReused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const epoch = useRef(0);
@@ -77,7 +87,7 @@ export function NativeCafOpen({
       const name =
         (files.application?.name.replace(/\.(moi|moz)$/i, "") ||
           "application") + ".caf";
-      await open(new File([blob], name), current, digest);
+      if (await open(new File([blob], name), current, digest)) remember(files);
     } catch (e) {
       if (current() && owner === context())
         setError(e instanceof Error ? e.message : String(e));
@@ -88,16 +98,33 @@ export function NativeCafOpen({
   const pair = Boolean(files.static) === Boolean(files.dynamic);
   return (
     <details ref={panel} className="native-caf-open">
-      <summary>Open a native controller archive</summary>
+      <summary>
+        {build
+          ? "Build a native application copy"
+          : "Open a native controller archive"}
+      </summary>
       <p>
-        Select the controller application and the two XML definitions from your
-        Release Mode 10.2 package. The CAF opens in this workspace.
+        {build
+          ? "Compare this saved CAF with its original native application. Review the changes before saving a local copy."
+          : "Select the controller application and the two XML definitions from your Release Mode 10.2 package. The CAF opens in this workspace."}
       </p>
       <fieldset
         disabled={busy}
         key={initial ? initial.name + ":" + initial.lastModified : "picker"}
       >
         <legend>Native source files</legend>
+        {build && reuse?.application && (
+          <button
+            onClick={() => {
+              epoch.current++;
+              setFiles({ ...reuse });
+              setReused(true);
+              setError("");
+            }}
+          >
+            Use source files from {reuse.application.name}
+          </button>
+        )}
         {initial ? (
           <div>
             <p>
@@ -124,21 +151,33 @@ export function NativeCafOpen({
             <p role="status">Choose the matching parameter file to continue.</p>
           )}
         </details>
-        <button
-          disabled={
-            !files.application || !files.release || !files.catalog || !pair
-          }
-          onClick={convert}
-        >
-          Convert and open CAF
-        </button>
+        {build ? (
+          <NativeCafBuild
+            key={epoch.current + ":" + build.dirty}
+            files={files}
+            document={build}
+            context={context}
+            ready={Boolean(
+              files.application && files.release && files.catalog && pair,
+            )}
+          />
+        ) : (
+          <button
+            disabled={
+              !files.application || !files.release || !files.catalog || !pair
+            }
+            onClick={convert}
+          >
+            Convert and open CAF
+          </button>
+        )}
       </fieldset>
       {busy && <p role="status">Reconstructing the engineering file…</p>}
       {error && <p role="alert">{error}</p>}
     </details>
   );
   function field([key, label, accept]: (typeof fields)[number]) {
-    return (
+    const input = (
       <label key={key}>
         {label}
         <input
@@ -153,5 +192,16 @@ export function NativeCafOpen({
         />
       </label>
     );
+    if (reused && reuse?.[key] && files[key] === reuse[key]) {
+      return (
+        <details key={key}>
+          <summary>
+            {label} · {files[key]?.name}
+          </summary>
+          {input}
+        </details>
+      );
+    }
+    return input;
   }
 }
