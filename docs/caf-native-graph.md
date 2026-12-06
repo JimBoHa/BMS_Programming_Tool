@@ -1,5 +1,11 @@
 # Native CAF graph inspection and guarded rewiring
 
+A controller can retain a block's engineering path after assigning it a new object
+instance. Studio resolves the block within its immediate parent drawing using
+the typed Object Identifier, object header, and stored engineering reference.
+The drawing reveals its original path and current instance. Duplicate or
+contradictory identities stop inspection and editing of that drawing.
+
 `backend/bms_tool/caf_graph.py` reads the existing graph records in observed native JCI CAF archives. It supports changing the source block of an existing connection and adding a connection between existing blocks from a matching observed prototype. These edits preserve existing identities and execution order. They do not create a new CAF from a universal graph, compile firmware, add controller objects, or transfer an application to a controller.
 
 The records were inspected across seven authorized local CAFs for FX and Metasys controllers. The originals remain outside the repository and are never rewritten. In aggregate, the files contain 123 graph objects and 3,717 connection records. Related applications share substantial structure, so those counts do not imply independent coverage of 123 different graph schemas. All observed graph objects use class version `1.0`.
