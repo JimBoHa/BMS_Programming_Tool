@@ -294,8 +294,8 @@ export function StartWorkspace({
           <FolderOpen size={30} />
           <strong>Open a CAF file</strong>
           <span>
-            Inspect and edit a local application. Connect to a controller later
-            when you need to.
+            Inspect and edit a local CAF, or open a native MOI or MOZ from a
+            controller backup.
           </span>
           <b>
             Choose a local file <ChevronRight size={16} />

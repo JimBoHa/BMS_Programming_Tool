@@ -134,6 +134,7 @@ from .native_backup_records import (
 from .native_batch_bundle_inspection import batch_bundle_inspection_router
 from .native_boolean_compiler import EffectiveBooleanService
 from .native_boolean_copies import BooleanCopyExport, BooleanCopyPreview, NativeBooleanCopies
+from .native_caf_workflow import native_caf_router
 from .native_calendar_drafts import calendar_draft_router
 from .native_calendar_text import calendar_text_router
 from .native_calendar_write import NativeCalendarWrites, calendar_write_router
@@ -815,6 +816,7 @@ def create_app(state_dir=None, *, operation_power=None):
     app.include_router(native_application_router(native_applications))
     app.include_router(batch_bundle_inspection_router())
     app.include_router(inspection_router())
+    app.include_router(native_caf_router())
     app.include_router(backup_import_router(native_applications.storage))
     app.include_router(native_enum_copy_router(backup_records))
     app.include_router(native_enum_compiler_router(backup_records))
@@ -998,13 +1000,15 @@ def create_app(state_dir=None, *, operation_power=None):
             and request.url.path
             == "/api/bacnet/controller/native-application/default-batch/result/inspect-evidence"
         )
-        request_limit = 20 * 1024 * 1024 + 64 * 1024 if evidence_upload else 9 * 1024 * 1024
+        request_limit, length_error = 9 * 1024 * 1024, "Request exceeds 9 MiB."
+        if evidence_upload:
+            request_limit = 20 * 1024 * 1024 + 64 * 1024
+            length_error = "Evidence upload exceeds 20 MiB plus multipart framing."
+        elif request.method == "POST" and request.url.path == "/api/caf/native-files/export":
+            request_limit = 10 * 1024 * 1024 + 128 * 1024
+            length_error = "Native engineering files exceed the upload limit."
         if length and int(length) > request_limit:
-            detail = (
-                "Evidence upload exceeds 20 MiB plus multipart framing."
-                if evidence_upload else "Request exceeds 9 MiB."
-            )
-            return JSONResponse({"detail": detail}, 413)
+            return JSONResponse({"detail": length_error}, 413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"

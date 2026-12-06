@@ -18,6 +18,10 @@ def main():
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--data")
     serve.add_argument("--open-browser", action="store_true")
+    from .native_caf_workflow import convert, local_arguments, local_inputs, save_new
+
+    native = sub.add_parser("native-to-caf", help="Open a native application as an editable local CAF")
+    local_arguments(native)
     for name in ("validate", "simulate", "export", "caf"):
         p = sub.add_parser(name)
         p.add_argument("file", type=Path)
@@ -52,6 +56,13 @@ def main():
 
             threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")).start()
         uvicorn.run(create_app(args.data), host="127.0.0.1", port=args.port, access_log=False)
+    elif args.command == "native-to-caf":
+        try:
+            result, report = convert(**local_inputs(args))
+            save_new(args.output, result)
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(report, indent=2))
     elif args.command == "caf":
         print(json.dumps(CafArchive(args.file.read_bytes()).summary(), indent=2))
     else:

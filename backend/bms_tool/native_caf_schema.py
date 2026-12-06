@@ -1,0 +1,96 @@
+"""Resolve the value declarations in a locally supplied controller release package."""
+
+from dataclasses import dataclass
+from io import BytesIO
+from xml.etree.ElementTree import ParseError
+
+from defusedxml import ElementTree as SafeXML
+from defusedxml.common import DefusedXmlException
+
+MAX_CATALOG = 4 * 1024 * 1024
+MAX_RELEASE = 32 * 1024
+
+
+def xml_source(data, limit, root):
+    if not 0 < len(data) <= limit:
+        raise ValueError("Release XML is empty or exceeds its size limit.")
+    try:
+        parser = SafeXML.iterparse(BytesIO(data), events=("start", "end"), forbid_dtd=True)
+        depth = count = 0
+        for event, _ in parser:
+            if event == "start":
+                count += 1
+                depth += 1
+                if depth > 64 or count > 125000:
+                    raise ValueError("Controller release XML exceeds its structural limit.")
+            else:
+                depth -= 1
+        node = parser.root
+    except (DefusedXmlException, ParseError) as exc:
+        raise ValueError("Invalid controller release XML.") from exc
+    if node.tag != root:
+        raise ValueError(f"Expected a {root} document from the controller release package.")
+    return node
+
+
+@dataclass(frozen=True)
+class Shape:
+    kind: str
+    fields: tuple = ()
+    enum_set: str = ""
+
+
+def shape(node, depth=0):
+    if node is None or depth > 16 or not node.get("type"):
+        raise ValueError("Incomplete or excessively nested release value definition.")
+    kind = node.get("type")
+    if kind in ("array", "listof"):
+        return Shape(kind, (shape(node.find(f"uniqueProp/{kind}Prop"), depth + 1),))
+    if kind == "struct":
+        fields = node.findall("uniqueProp/structProp/structElementProp")
+        if not 1 <= len(fields) <= 128:
+            raise ValueError("Empty or excessive structure in the release catalog.")
+        return Shape(kind, tuple(shape(field, depth + 1) for field in fields))
+    if kind == "enum":
+        enum = node.find("uniqueProp/enumProp")
+        return Shape(kind, enum_set=enum.get("set", "") if enum is not None else "")
+    return Shape(kind)
+
+
+class ReleaseSchema:
+    def __init__(self, release, catalog):
+        mode = xml_source(release, MAX_RELEASE, "ReleaseMode")
+        if [mode.findtext(k) for k in ("AcsVersion", "DmcsVersion")] != ["62", "62"]:
+            raise ValueError("This native CAF conversion supports ACS/DMCS 62/62.")
+        self.database = mode.findtext("DatabaseVersion", "")
+        if self.database.split(".")[:2] != ["10", "2"]:
+            raise ValueError("Native format 62/62 requires a Release Mode 10.2 catalog.")
+        root = xml_source(catalog, MAX_CATALOG, "objectClasses")
+        self.classes = {}
+        self.properties = {}
+        self.resolved = {}
+        for cls in root.findall("objectClass"):
+            cid = int(cls.get("id", "-1"))
+            if not 0 <= cid <= 1023 or cid in self.classes or not cls.get("classVersion"):
+                raise ValueError("Missing or ambiguous class in the release catalog.")
+            self.classes[cid] = cls
+            for prop in cls.findall("propertyDefns/property"):
+                key = (cid, int(prop.get("id", "-1")))
+                if key[1] < 0 or key in self.properties:
+                    raise ValueError("Missing or duplicate release property.")
+                self.properties[key] = prop
+
+    def property(self, cid, pid):
+        key = (cid, pid)
+        if key not in self.resolved:
+            parent = cid
+            seen = set()
+            while parent in self.classes and parent not in seen:
+                if (parent, pid) in self.properties:
+                    self.resolved[key] = shape(self.properties[parent, pid])
+                    break
+                seen.add(parent)
+                parent = int(self.classes[parent].get("superClassid", "-1"))
+            else:
+                raise ValueError(f"No release declaration for class {cid}, property {pid}.")
+        return self.resolved[key]
