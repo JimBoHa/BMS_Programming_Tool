@@ -45,6 +45,16 @@ def qualify_parameter_additions(application, parameter_merge):
             raise ValueError("An omitted saved field no longer has its original native object.")
         expected = ROOT_TYPES.get(pid) if record is app.root else MODULE_TYPES.get((cid, pid))
         versions = app.summary()["format_versions"]
+        if record is app.root and (cid, pid) == (194, 58) and versions == {"acs": 62, "dmcs": 62}:
+            if any(
+                (row["class"], row["instance"]) == (cid, instance)
+                and row["property"] in (75, 4128, 4129)
+                for row in parameter_merge["changed_parameters"]
+            ):
+                raise ValueError("A changed Device identity or format cannot qualify its Location.")
+            if not isinstance(app.reader.scalar(record, pid), str):
+                raise ValueError("Saved Device Location must be one application CharacterString.")
+            expected = 7
         if (versions["acs"], versions["dmcs"]) in ANALOG_DEFAULT_FORMATS:
             expected = ANALOG_DEFAULT_TYPES.get((cid, pid), expected)
         if (cid, pid) == (251, 978) and app.summary()["format_versions"] == {"acs": 60, "dmcs": 60}:
