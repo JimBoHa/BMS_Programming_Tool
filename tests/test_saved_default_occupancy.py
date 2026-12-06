@@ -1,4 +1,4 @@
-"""Preserve a retained occupancy fallback when rebuilding a 6.2 native program."""
+"""Preserve a retained occupancy fallback in each qualified native data model."""
 
 import struct
 
@@ -40,8 +40,9 @@ def retained_fallback(code, *, versions=(62, 62), module_class=524, property_id=
 
 
 @pytest.mark.parametrize("state", range(4))
-def test_saved_fallback_round_trips_its_exact_state(state):
-    output, changes = retained_fallback(state)
+@pytest.mark.parametrize("versions", [(60, 60), (62, 62)])
+def test_saved_fallback_round_trips_its_exact_state(state, versions):
+    output, changes = retained_fallback(state, versions=versions)
     assert qualify_parameter_additions(output, changes)["qualified_fields"] == 1
     app = MoiIdentity(output)
     (module,) = (r for r in app.records if r["class_id"] == 524)
@@ -56,7 +57,9 @@ def test_saved_fallback_round_trips_its_exact_state(state):
         (1, {"kind": 18}),  # UnsignedShort has the same storage width.
         (1, {"property_id": 3112}),
         (1, {"module_class": 525}),
-        (1, {"versions": (60, 60)}),
+        (4, {"versions": (60, 60)}),
+        (1, {"versions": (60, 60), "kind": 18}),
+        (1, {"versions": (61, 61)}),
         (1, {"versions": (62, 60)}),
         (1, {"versions": (66, 65)}),
     ],

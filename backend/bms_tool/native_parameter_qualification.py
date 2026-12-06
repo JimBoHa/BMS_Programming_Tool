@@ -52,7 +52,10 @@ def qualify_parameter_additions(application, parameter_merge):
             # field as an application-persistent UnsignedLong. Later schemas
             # remove it; do not generalize it to another data-model release.
             expected = 2
-        if (cid, pid) == (524, 3111) and versions == {"acs": 62, "dmcs": 62}:
+        if (cid, pid) == (524, 3111) and (versions["acs"], versions["dmcs"]) in {
+            (60, 60),
+            (62, 62),
+        }:
             # Default Occupancy uses the four-state effective-occupancy enumeration.
             # The schedule and override inputs have separate enumerations.
             value = app.reader.scalar(record, pid)
