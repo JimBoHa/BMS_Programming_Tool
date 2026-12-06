@@ -1,5 +1,6 @@
 """Read back an interrupted observation from an authored UDP controller."""
 
+import asyncio
 from types import MethodType
 
 import pytest
@@ -8,8 +9,11 @@ from bacpypes3.basetypes import DateTime, TimeStamp
 from bacpypes3.constructeddata import Any
 from bacpypes3.primitivedata import Date, ObjectIdentifier, Time, Unsigned
 from bms_tool import native_inline_shadow as shadow
+from bms_tool.connections import Bacnet
+from bms_tool.device_instance import DeviceInstances
 from bms_tool.moi_identity import MoiIdentity, sha
 from bms_tool.native_applications import NativeApplications
+from bms_tool.storage import Store
 
 from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_default_transfer import apply_request, default_review
@@ -197,14 +201,28 @@ async def test_restarted_tool_reconciles_the_exact_default_edit_without_replayin
         candidate.unlink()
     elif retained == "substituted":
         candidate.write_bytes(candidate.read_bytes() + b"changed")
+    interface = bacnet.status()["config"]
+    await service.close()
+    await service.instances.close()
+    await bacnet.disconnect()
+    # Finish the old event loop's scheduled socket closes before reopening the same port.
+    await asyncio.sleep(0)
+    reopened_store = Store(store.directory)
+    reopened_link = Bacnet(reopened_store)
+    await reopened_link.connect(**interface)
+    instances = DeviceInstances(reopened_link, reopened_store, timeout=0.1, request_gap=0)
+    restarted = NativeApplications(
+        reopened_link, reopened_store, instances, request_timeout=0.1, gap=0
+    )
     earlier = len(peer.events)
-    restarted = NativeApplications(bacnet, store, service.instances, request_timeout=0.1, gap=0)
     try:
         receipt = await restarted.reconcile(
             receipt_id=intent["id"], operation_id="reopened-receipt"
         )
     finally:
         await restarted.close()
+        await instances.close()
+        reopened_link.close()
     assert receipt["pending"] and receipt["latest_readback"]["status"] == "unknown"
     failure = receipt["latest_readback"].get("application_start")
     if retained == "exact":
