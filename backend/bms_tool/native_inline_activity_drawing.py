@@ -2,6 +2,8 @@
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from itertools import count
+from math import isfinite
 
 from bacpypes3.primitivedata import (
     Boolean,
@@ -20,6 +22,10 @@ from .native_inline_sequence import _wire, get_ref
 from .native_inputs import archive, encoded, record_instance, replace_properties
 from .native_root_layout import CONTINUATION, POSITION, _row
 
+GRID_COLUMNS = 7
+GRID_WIDTH = 120
+GRID_HEIGHT = 72
+
 
 @dataclass(frozen=True)
 class Port:
@@ -28,12 +34,23 @@ class Port:
     output: bool
 
 
+def _available_root_positions(existing):
+    """Find free slots on the Activity grid, including clearance for off-grid originals."""
+    if any(not (isfinite(x) and isfinite(y)) for x, y in existing):
+        raise ValueError("The original root drawing contains a non-finite block position.")
+    for index in count():
+        x, y = (index % GRID_COLUMNS) * GRID_WIDTH, (index // GRID_COLUMNS) * GRID_HEIGHT
+        if all(abs(x - px) >= GRID_WIDTH or abs(y - py) >= GRID_HEIGHT for px, py in existing):
+            yield x, y
+
+
 class ActivityDrawing:
-    def __init__(self, original, image, report):
+    def __init__(self, original, image, report, *, position_additions=False):
         self.app = MoiIdentity(image)
         self.root_ref = report["root_ref"]
         self.refs = self.app.reader.records
         self.plan = plan_activities(original, self.app, report)
+        self.position_additions = position_additions
         self.origins = {}
         self.attributes = {}
         self.identifiers = {i: ObjectIdentifier(b["object"]) for i, b in self.plan.blocks.items()}
@@ -169,6 +186,9 @@ class ActivityDrawing:
 
     def _drawings(self):
         owner, positions, continuations = self._existing_layout()
+        open_slots = _available_root_positions(
+            [positions[i][:2] for i in self.plan.original_members] if positions else []
+        )
         styles = {}
         for rec in self.app.records:
             props = rec["properties"]
@@ -191,10 +211,17 @@ class ActivityDrawing:
                     x, y, style = positions[member]
                 else:
                     x, y, style = (
-                        (n % 7) * 120,
-                        (n // 7) * 72,
+                        (n % GRID_COLUMNS) * GRID_WIDTH,
+                        (n // GRID_COLUMNS) * GRID_HEIGHT,
                         styles.get(int(self.identifiers[member][0]), 0),
                     )
+                if (
+                    self.position_additions
+                    and positions
+                    and scope == ROOT
+                    and member not in self.plan.original_members
+                ):
+                    x, y = next(open_slots)
                 geometry.append(_row(Real(x), Real(y), Unsigned(style)))
             continuation_rows = []
             for wire in wires:

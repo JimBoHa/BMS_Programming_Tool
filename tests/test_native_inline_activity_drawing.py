@@ -8,22 +8,26 @@ from argparse import Namespace
 import pytest
 from bacpypes3.primitivedata import Enumerated
 from bms_tool.__main__ import main
+from bms_tool.moi_application import _structs
 from bms_tool.moi_identity import MoiIdentity, sha
 from bms_tool.native_inline_activity_drawing import ActivityDrawing, Port
 from bms_tool.native_inline_activity_plan import plan_activities
-from bms_tool.native_inline_draft import local_draft
+from bms_tool.native_inline_draft import compile_draft, local_draft
 from bms_tool.native_inline_monitor import record
 from bms_tool.native_inline_sequence_62 import LegacyInlineSequenceCompiler
-from bms_tool.native_inputs import archive, encoded, replace_properties
+from bms_tool.native_inputs import archive, encoded, raw_property, replace_properties
+from bms_tool.native_root_layout import POSITION
 
 from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_inline_sequence import authored_source
+from .test_native_root_layout_62 import layout_source
 
 
-def drawing_source(model="FX-PCV1630-0"):
-    files = authored_source(model=model)
+def drawing_source(model="FX-PCV1630-0", *, root_layout=False):
+    files = layout_source(model) if root_layout else authored_source(model=model)
     app = MoiIdentity(files[3])
     raw = [app.data[r["offset"] : r["end_offset"]] for r in app.records]
+    footer = raw.pop() if root_layout else None
     # The minimal flat-sequence fixture intentionally omits the two existing
     # producer ports. A nested drawing must take its type from actual records.
     for label, attr, num in [("DA-T", 8000, 9000), ("Heat demand", 800, 9001)]:
@@ -42,6 +46,8 @@ def drawing_source(model="FX-PCV1630-0"):
                 {3365: encoded(Enumerated(attr)), 3670: encoded(Enumerated(233))},
             )
         )
+    if footer is not None:
+        raw.append(footer)
     return {**files, 3: archive(app, raw)}
 
 
@@ -51,6 +57,44 @@ def compiler(model="FX-PCV1630-0"):
     program = LegacyInlineSequenceCompiler(files, donor, 200)
     program.body()
     return program
+
+
+@pytest.mark.parametrize("sampling", ["clock-edge", "paired"])
+def test_positioned_additions_clear_originals_and_only_change_root_geometry(sampling):
+    files = drawing_source(root_layout=True)
+    donor = authored_source(catalog=True, wide=True)[3]
+    args = (files, donor, 200, "control")
+    prior, _ = compile_draft(*args, "activities", sampling)
+    placed, report = compile_draft(*args, "positioned-activities", sampling)
+    source, old, new = (MoiIdentity(data) for data in (files[3], prior, placed))
+    assert old.data != new.data
+    assert [r["sha256"] for r in old.records[:-1]] == [r["sha256"] for r in new.records[:-1]]
+    for pid in old.records[-1]["properties"]:
+        if pid != 3383:
+            assert raw_property(old, old.records[-1], pid) == raw_property(
+                new, new.records[-1], pid
+            )
+
+    def rows(app):
+        return _structs(app.records[-1]["properties"][3383]["tags"], POSITION)
+
+    original, previous, current = (rows(app) for app in (source, old, new))
+    assert current[: len(original)] == original
+    assert [r[2] for r in current] == [r[2] for r in previous]
+    root = report["compilation"]["root_ref"]
+    additions = new.reader.diagram(root, retained_activity_refs=True)["blocks"][len(original) :]
+    assert {"MAX-DA-T", "VLV-LOCKOUT-CFM"} <= {b["name"] for b in additions}
+    assert len(current) == len(original) + len(additions)
+    for index in range(len(original), len(current)):
+        x, y, _ = current[index]
+        assert all(abs(x - px) >= 120 or abs(y - py) >= 72 for px, py, _ in current[:index])
+
+
+def test_positioned_layout_retains_a_drawing_without_root_coordinates():
+    build = compiler()
+    previous, _ = build.export(shadow=True, grouped=True)
+    positioned, _ = build.export(shadow=True, grouped=True, position_additions=True)
+    assert positioned == previous
 
 
 @pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
@@ -177,7 +221,7 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
     observation_peer(peer, "")
     peer.files = authored_source(catalog=True, wide=True)
     donor = await service.capture(**target, operation_id="capture-primitives")
-    peer.files = drawing_source()
+    peer.files = drawing_source(root_layout=True)
     cap = await service.capture(**target, operation_id="capture-application")
     await service.bacnet.disconnect()
     before = list(peer.events)
@@ -185,6 +229,7 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
     archive = NativeBackupRecords(service.storage).source(selector)
     assert archive["inline_draft_profile"] == "native-inline-local-program-draft/1"
     assert archive["inline_edge_sampling"] is True
+    assert archive["inline_positioned_activities"] is True
     options = {
         **target,
         **selector,
@@ -216,6 +261,7 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
         export = {**options, "review_sha256": report["review_sha256"]}
         for change in (
             {"sampling": "clock-edge"},
+            {"layout": "positioned-activities"},
             {"layout": "flat"},
             {"purpose": "observe"},
             {"first_instance": 30000},
@@ -235,6 +281,19 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
             and copied.headers["content-type"] == "application/octet-stream"
         )
         assert sha(copied.content) == report["compilation"]["candidate_sha256"]
+        positioned = {**options, "layout": "positioned-activities"}
+        new_review = (
+            (await client.post(base + "/review", json=positioned)).raise_for_status().json()
+        )
+        new_copy = await client.post(
+            base + "/export", json={**positioned, "review_sha256": new_review["review_sha256"]}
+        )
+        assert new_copy.status_code == 200
+        assert (
+            sha(new_copy.content)
+            == new_review["compilation"]["candidate_sha256"]
+            != sha(copied.content)
+        )
         edge_options = {**options, "sampling": "clock-edge"}
         edge = (await client.post(base + "/review", json=edge_options)).raise_for_status().json()
         assert edge["sampling"] == "clock-edge" and edge["review_sha256"] != report["review_sha256"]

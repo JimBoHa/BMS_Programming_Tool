@@ -120,6 +120,7 @@ class NativeBackupRecords:
         if native_inline_draft.offered(snapshot, files[3]):
             report["inline_draft_profile"] = native_inline_draft.PROFILE
             report["inline_edge_sampling"] = True
+            report["inline_positioned_activities"] = True
         return report
 
     def capabilities(self, request):
