@@ -70,7 +70,7 @@ def test_only_the_active_description_enters_the_effective_program(saved, compres
 )
 def test_history_needs_one_matching_well_formed_active_description(bad):
     archive, directory, dynamic, entry = fixture(
-        cid=527 if bad == "wrong-class" else 526,
+        cid=528 if bad == "wrong-class" else 526,
         kind=3 if bad == "wrong-bacnet-type" else 2,
         external=5 if bad == "mismatched-object" else 2,
     )

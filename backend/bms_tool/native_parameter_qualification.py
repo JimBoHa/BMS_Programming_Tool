@@ -3,7 +3,7 @@
 from bacpypes3.pdu import PDUData
 from bacpypes3.primitivedata import ObjectIdentifier, TagClass, TagList
 
-from .moi_identity import MoiIdentity
+from .moi_identity import MoiIdentity, sha
 
 PROFILE = "native-omitted-application-field-types/1"
 # Native format-family attributes, independently qualified against their
@@ -32,6 +32,11 @@ def qualify_parameter_additions(application, parameter_merge):
     added = [row for row in parameter_merge["changed_parameters"] if row.get("added")]
     if not added:
         return {"profile": PROFILE, "qualified_fields": 0, "model_inventory_used": False}
+    paired = {
+        (r["class"], r["instance"], r["property"]): r
+        for r in parameter_merge.get("retained_runtime_parameters", [])
+        if r.get("active_value_sha256")
+    }
     app = MoiIdentity(application)
     objects = {
         int.from_bytes(app.data[r["offset"] + 6 : r["offset"] + 10], "big"): r for r in app.records
@@ -56,12 +61,42 @@ def qualify_parameter_additions(application, parameter_merge):
             declared = app.reader.scalar(record, 75)
             if isinstance(declared, str) and int(ObjectIdentifier(declared)[0]) in (3, 4, 5):
                 expected = 2
+        history = paired.get((cid, instance, pid))
+        if (cid, pid) == (528, 28) and versions == {"acs": 62, "dmcs": 62}:
+            if any(
+                (r["class"], r["instance"]) == (app.root["class_id"], app.instance)
+                and r["property"] in (4128, 4129)
+                for r in parameter_merge["changed_parameters"]
+            ):
+                raise ValueError(
+                    "A saved format change cannot qualify a Multi-state Value description."
+                )
+            oid = record["properties"].get(75, {}).get("scalar") or {}
+            if (
+                oid.get("datatype") != "ObjectIdentifier"
+                or oid.get("value") != f"multi-state-value,{instance}"
+            ):
+                raise ValueError("Saved description has no matching Multi-state Value.")
+            if not isinstance(app.reader.scalar(record, pid), str):
+                raise ValueError(
+                    "A saved Multi-state Value description must be a character string."
+                )
+            expected = 7
+        if history and versions == {"acs": 62, "dmcs": 62}:
+            if (cid, pid) in {(526, 28), (527, 28)} and history[
+                "role"
+            ] == "superseded-inline-description":
+                expected = 7
+            if (cid, pid) == (251, 721) and history["role"] == "superseded-output-restore-mask":
+                expected = 8
         if expected is None:
             raise ValueError(
                 f"Unqualified omitted application property {cid}:{pid}. Its storage type alone does not establish a transferable application type. Original files are retained."
             )
         prop = record["properties"][pid]
         raw = app.data[prop["value_start_offset"] : prop["value_end_offset"]]
+        if history and sha(raw) != history["active_value_sha256"]:
+            raise ValueError("Reconstructed value differs from the verified active saved record.")
         if raw[-1:] != b"\x2f":
             raise ValueError("Omitted application property has an unclosed value.")
         tags = list(TagList.decode(PDUData(raw[:-1])))
