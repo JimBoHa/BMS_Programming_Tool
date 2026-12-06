@@ -23,6 +23,13 @@ object and property identifiers. The effective application uses the active
 description, including when it is empty. The original backup retains both
 records and the merge receipt identifies the historical record by its digest.
 
+Complete application reconstruction on format 62/62 also preserves the current
+16-position restore-priority mask when an Analog Output contains adjacent old
+and active settings. The merger checks the native owner, both selectors, and
+the length and padding of both masks. It records digests of the old entry and
+the active value used. The same release supports standalone descriptions on
+the qualified Multi-state Value class, including empty strings.
+
 The transfer receipt includes a `preservation` evidence record with verified
 parameter counts, hashes and observed counter changes. Original backups retain
 their pre-transfer values; the review describes possible resets rather than

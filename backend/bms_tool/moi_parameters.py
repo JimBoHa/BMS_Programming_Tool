@@ -28,6 +28,7 @@ from bacpypes3.primitivedata import (
 from .moi_application import _atomic
 from .moi_identity import MoiIdentity, sha
 from .mstp import header_crc
+from .saved_output_restore import output_restore_pair
 
 # Native storage types, independent of product code and expansion count.
 STORAGE = {
@@ -100,6 +101,7 @@ def _superseded_description(app, record, row, following, *, supported_classes=(5
         "property": 28,
         "role": "superseded-inline-description",
         "directory_sha256": sha(row),
+        "active_value_sha256": sha(_inline(bytes(following[12 : size - 2]), 7)),
         "policy": "Original backup retains this record. The following active description supplies the application value.",
     }
 
@@ -119,6 +121,7 @@ class ParameterApplication:
             objects[oid] = record
         self.replacements, self.insertions, self.parameters = {}, {}, []
         self.retained_runtime_parameters = []
+        active_masks = {}
         used, selectors, resolved_selectors, offset = {}, {}, set(), 0
         while offset < len(static):
             length = int.from_bytes(static[offset : offset + 2], "big")
@@ -136,9 +139,28 @@ class ParameterApplication:
                 raise ValueError("Static parameter selector is invalid or duplicated.")
             record = objects.get((cid << 22) | (oid & 4194303))
             if flags == 0x0F:
-                self.retained_runtime_parameters.append(
-                    _superseded_description(app, record, row, memoryview(static)[offset + length :])
-                )
+                if (cid, pid, datatype) == (251, 721, 8):
+                    _, active = output_restore_pair(archive, static, offset)
+                    # One native BitString, zero unused bits, followed by the property close.
+                    value = bytes([0x83, 0]) + active + bytes([0x2F])
+                    active_masks[offset + length] = value
+                    receipt = {
+                        "class": cid,
+                        "instance": oid & 4194303,
+                        "property": pid,
+                        "role": "superseded-output-restore-mask",
+                        "directory_sha256": sha(row),
+                        "active_value_sha256": sha(value),
+                    }
+                else:
+                    receipt = _superseded_description(
+                        app,
+                        record,
+                        row,
+                        memoryview(static)[offset + length :],
+                        supported_classes=(526, 527),
+                    )
+                self.retained_runtime_parameters.append(receipt)
                 offset += length
                 continue
             selectors[selector] = (flags, cid)
@@ -197,7 +219,10 @@ class ParameterApplication:
                     number = int.from_bytes(payload, "big", signed=kind is Integer)
                     value = _encode([*kind(number).encode(), ClosingTag(2)])
             elif flags == 0x4F:
-                value = _inline(row[12:-2], datatype)
+                if offset in active_masks:
+                    value = active_masks.pop(offset)
+                else:
+                    value = _inline(row[12:-2], datatype)
             else:
                 raise ValueError("Unsupported saved parameter storage flags.")
             # Binary Change_Of_State_Time is a read-only runtime timestamp.
