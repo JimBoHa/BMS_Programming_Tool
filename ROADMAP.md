@@ -646,6 +646,12 @@ fixtures without committing controller files or site data. No new native block
 creation, complete program compiler or controller download is added. JCI-02 and
 JCI-03 remain partial. See [the graphical workspace and guards](docs/caf-native-graph.md).
 
+The CAF Logic workspace also evaluates [one saved Control Activity pass](docs/caf-native-graph.md#testing-one-saved-activity)
+from its actual connections, execution order, typed inputs and previous memory.
+The supported ACS/DMCS 62/62 subset covers arithmetic, Boolean logic, zero-differential
+comparisons, Float selection, reliability and Last Value. Firmware startup, timers
+and physical outputs require independent verification.
+
 ## 2026-11-02 JCI-02/JCI-03/JCI-05 delivery: original Enum code file copies
 
 `FMT-NATIVE-ENUM-DEFAULT-COPY-001` adds reviewed local copies of actual class

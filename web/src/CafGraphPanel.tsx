@@ -1,3 +1,4 @@
+import { CafActivityPass } from "./CafActivityPass";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, GitBranch, RefreshCw } from "lucide-react";
 import { api, download } from "./api";
@@ -705,6 +706,13 @@ export function CafGraphPanel({
                         }
                       : null
                 }
+              />
+            )}
+            {!disabled && diagram.class_id === "536" && (
+              <CafActivityPass
+                key={id + ":" + diagram.ref}
+                archive={id}
+                diagram={diagram.ref}
               />
             )}
             <CafConstantTools
