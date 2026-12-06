@@ -1,4 +1,4 @@
-"""Identify an acknowledged observation image on a controller reporting no application."""
+"""Identify an acknowledged application image on a controller reporting no application."""
 
 from bacpypes3.apdu import AtomicReadFileACK, AtomicReadFileRequest
 from bacpypes3.basetypes import (
@@ -7,6 +7,7 @@ from bacpypes3.basetypes import (
 )
 
 from .application_files import MAX_FILE_BYTES
+from .application_store import read_private
 from .moi_identity import sha
 from .native_snapshot_restore import require_restore_source
 
@@ -30,10 +31,19 @@ async def inspect_failed_start(native, session, intent, identity, candidate):
     ):
         return None
     acknowledged = {event["stage"]: event["detail"] for event in receipt["events"]}
+    block_ack = acknowledged.get("application-file-acknowledged")
+    if not isinstance(block_ack, dict) or "ack-end-restore" not in acknowledged:
+        return None
+    if candidate is None:
+        # The writer retained the exact reviewed bytes alongside its fresh backup
+        # before dispatch. An engineering file or a later export cannot replace them.
+        try:
+            folder = native.storage.capture_folder(intent["backup_id"])
+            candidate = read_private(folder / "reviewed-application.bin", MAX_FILE_BYTES)
+        except (ValueError, OSError):
+            return None
     if (
-        acknowledged.get("application-file-acknowledged")
-        != {"file": 3, "bytes": len(candidate), "sha256": intent["payload_sha256"]}
-        or "ack-end-restore" not in acknowledged
+        block_ack != {"file": 3, "bytes": len(candidate), "sha256": intent["payload_sha256"]}
         or sha(candidate) != intent["payload_sha256"]
     ):
         return None

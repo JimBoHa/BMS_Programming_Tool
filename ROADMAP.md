@@ -2734,3 +2734,8 @@ diagnostic, then the complete elapsed-airflow and discharge-limit sequence with
 its original output connections intact. Activation separately reviews the running
 sequence and the two control connections. The [field qualification procedure](docs/native-inline-monitor.md)
 describes the original backup, measured checks and verified readback.
+
+After a controller acknowledges a native program edit and reports `No Application`,
+the pending receipt can compare its retained bytes with the exact reviewed image,
+even after the BMS Tool restarts. A complete match identifies the original recovery
+backup and leaves startup unconfirmed. See [failed-start readback](docs/native-application-transfer.md#checking-an-acknowledged-program-after-a-failed-start).
