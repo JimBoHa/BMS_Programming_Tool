@@ -20,8 +20,16 @@ def main():
     serve.add_argument("--open-browser", action="store_true")
     from .native_caf_workflow import convert, local_arguments, local_inputs, save_new
 
-    native = sub.add_parser("native-to-caf", help="Open a native application as an editable local CAF")
+    native = sub.add_parser(
+        "native-to-caf", help="Open a native application as an editable local CAF"
+    )
     local_arguments(native)
+    build = sub.add_parser(
+        "caf-to-native", help="Review CAF edits against their original native application"
+    )
+    local_arguments(build, require_output=False)
+    build.add_argument("--edited", type=Path, required=True)
+    build.add_argument("--review-sha256")
     for name in ("validate", "simulate", "export", "caf"):
         p = sub.add_parser(name)
         p.add_argument("file", type=Path)
@@ -56,6 +64,28 @@ def main():
 
             threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")).start()
         uvicorn.run(create_app(args.data), host="127.0.0.1", port=args.port, access_log=False)
+    elif args.command == "caf-to-native":
+        from .application_store import read_private
+        from .caf import MAX_ARCHIVE
+        from .native_caf_compile import compile_copy
+
+        try:
+            if bool(args.output) != bool(args.review_sha256):
+                raise ValueError(
+                    "To save the native copy, supply both --output and --review-sha256."
+                )
+            result, report = compile_copy(
+                **local_inputs(args), edited=read_private(args.edited, MAX_ARCHIVE)
+            )
+            if args.output:
+                if report["review_sha256"] != args.review_sha256:
+                    raise ValueError(
+                        "Native source, edited CAF or proposal changed. Review the files again."
+                    )
+                save_new(args.output, result)
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(report, indent=2))
     elif args.command == "native-to-caf":
         try:
             result, report = convert(**local_inputs(args))

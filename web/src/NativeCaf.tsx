@@ -27,7 +27,7 @@ import {
 } from "./cafCombinedCopyContract";
 import type { CafRemovalDrafts } from "./cafRemovalDrafts";
 import type { OrderDrafts } from "./cafExecutionOrderContract";
-import { NativeCafOpen } from "./NativeCafOpen";
+import { NativeCafOpen, type NativeFiles } from "./NativeCafOpen";
 import { CafHardwarePanel } from "./CafHardwarePanel";
 import { CafInstancePanel } from "./CafInstancePanel";
 import { JciPreflight } from "./JciPreflight";
@@ -80,6 +80,10 @@ export function NativeCaf({
   const currentView = view || localView;
   const sourceFile = useRef<File | null>(null);
   const handledFile = useRef("");
+  const sourceContext = controller ? controllerKey(controller) : "local";
+  const lastNative = useRef<{ context: string; files: NativeFiles } | null>(
+    null,
+  );
   const [nativeInput, setNativeInput] = useState<File | null>(null);
   const handledSave = useRef("");
   const changeView = (next: string) => {
@@ -513,9 +517,31 @@ export function NativeCaf({
         <NativeCafOpen
           key={JSON.stringify([
             archiveGeneration,
-            controller && controllerKey(controller),
+            sourceContext,
+            currentView === "changes",
           ])}
           initial={nativeInput}
+          build={
+            currentView === "changes" && sourceFile.current && caf
+              ? {
+                  file: sourceFile.current,
+                  sha256: caf.sha256,
+                  dirty:
+                    changes.length > 0 ||
+                    graphDirty ||
+                    hardwareDirty ||
+                    instanceDirty,
+                }
+              : undefined
+          }
+          reuse={
+            lastNative.current?.context === sourceContext
+              ? lastNative.current.files
+              : undefined
+          }
+          remember={(files) => {
+            lastNative.current = { context: sourceContext, files };
+          }}
           context={() =>
             JSON.stringify([activeArchive.current, uploadRequest.current])
           }

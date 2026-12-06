@@ -6,6 +6,7 @@
 }
 .native-caf-open fieldset {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
   min-width: 0;
   padding: 1rem;
@@ -19,4 +20,15 @@
 }
 .native-caf-open button {
   justify-self: start;
+}
+
+.native-caf-open fieldset > * {
+  min-width: 0;
+}
+.native-caf-differences {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.native-caf-differences td:first-child {
+  overflow-wrap: anywhere;
 }

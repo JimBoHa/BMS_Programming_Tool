@@ -1007,6 +1007,9 @@ def create_app(state_dir=None, *, operation_power=None):
         elif request.method == "POST" and request.url.path == "/api/caf/native-files/export":
             request_limit = 10 * 1024 * 1024 + 128 * 1024
             length_error = "Native engineering files exceed the upload limit."
+        elif request.method == "POST" and request.url.path == "/api/caf/native-files/compile":
+            request_limit = 18 * 1024 * 1024 + 128 * 1024
+            length_error = "Native sources and edited CAF exceed the upload limit."
         if length and int(length) > request_limit:
             return JSONResponse({"detail": length_error}, 413)
         response = await call_next(request)
