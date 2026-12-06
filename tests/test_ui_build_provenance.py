@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import time
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -119,6 +120,27 @@ def test_real_snapshot_proof_is_portable_bounded_and_contains_only_paths_hashes_
     assert str(workspace) not in encoded and "original authored UI" not in encoded
     assert all("node_modules" not in name for name in result["inputs"])
     assert portable.ROOT != workspace
+
+
+def test_source_proof_accepts_an_older_unicode_spelling_only_if_the_file_is_an_alias(workspace):
+    composed = "web/src/é😀.txt"
+    decomposed = unicodedata.normalize("NFD", composed)
+    data = document(workspace)
+    data["inputs"][decomposed] = data["inputs"].pop(composed)
+    store(workspace, data)
+    alternate = workspace / decomposed
+    if alternate.exists() and alternate.samefile(workspace / composed):
+        assert decomposed in proof.validate(workspace)["inputs"]
+    else:
+        with pytest.raises(ValueError, match="source inputs differ"):
+            proof.validate(workspace)
+
+
+def test_separately_listed_unicode_names_keep_their_own_hashes(tmp_path):
+    first = "é.txt"
+    second = unicodedata.normalize("NFD", first)
+    records = {first: "one", second: "two"}
+    assert proof.source_names(tmp_path, records) == records
 
 
 def test_prebuilt_validation_needs_neither_node_nor_installed_node_modules(workspace, monkeypatch):
