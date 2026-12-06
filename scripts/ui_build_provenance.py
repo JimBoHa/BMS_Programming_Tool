@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+import unicodedata
 from pathlib import Path
 
 PROFILE = "bms-ui-build-provenance/1"
@@ -95,6 +97,27 @@ def input_files(root, profile):
         visit(name, name == "web/src")
     for name in profile["optional"]:
         visit(name, False)
+    return result
+
+
+def source_names(root, records):
+    """Compose a proof key only when both spellings select the same source file."""
+    result = {}
+    for name, record in records.items():
+        key = name
+        composed = unicodedata.normalize("NFC", name)
+        if composed != name and composed not in records:
+            try:
+                original = (root / name).lstat()
+                alternate = (root / composed).lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            else:
+                if stat.S_ISREG(alternate.st_mode) and os.path.samestat(original, alternate):
+                    key = composed
+        if key in result:
+            raise ValueError("Ambiguous UI source filename.")
+        result[key] = record
     return result
 
 
@@ -215,7 +238,10 @@ def validate(root):
                     or not re.fullmatch(r"[a-f0-9]{64}", row["sha256"])
                 ):
                     raise ValueError("Unsupported UI build file record.")
-        if proof["inputs"] != input_files(root, profile):
+        current_inputs = input_files(root, profile)
+        if proof["inputs"] != current_inputs and source_names(
+            root, proof["inputs"]
+        ) != source_names(root, current_inputs):
             raise ValueError("UI source inputs differ from the compiled snapshot.")
         if proof["outputs"] != output_files(root, limits):
             raise ValueError("UI assets differ from the compiled snapshot.")

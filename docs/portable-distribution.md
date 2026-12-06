@@ -48,6 +48,10 @@ usable when those exact inputs, assets and relevant environment hashes match.
 Packaging prebuilt assets still requires no Node.js. The receiving installed
 application also needs no Node.js or source checkout.
 
+The builder records a composed Unicode spelling for a source filename when the filesystem
+resolves both spellings to the same file. Separately listed names keep their own hashes.
+Verification accepts a previous proof spelling if it still identifies that file.
+
 The proof records relative paths, byte lengths, hashes and tool versions, with
 hashes of `NODE_ENV` and `VITE_*` values rather than their raw values. Its generated
 file is `web/.bms-ui-build.json`, outside the distributed browser directory. The

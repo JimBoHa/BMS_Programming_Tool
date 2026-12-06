@@ -97,6 +97,27 @@ const hashes = (files) =>
         { bytes: bytes.length, sha256: sha(bytes) },
       ]),
   );
+function sourceHashes(files) {
+  const names = new Map();
+  for (const [name, bytes] of files) {
+    let key = name;
+    const composed = name.normalize("NFC");
+    if (composed !== name && !files.has(composed)) {
+      const alternate = fs.lstatSync(path.join(root, composed), {
+        bigint: true,
+        throwIfNoEntry: false,
+      });
+      if (alternate?.isFile()) {
+        const original = fs.lstatSync(path.join(root, name), { bigint: true });
+        if (original.dev === alternate.dev && original.ino === alternate.ino)
+          key = composed;
+      }
+    }
+    if (names.has(key)) throw new Error("Ambiguous UI source filename.");
+    names.set(key, bytes);
+  }
+  return hashes(names);
+}
 function environment() {
   return Object.fromEntries(
     Object.keys(process.env)
@@ -192,7 +213,7 @@ try {
     throw new Error("Unsupported UI build input profile shape or limits.");
   fs.rmSync(proofPath, { force: true });
   const inputs = collectInputs(),
-    inputHashes = hashes(inputs),
+    inputHashes = sourceHashes(inputs),
     initialEnvironment = environment();
   const lock = JSON.parse(inputs.get("web/package-lock.json").toString("utf8"));
   const tools = { node: process.versions.node };
@@ -229,7 +250,7 @@ try {
   );
   const outputHashes = outputs(path.join(snapshotWeb, "dist"));
   if (
-    canonical(hashes(collectInputs())) !== canonical(inputHashes) ||
+    canonical(sourceHashes(collectInputs())) !== canonical(inputHashes) ||
     canonical(environment()) !== canonical(initialEnvironment)
   )
     throw new Error(
