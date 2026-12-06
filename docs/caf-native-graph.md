@@ -76,7 +76,7 @@ The XML namespace is `http://johnsoncontrols.com/MetasysIII/2002/3/Core`.
 | Record | Observed encoding | Validation |
 |---|---|---|
 | Diagram object | Class `536` (Control Activity) or `575` (Control Sequence) | Other classes are not treated as diagrams. |
-| Property `3375`, Block List | `array` of `BACoid` elements, each with type in its `id` attribute and instance in its text | Each resolves to the exact child reference `diagramRef.type_instance`. The child's property `75` and `objectid` must agree. A class ID is not interchangeable with a BACnet object type; signal classes demonstrate this distinction. |
+| Property `3375`, Block List | `array` of `BACoid` elements, each with type in its `id` attribute and instance in its text | Each resolves to an exact child in the diagram. Studio checks property `75` and `objectid` and corroborates any retained path with property `32527`. A class ID is not interchangeable with a BACnet object type; signal classes demonstrate this distinction. |
 | Property `3118`, Connection List | `array` of four-field `struct` records | Four `unsignedShort` fields represent source block-list index, source property ID, destination block-list index, destination property ID. Both indices must resolve. |
 | Property `3117`, Seq Order | `array` of `unsignedShort` values | Every observed list is a permutation of block-list indices. The editor preserves it. |
 | Property `3383` | `listof` three-field structs: `float`, `float`, `unsignedShort` | The list aligns with the block list. Coordinates retain their original text. The third field remains explicitly opaque. |
