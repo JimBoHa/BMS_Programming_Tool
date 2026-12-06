@@ -27,6 +27,7 @@ import {
 } from "./cafCombinedCopyContract";
 import type { CafRemovalDrafts } from "./cafRemovalDrafts";
 import type { OrderDrafts } from "./cafExecutionOrderContract";
+import { NativeCafOpen } from "./NativeCafOpen";
 import { CafHardwarePanel } from "./CafHardwarePanel";
 import { CafInstancePanel } from "./CafInstancePanel";
 import { JciPreflight } from "./JciPreflight";
@@ -79,6 +80,7 @@ export function NativeCaf({
   const currentView = view || localView;
   const sourceFile = useRef<File | null>(null);
   const handledFile = useRef("");
+  const [nativeInput, setNativeInput] = useState<File | null>(null);
   const handledSave = useRef("");
   const changeView = (next: string) => {
     setLocalView(next as CafView);
@@ -158,7 +160,7 @@ export function NativeCaf({
     if (!visible || !incomingFile || handledFile.current === incomingFile.id)
       return;
     handledFile.current = incomingFile.id;
-    void upload(incomingFile.file);
+    openFile(incomingFile.file);
   }, [visible, incomingFile]);
   useEffect(() => {
     if (!visible || !saveRequest || !caf || handledSave.current === saveRequest)
@@ -233,6 +235,14 @@ export function NativeCaf({
     const file = await combinedCafFile(copy, current);
     return file ? upload(file, { kind: "combined", copy, current }) : false;
   }
+  function openFile(file?: File) {
+    if (!file) return;
+    if (/\.(moi|moz)$/i.test(file.name)) {
+      setNativeInput(file);
+      return;
+    }
+    void upload(file);
+  }
   async function upload(
     file?: File,
     handoff?: { current: () => boolean } & (
@@ -240,11 +250,13 @@ export function NativeCaf({
       | { kind: "removal"; copy: RemovedCafCopy }
       | { kind: "combined"; copy: CombinedCafCopy }
     ),
+    conversion?: { current: () => boolean; digest: string },
   ) {
     const owned = () =>
-      !handoff ||
-      (handoff.current() &&
-        activeArchive.current === handoff.copy.sourceArchive);
+      (conversion?.current() ?? true) &&
+      (!handoff ||
+        (handoff.current() &&
+          activeArchive.current === handoff.copy.sourceArchive));
     if (!file || !visible || !owned()) return false;
     if (
       (unsavedScalars || graphDirty || hardwareDirty || instanceDirty) &&
@@ -274,7 +286,10 @@ export function NativeCaf({
       const next = await api("/caf", form);
       if (!mounted.current || request !== uploadRequest.current || !owned())
         return false;
-      if (handoff && next.sha256 !== handoff.copy.sha256)
+      if (
+        (handoff && next.sha256 !== handoff.copy.sha256) ||
+        (conversion && next.sha256 !== conversion.digest)
+      )
         throw new Error(
           "The opened CAF identity does not match the reviewed copy. The original file remains active.",
         );
@@ -300,6 +315,7 @@ export function NativeCaf({
       setCaf(next);
       setArchiveGeneration((value) => value + 1);
       setFilename(file.name);
+      setNativeInput(null);
       setObjects([]);
       setTotal(0);
       setQuery("");
@@ -483,16 +499,31 @@ export function NativeCaf({
         )}
         <input
           type="file"
-          accept=".caf"
+          accept=".caf,.moi,.moz"
           hidden
           ref={input}
           onChange={(e) => {
             const file = e.target.files?.[0];
             e.target.value = "";
-            void upload(file);
+            openFile(file);
           }}
         />
       </div>
+      {visible && (
+        <NativeCafOpen
+          key={JSON.stringify([
+            archiveGeneration,
+            controller && controllerKey(controller),
+          ])}
+          initial={nativeInput}
+          context={() =>
+            JSON.stringify([activeArchive.current, uploadRequest.current])
+          }
+          open={(file, current, digest) =>
+            upload(file, undefined, { current, digest })
+          }
+        />
+      )}
       {opening && <p role="status">Opening CAF archive…</p>}
       {caf && (
         <WorkflowToolTabs
@@ -514,11 +545,11 @@ export function NativeCaf({
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
-            upload(e.dataTransfer.files[0]);
+            openFile(e.dataTransfer.files[0]);
           }}
         >
           <FileArchive size={52} />
-          <h2>Drop a .caf file here</h2>
+          <h2>Drop a CAF or native application here</h2>
           <p>Files remain on this computer. Originals stay unchanged.</p>
           <button onClick={() => input.current?.click()}>Choose file</button>
         </div>

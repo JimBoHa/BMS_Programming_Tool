@@ -1876,7 +1876,7 @@ export function App() {
       </header>
       <input
         type="file"
-        accept=".caf"
+        accept=".caf,.moi,.moz"
         hidden
         ref={cafPicker}
         aria-label="Open local CAF application"

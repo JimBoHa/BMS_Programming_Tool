@@ -2723,3 +2723,7 @@ Next, assess remaining controller-generated resources and package dependencies
 against actual native evidence before extending restoration or authoring scopes.
 The register now contains 211 criteria: 157 implemented, 46 partial and eight
 pending. See [retained application restoration](docs/native-application-restore.md).
+
+## Native engineering file conversion
+
+[Open a native 62/62 application as an editable CAF](docs/native-caf-conversion.md) from the local Program workspace or CLI.

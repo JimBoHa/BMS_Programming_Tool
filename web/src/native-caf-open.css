@@ -1,0 +1,22 @@
+.native-caf-open {
+  margin-block: 0.75rem;
+}
+.native-caf-open summary {
+  cursor: pointer;
+}
+.native-caf-open fieldset {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 1rem;
+}
+.native-caf-open label {
+  display: grid;
+  gap: 0.25rem;
+}
+.native-caf-open input {
+  max-width: 100%;
+}
+.native-caf-open button {
+  justify-self: start;
+}
