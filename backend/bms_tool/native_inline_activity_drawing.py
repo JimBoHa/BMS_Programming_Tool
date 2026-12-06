@@ -46,6 +46,7 @@ def _available_root_positions(existing):
 
 class ActivityDrawing:
     def __init__(self, original, image, report, *, position_additions=False):
+        self.original = original
         self.app = MoiIdentity(image)
         self.root_ref = report["root_ref"]
         self.refs = self.app.reader.records
@@ -273,7 +274,7 @@ class ActivityDrawing:
                 )
         return additions
 
-    def encode(self):
+    def encode(self, *, parent_first=False):
         owner, drawings = self._drawings()
         additions = self._records(drawings)
         app = self.app
@@ -320,6 +321,11 @@ class ActivityDrawing:
         reopened = MoiIdentity(payload)
         if reopened.reader.errors or len(reopened.records) != len(ordered):
             raise ValueError("The complete nested application could not be reopened.")
+        if parent_first:
+            from .native_activity_record_order import order_activity_records
+
+            reopened = order_activity_records(self.original, reopened, self.root_ref)
+            payload = reopened.source
         images = {
             reopened.data[r["offset"] + 6 : r["offset"] + 10]: r["sha256"] for r in reopened.records
         }
@@ -329,6 +335,7 @@ class ActivityDrawing:
             raise ValueError("An unchanged native record differs in the nested application.")
         self.verify(reopened)
         return payload, {
+            **({"record_order": "parent-first"} if parent_first else {}),
             "activities_added": len(self.instances),
             "boundary_records_added": len(self.attributes),
             "added_objects": [

@@ -12,12 +12,12 @@ export function NativeInlineDraft({
   source,
   sources,
   edgeSampling,
-  positionedActivities,
+  groupedLayout = "activities",
 }: {
   source: SnapshotRestoreArchive;
   sources: Row[];
   edgeSampling?: boolean;
-  positionedActivities?: boolean;
+  groupedLayout?: "activities" | "positioned-activities" | "ordered-activities";
 }) {
   const candidates = sources.filter(
     (row) =>
@@ -29,9 +29,7 @@ export function NativeInlineDraft({
   );
   const [donorId, setDonor] = useState(source.capture_id);
   const [purpose, setPurpose] = useState("observe");
-  const [layout, setLayout] = useState(
-    positionedActivities ? "positioned-activities" : "activities",
-  );
+  const [layout, setLayout] = useState<string>(groupedLayout);
   const [sampling, setSampling] = useState(
     edgeSampling ? "clock-edge" : "paired",
   );
@@ -216,14 +214,17 @@ export function NativeInlineDraft({
             value={layout}
             onChange={(e) => reset(() => setLayout(e.target.value))}
           >
-            {positionedActivities && (
-              <option value="positioned-activities">Grouped Activities</option>
+            <option value={groupedLayout}>Grouped Activities</option>
+            {groupedLayout === "ordered-activities" && (
+              <option value="positioned-activities">
+                Earlier grouped file order
+              </option>
             )}
-            <option value="activities">
-              {positionedActivities
-                ? "Grouped Activities (previous layout)"
-                : "Grouped Activities"}
-            </option>
+            {groupedLayout !== "activities" && (
+              <option value="activities">
+                Grouped Activities (previous layout)
+              </option>
+            )}
             <option value="flat">Single root drawing</option>
           </select>
         </label>
