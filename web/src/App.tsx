@@ -101,13 +101,12 @@ import {
 import {
   type CafDocument,
   type ControllerContext,
-  type FileRequest,
   type WorkspaceArea,
   type WorkspaceSurface,
   programTools,
   simulationTools,
 } from "./workflow";
-import type { CafView } from "./NativeCaf";
+import type { CafOpenRequest, CafView } from "./NativeCaf";
 import "./workflow.css";
 import { ResponsivePanel } from "./ResponsivePanel";
 
@@ -209,7 +208,8 @@ export function App() {
     revision: number;
   } | null>(null);
   const [cafDocument, setCafDocument] = useState<CafDocument | null>(null);
-  const [incomingCaf, setIncomingCaf] = useState<FileRequest | null>(null);
+  const [incomingCaf, setIncomingCaf] = useState<CafOpenRequest | null>(null);
+  const cafNavigation = useRef(0);
   const [cafSaveRequest, setCafSaveRequest] = useState("");
   const [cafView, setCafView] = useState<CafView>("objects");
   const [sourceKind, setSourceKind] = useState<"caf" | "graph" | "none">(
@@ -1546,6 +1546,7 @@ export function App() {
       setMessage("Apply or discard definition edits before leaving Program.");
       return;
     }
+    cafNavigation.current++;
     setTabState(view);
     if (view === "start") {
       setSurface("start");
@@ -1884,8 +1885,13 @@ export function App() {
           const file = event.target.files?.[0];
           event.target.value = "";
           if (file) {
-            setIncomingCaf({ id: randomUUID(), file });
             setTab("caf");
+            const navigationAtOpen = cafNavigation.current;
+            setIncomingCaf({
+              id: randomUUID(),
+              file,
+              canFocus: () => cafNavigation.current === navigationAtOpen,
+            });
           }
         }}
       />
@@ -1996,6 +2002,7 @@ export function App() {
                     onDocumentChange={setCafDocument}
                     view={cafView}
                     onViewChange={(view) => {
+                      cafNavigation.current++;
                       setCafView(view);
                       setArea(view === "changes" ? "changes" : "program");
                     }}
