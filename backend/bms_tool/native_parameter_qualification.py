@@ -52,6 +52,16 @@ def qualify_parameter_additions(application, parameter_merge):
             # field as an application-persistent UnsignedLong. Later schemas
             # remove it; do not generalize it to another data-model release.
             expected = 2
+        if (cid, pid) == (524, 3111) and (versions["acs"], versions["dmcs"]) in {
+            (60, 60),
+            (62, 62),
+        }:
+            # Default Occupancy uses the four-state effective-occupancy enumeration.
+            # The schedule and override inputs have separate enumerations.
+            value = app.reader.scalar(record, pid)
+            if type(value) is not int or value not in range(4):
+                raise ValueError("Saved Default Occupancy is outside its four-state enumeration.")
+            expected = 9  # BACnet application Enumerated
         if expected is None and pid in (15, 33):
             declared = app.reader.scalar(record, 75)
             if isinstance(declared, str) and int(ObjectIdentifier(declared)[0]) in (3, 4, 5):
