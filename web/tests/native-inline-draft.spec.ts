@@ -22,7 +22,7 @@ async def main():
    observation_peer(peer,"")
    peer.files=authored_source(catalog=True,wide=True)
    donor=await service.capture(**target,operation_id="capture-primitives")
-   peer.files=drawing_source()
+   peer.files=drawing_source(root_layout=True)
    source=await service.capture(**target,operation_id="capture-inline-source")
    print(json.dumps({"source":source["id"],"donor":donor["id"]}))
 asyncio.run(main())
@@ -88,6 +88,7 @@ test("review and save a grouped native control draft with the field connection c
   expect(response.status()).toBe(200);
   const r = await response.json();
   expect(r.sampling).toBe("clock-edge");
+  expect(r.layout).toBe("positioned-activities");
   expect(r.production_transfer_qualified).toBe(false);
   expect(r.controller_queries).toBe(false);
   await expect(

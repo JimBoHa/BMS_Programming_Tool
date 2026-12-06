@@ -188,6 +188,9 @@ export function NativeBackupInspection({
               source={source as SnapshotRestoreArchive}
               sources={sources}
               edgeSampling={source.inline_edge_sampling === true}
+              positionedActivities={
+                source.inline_positioned_activities === true
+              }
             />
           )}
           <NativeBackupCapabilities

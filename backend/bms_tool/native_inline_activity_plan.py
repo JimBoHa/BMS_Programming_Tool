@@ -60,6 +60,7 @@ class ActivityPlan:
     blocks: dict
     order: list
     edges: list
+    original_members: set
     protected: set
     children: dict
     parent: dict
@@ -172,7 +173,7 @@ def plan_activities(original, candidate, report):
             root_order.append(node)
     children[ROOT] = original_positions + [n for n in root_order if n not in protected]
     parent.update({node: ROOT for node in children[ROOT]})
-    plan = ActivityPlan(blocks, order, edges, protected, children, parent, root_order)
+    plan = ActivityPlan(blocks, order, edges, old, protected, children, parent, root_order)
 
     def expand(node):
         for child in root_order if node == ROOT else children[node]:

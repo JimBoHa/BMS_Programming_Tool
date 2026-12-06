@@ -42,7 +42,11 @@ def _bounded(path, limit):
 
 
 def compile_draft(files, prototype, first_instance, purpose, layout, sampling="paired"):
-    if purpose not in ("observe", "control") or layout not in ("activities", "flat"):
+    if purpose not in ("observe", "control") or layout not in (
+        "activities",
+        "positioned-activities",
+        "flat",
+    ):
         raise ValueError("Unknown inline reheat draft purpose or layout.")
     compilers = {
         "paired": LegacyInlineSequenceCompiler,
@@ -54,7 +58,9 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
     qualification = qualify_parameter_additions(compiler.application.source, compiler.merge)
     compiler.body()
     candidate, details = compiler.export(
-        shadow=purpose == "observe", grouped=layout == "activities"
+        shadow=purpose == "observe",
+        grouped=layout != "flat",
+        position_additions=layout == "positioned-activities",
     )
     review = {
         "profile": PROFILE,
@@ -77,7 +83,7 @@ class RetainedDraft(MonitorReview):
     prototype_capture_id: Identifier
     prototype_sha256: Hash
     purpose: Literal["observe", "control"] = "observe"
-    layout: Literal["activities", "flat"] = "activities"
+    layout: Literal["activities", "positioned-activities", "flat"] = "activities"
     sampling: Literal["paired", "clock-edge"] = "paired"
 
 

@@ -11,14 +11,16 @@ class LegacyInlineSequenceCompiler(CompactInlineSequenceCompiler):
     separate_root_layout = True
     allow_floating = True
 
-    def export(self, *, shadow, grouped=False):
+    def export(self, *, shadow, grouped=False, position_additions=False):
         payload, details = super().export(shadow=shadow)
         if not grouped:
             return payload, details
         from .moi_identity import sha
         from .native_inline_activity_drawing import ActivityDrawing
 
-        payload, hierarchy = ActivityDrawing(self.application, payload, details).encode()
+        payload, hierarchy = ActivityDrawing(
+            self.application, payload, details, position_additions=position_additions
+        ).encode()
         new_objects = hierarchy["added_objects"]
         return payload, {
             **details,
