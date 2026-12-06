@@ -1,5 +1,7 @@
 """Field transfers need an application type, not merely a valid PSS storage type."""
 
+import math
+
 from bacpypes3.pdu import PDUData
 from bacpypes3.primitivedata import ObjectIdentifier, TagClass, TagList
 
@@ -45,6 +47,24 @@ def qualify_parameter_additions(application, parameter_merge):
             raise ValueError("An omitted saved field no longer has its original native object.")
         expected = ROOT_TYPES.get(pid) if record is app.root else MODULE_TYPES.get((cid, pid))
         versions = app.summary()["format_versions"]
+        if versions == {"acs": 62, "dmcs": 62} and cid == 241 and pid in (69, 3930):
+            declared = app.reader.scalar(record, 75)
+            if (
+                not isinstance(declared, str)
+                or (record["properties"].get(75, {}).get("scalar") or {}).get("datatype")
+                != "ObjectIdentifier"
+                or int(ObjectIdentifier(declared)[0]) != 1
+            ):
+                raise ValueError("The saved configuration has no declared native Analog Output.")
+            value = app.reader.scalar(record, pid)
+            if pid == 69:  # Minimum Present Value
+                if type(value) is not float or not math.isfinite(value):
+                    raise ValueError("Saved output minimum must be a finite application Real.")
+                expected = 4
+            else:  # Use COV Min Send Time, inherited from the output's native base class
+                if type(value) is not bool:
+                    raise ValueError("Saved output COV timing selection must be a Boolean.")
+                expected = 1
         if (versions["acs"], versions["dmcs"]) in ANALOG_DEFAULT_FORMATS:
             expected = ANALOG_DEFAULT_TYPES.get((cid, pid), expected)
         if (cid, pid) == (251, 978) and app.summary()["format_versions"] == {"acs": 60, "dmcs": 60}:

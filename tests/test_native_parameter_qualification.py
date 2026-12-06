@@ -135,6 +135,61 @@ def actuator_parameters(acs, dmcs):
     return archive, static, payload + bytes([header_crc(payload) ^ 255])
 
 
+def saved_analog_output_setting(pid, kind, value, *, versions=(62, 62), external=1, cid=241):
+    program, _, _ = actuator_parameters(*versions)
+    output = native_record(
+        cid,
+        101,
+        [
+            (75, encoded(ObjectIdentifier((external, 101)))),
+            (32527, encoded(CharacterString("controller/output"))),
+        ],
+    )
+    data = bytearray(program)
+    struct.pack_into("<I", data, 10, struct.unpack_from("<I", data, 10)[0] + 1)
+    data += struct.pack("<H", len(output) + 2) + output
+    slot = struct.pack(">HIHBBHHH", 16, cid << 22 | 101, pid, 0x6F, kind, cid, 0, 0)
+    return ParameterApplication(
+        bytes(data), slot, value + bytes([header_crc(value) ^ 255])
+    ).compile()
+
+
+@pytest.mark.parametrize(
+    "pid,kind,payload",
+    [
+        (69, 4, struct.pack(">f", -2.5)),
+        (69, 4, struct.pack(">f", 0.0)),
+        (69, 4, struct.pack(">f", 15.0)),
+        (3930, 1, bytes([0])),
+        (3930, 1, bytes([1])),
+    ],
+)
+def test_saved_analog_output_configuration_round_trips(pid, kind, payload):
+    image, report = saved_analog_output_setting(pid, kind, payload)
+    assert qualify_parameter_additions(image, report)["qualified_fields"] == 1
+
+
+@pytest.mark.parametrize(
+    "pid,kind,payload,options",
+    [
+        (69, 2, bytes(4), {}),
+        (69, 4, struct.pack(">f", float("inf")), {}),
+        (69, 4, struct.pack(">f", float("nan")), {}),
+        (3930, 16, bytes([1]), {}),
+        (3930, 1, bytes([0]), {"external": 2}),
+        (3930, 1, bytes([0]), {"versions": (62, 60)}),
+        (69, 4, bytes(4), {"versions": (60, 60)}),
+        (69, 4, bytes(4), {"cid": 251}),
+    ],
+)
+def test_output_configuration_requires_declared_owner_release_and_scalar(
+    pid, kind, payload, options
+):
+    with pytest.raises(ValueError, match="finite|Boolean|Analog Output|Unqualified"):
+        image, report = saved_analog_output_setting(pid, kind, payload, **options)
+        qualify_parameter_additions(image, report)
+
+
 @pytest.mark.parametrize("acs,dmcs", [(60, 60), (62, 62), (102, 102), (60, 62)])
 def test_legacy_actuator_application_field_is_limited_to_its_qualified_data_model(acs, dmcs):
     output, report = ParameterApplication(*actuator_parameters(acs, dmcs)).compile()
