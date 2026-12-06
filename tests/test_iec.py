@@ -355,13 +355,25 @@ def test_scan_cap_stopped_worker_and_close_cleanup_fail_closed():
 
 
 @requires_compiler
-def test_unresponsive_actual_native_process_times_out_then_is_killed_and_cleaned():
+@pytest.mark.parametrize("full_input_pipe", [False, True], ids=["waiting-for-output", "sending"])
+def test_unresponsive_actual_native_process_times_out_then_is_killed_and_cleaned(full_input_pipe):
     native = NativeIEC(block_program("Add"))
     directory, process = native.directory, native.process
     os.kill(process.pid, signal.SIGSTOP)
-    started = time.monotonic()
     try:
-        with pytest.raises(ConversionError, match="scan failed"):
+        _, status = os.waitpid(process.pid, os.WUNTRACED)
+        assert os.WIFSTOPPED(status)
+        if full_input_pipe:
+            with pytest.raises(BlockingIOError):
+                while True:
+                    os.write(process.stdin.fileno(), b" " * 4096)
+            detail = r"sending the request \(0 of \d+ bytes sent\)"
+        else:
+            detail = r"waiting for output \(0 bytes received\)"
+        started = time.monotonic()
+        with pytest.raises(
+            ConversionError, match="scan 1 exceeded its 3-second deadline while " + detail
+        ):
             native.step()
         assert time.monotonic() - started < 6
         assert native.process is None and process.poll() is not None

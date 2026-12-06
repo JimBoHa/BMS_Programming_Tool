@@ -36,6 +36,7 @@ from .source_profiles import source_profile
 ROOT = Path(__file__).resolve().parents[2]
 PIN = "3a41303bcb4e50403417bc39c63f88981d7d961e"
 _LOCK = threading.RLock()
+_SCAN_TIMEOUT_SECONDS = 3
 _CONFIGURATION = """
 CONFIGURATION BMSCONFIG
 RESOURCE BMSRESOURCE ON PLC
@@ -296,18 +297,24 @@ class NativeIEC:
         ).encode()
         if len(request) > 1024 * 1024:
             raise ConversionError("IEC scan request exceeds its bound.")
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + _SCAN_TIMEOUT_SECONDS
         offset, response = 0, bytearray()
         try:
             while offset < len(request):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([], [self.process.stdin], [], remaining)[1]:
-                    raise TimeoutError
+                    raise TimeoutError(
+                        f"scan {self.attempts + 1} exceeded its {_SCAN_TIMEOUT_SECONDS}-second "
+                        f"deadline while sending the request ({offset} of {len(request)} bytes sent)."
+                    )
                 offset += os.write(self.process.stdin.fileno(), request[offset:])
             while not response.endswith(b"\n"):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
-                    raise TimeoutError
+                    raise TimeoutError(
+                        f"scan {self.attempts + 1} exceeded its {_SCAN_TIMEOUT_SECONDS}-second "
+                        f"deadline while waiting for output ({len(response)} bytes received)."
+                    )
                 chunk = os.read(self.process.stdout.fileno(), 65536)
                 if not chunk:
                     raise OSError("Native IEC process closed its output.")
