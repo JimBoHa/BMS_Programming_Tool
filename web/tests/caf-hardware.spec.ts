@@ -202,3 +202,35 @@ test("terminal proposals invalidate earlier reviews and can cancel archive repla
     "Current terminal proposal has not been exported.",
   );
 });
+
+test("opening a replacement CAF preserves a task chosen while it loads", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const picker = page.getByLabel("Open local CAF application");
+  const file = (name: string) => ({
+    name,
+    mimeType: "application/octet-stream",
+    buffer: fixture(),
+  });
+  await picker.setInputFiles(file("first.caf"));
+  const archive = page.getByLabel("Current CAF archive", { exact: true });
+  await expect(archive).toHaveText("first.caf");
+
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  await page.route("**/api/caf", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await picker.setInputFiles(file("replacement.caf"));
+  await expect(
+    page.getByText("Opening CAF archive…", { exact: true }),
+  ).toBeVisible();
+  const hardware = await hardwareMapping(page);
+  finish();
+  await expect(archive).toHaveText("replacement.caf");
+  await expect(hardware).toBeVisible();
+});

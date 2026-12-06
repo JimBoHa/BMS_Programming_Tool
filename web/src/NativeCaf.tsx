@@ -39,6 +39,8 @@ import { WorkflowToolTabs } from "./WorkflowChrome";
 import { ResponsivePanel } from "./ResponsivePanel";
 import "./caf-enum-copy.css";
 
+export type CafOpenRequest = FileRequest & { canFocus: () => boolean };
+
 export type CafView =
   | "objects"
   | "logic"
@@ -68,7 +70,7 @@ export function NativeCaf({
 }: {
   embedded?: boolean;
   visible?: boolean;
-  incomingFile?: FileRequest | null;
+  incomingFile?: CafOpenRequest | null;
   onDocumentChange?: (document: CafDocument) => void;
   view?: CafView;
   onViewChange?: (view: CafView) => void;
@@ -160,7 +162,7 @@ export function NativeCaf({
     handledFile.current = incomingFile.id;
     let current = true;
     void upload(incomingFile.file).then((opened) => {
-      if (opened && current) changeView("objects");
+      if (opened && current && incomingFile.canFocus()) changeView("objects");
     });
     return () => {
       current = false;
