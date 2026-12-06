@@ -38,6 +38,11 @@ def qualify_parameter_additions(application, parameter_merge):
     }
     if len(objects) != len(app.records):
         raise ValueError("Ambiguous native objects prevent omitted-field type qualification.")
+    changed_state_definitions = {
+        (row["class"], row["instance"])
+        for row in parameter_merge["changed_parameters"]
+        if row["property"] in (74, 75, 931)
+    }
     for field in added:
         cid, instance, pid = field["class"], field["instance"], field["property"]
         record = objects.get(cid << 22 | instance)
@@ -56,6 +61,25 @@ def qualify_parameter_additions(application, parameter_merge):
             declared = app.reader.scalar(record, 75)
             if isinstance(declared, str) and int(ObjectIdentifier(declared)[0]) in (3, 4, 5):
                 expected = 2
+        if (cid, pid) in {(141, 104), (529, 3113)} and versions == {"acs": 62, "dmcs": 62}:
+            # These multistate defaults select their enum from the native object's
+            # Number of States and Enum Set. Only the four-state occupancy set
+            # has been qualified for reconstruction under this release.
+            props = record["properties"]
+            oid = app.reader.scalar(record, 75)
+            if (
+                (cid, instance) in changed_state_definitions
+                or not isinstance(oid, str)
+                or (props.get(75, {}).get("scalar") or {}).get("datatype") != "ObjectIdentifier"
+                or int(ObjectIdentifier(oid)[0]) != 19
+                or props.get(74, {}).get("scalar") != {"datatype": "Unsigned", "value": 4}
+                or props.get(931, {}).get("scalar") != {"datatype": "Enumerated", "value": 345}
+            ):
+                raise ValueError("Unqualified native multistate default definition.")
+            value = app.reader.scalar(record, pid)
+            if type(value) is not int or value not in range(4):
+                raise ValueError("Saved multistate occupancy default is outside its enumeration.")
+            expected = 9  # BACnet application Enumerated
         if expected is None:
             raise ValueError(
                 f"Unqualified omitted application property {cid}:{pid}. Its storage type alone does not establish a transferable application type. Original files are retained."
