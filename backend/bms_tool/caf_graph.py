@@ -99,6 +99,67 @@ class CafGraph:
 
     def __init__(self, content: bytes | CafArchive):
         self.archive = content if isinstance(content, CafArchive) else CafArchive(content)
+        self._identity_claims = None
+
+    def _member_ref(self, parent, type_id, instance):
+        """Keep a retained engineering path only when its immediate owner and identities agree."""
+        if self._identity_claims is None:
+            claims = {}
+            for ref, obj in self.archive.objects.items():
+                owner, dot, _ = ref.rpartition(".")
+                if not dot:
+                    continue
+                prop = obj.find(Q + "property[@id='75']")
+                declared = self.archive.scalar(prop)
+                if not declared or declared["type"] != "BACoid":
+                    continue
+                attrs, value = declared["attributes"], declared["text"].strip()
+                if (
+                    set(attrs) == {"id"}
+                    and re.fullmatch(r"[0-9]{1,10}", value)
+                    and re.fullmatch(r"[0-9]{1,10}", attrs["id"])
+                ):
+                    key = (owner, int(attrs["id"]), int(value))
+                    claims[key] = None if key in claims else ref
+            self._identity_claims = claims
+
+        direct = f"{parent}.{type_id}_{instance}"
+        key = (parent, type_id, instance)
+        if key in self._identity_claims and self._identity_claims[key] is None:
+            raise ValueError("CAF graph has ambiguous sibling object identities.")
+        if direct in self.archive.objects:
+            # A canonical path with the wrong identity is an error even if another
+            # sibling would otherwise be a plausible match.
+            return direct
+        ref = self._identity_claims.get(key)
+        if ref is None:
+            raise ValueError("CAF graph block is missing, ambiguous, or listed more than once.")
+        leaf = ref.rpartition(".")[2]
+        obj = self.archive.objects[ref]
+        stored = obj.find(Q + "property[@id='32527']")
+        retained = self.archive.scalar(stored)
+        suffix = re.fullmatch(rf"{type_id}_([0-9]{{1,7}})", leaf)
+        if (
+            type_id > 1023
+            or instance > 4194303
+            or not suffix
+            or int(suffix[1]) > 4194303
+            or (
+                stored is None
+                or stored.find(f"{Q}data/{Q}string") is None
+                or obj.find(f"{Q}property[@id='75']/{Q}data/{Q}BACoid") is None
+            )
+            or retained
+            != {
+                "type": "string",
+                "attributes": {},
+                "text": ref,
+            }
+        ):
+            raise ValueError(
+                "CAF retained member reference disagrees with its owning drawing or native property."
+            )
+        return ref
 
     def diagrams(self) -> dict:
         rows, errors = [], []
@@ -154,9 +215,9 @@ class CafGraph:
                 raise ValueError("CAF graph block list contains an unrecognized object identifier.")
             type_id = _integer(entry.get("id"))
             instance = _integer(entry.text, 4294967295)
-            block_ref = f"{ref}.{type_id}_{instance}"
-            block = self.archive.objects.get(block_ref)
-            if block is None or block_ref in seen:
+            block_ref = self._member_ref(ref, type_id, instance)
+            block = self.archive.objects[block_ref]
+            if block_ref in seen:
                 raise ValueError("CAF graph block is missing, ambiguous, or listed more than once.")
             seen.add(block_ref)
             block_props = _properties(block)

@@ -1,5 +1,11 @@
 # Native CAF graph inspection and guarded rewiring
 
+A controller can retain a block's engineering path after assigning it a new object
+instance. Studio resolves the block within its immediate parent drawing using
+the typed Object Identifier, object header, and stored engineering reference.
+The drawing reveals its original path and current instance. Duplicate or
+contradictory identities stop inspection and editing of that drawing.
+
 `backend/bms_tool/caf_graph.py` reads the existing graph records in observed native JCI CAF archives. It supports changing the source block of an existing connection and adding a connection between existing blocks from a matching observed prototype. These edits preserve existing identities and execution order. They do not create a new CAF from a universal graph, compile firmware, add controller objects, or transfer an application to a controller.
 
 The records were inspected across seven authorized local CAFs for FX and Metasys controllers. The originals remain outside the repository and are never rewritten. In aggregate, the files contain 123 graph objects and 3,717 connection records. Related applications share substantial structure, so those counts do not imply independent coverage of 123 different graph schemas. All observed graph objects use class version `1.0`.
@@ -70,7 +76,7 @@ The XML namespace is `http://johnsoncontrols.com/MetasysIII/2002/3/Core`.
 | Record | Observed encoding | Validation |
 |---|---|---|
 | Diagram object | Class `536` (Control Activity) or `575` (Control Sequence) | Other classes are not treated as diagrams. |
-| Property `3375`, Block List | `array` of `BACoid` elements, each with type in its `id` attribute and instance in its text | Each resolves to the exact child reference `diagramRef.type_instance`. The child's property `75` and `objectid` must agree. A class ID is not interchangeable with a BACnet object type; signal classes demonstrate this distinction. |
+| Property `3375`, Block List | `array` of `BACoid` elements, each with type in its `id` attribute and instance in its text | Each resolves to an exact child in the diagram. Studio checks property `75` and `objectid` and corroborates any retained path with property `32527`. A class ID is not interchangeable with a BACnet object type; signal classes demonstrate this distinction. |
 | Property `3118`, Connection List | `array` of four-field `struct` records | Four `unsignedShort` fields represent source block-list index, source property ID, destination block-list index, destination property ID. Both indices must resolve. |
 | Property `3117`, Seq Order | `array` of `unsignedShort` values | Every observed list is a permutation of block-list indices. The editor preserves it. |
 | Property `3383` | `listof` three-field structs: `float`, `float`, `unsignedShort` | The list aligns with the block list. Coordinates retain their original text. The third field remains explicitly opaque. |
