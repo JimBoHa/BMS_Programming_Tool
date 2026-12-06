@@ -140,6 +140,8 @@ an unavailable compiler never silently substitutes the Python engine.
   invocations has a 45-second timeout; this is not a single 45-second deadline
   for the complete operation. Scan request/response exchange is bounded to
   three seconds and 1 MiB. Invalid protocol/EOF/timeout closes the worker.
+  A scan timeout reports its scan number, whether the host was sending the request
+  or waiting for output, and the byte count for that phase.
   Closing terminates the process, waits briefly, kills if needed and removes
   its temporary build directory.
 - Generated host programs have no device/network bindings or controller
