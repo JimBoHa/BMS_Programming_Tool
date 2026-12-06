@@ -69,6 +69,30 @@ and [connection display](https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/Co
 plus Automated Logic's [EIKON graphical engineering](https://www.automatedlogic.com/en/products/webctrl-building-automation-system/engineering-tools/eikon/).
 Their capabilities are references for interaction, not claimed native support.
 
+## Testing one saved activity
+
+In **Program → CAF file → Logic**, select a standard Control Activity and open
+**Test this activity with local values**. Enter a value and its reliability for
+every exposed input. For a Last Value block, select a previous value or keep
+the stored output value shown. **Evaluate one pass** follows the drawing's block
+list, ports, wires and saved execution order. The result lists each output and
+its reliability. **Use result as previous memory** carries the captured values
+into the next pass. Changing an input clears the previous result.
+
+The evaluator accepts ACS/DMCS 62/62 archives with version 1.0 blocks and known
+typed pins. Supported operations include two-input arithmetic, minimum, maximum,
+AND, OR, XOR, greater-than and greater-than-or-equal with zero differential,
+two-way Float selection, reliability checks and Float or Boolean Last Value.
+Arithmetic uses 32-bit Real values. Last Value reads the preceding pass's state
+and captures its wired input for the next pass. [Controller Tool Help on Last Value](https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/Controller-Tool-Help/16.0.1/Logic/Timing/Last-Value-Boolean)
+
+The calculation uses supplied inputs. Timers, physical I/O, firmware startup,
+actual scan intervals and output motion require separate testing. Unsupported
+blocks, ambiguous drivers and unqualified backward dependencies produce an error.
+For the local API, GET `/api/caf/{id}/activity-pass?diagram=...` lists the
+input and memory references. POST to the same path with the CAF hash, drawing,
+typed inputs and previous memory returns outputs and next memory.
+
 ## Observed record structure
 
 The XML namespace is `http://johnsoncontrols.com/MetasysIII/2002/3/Core`.
