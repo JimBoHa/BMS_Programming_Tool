@@ -49,6 +49,12 @@ identities, graph and opaque records. Existing CRC, datatype, selector ambiguity
 omitted-field qualification and file-size limits remain required. Source/model
 inventories never generate objects or substitute an application.
 
+When the base program omits **Default Occupancy**, restore can recover its
+saved value on application/data-model pairs 60/60, 62/62, 66/65 and 67/65.
+The Occupancy Mode Determination module stores the four-state value as an
+Enumerated. The schedule input and its command priorities have their own
+settings. [Occupancy Mode Determination](https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/Controller-Tool-Help/15.0/State-Generation-Modules/State-Determination/Occupancy-Mode-Determination/Primary-States-Occupancy-Mode-Determination)
+
 The historical source, reviewed current capture and fresh pre-write backup have
 distinct identifiers and original hashes. Both source roles are reconstructed
 before review and again before durable intent. Any altered source or reviewed

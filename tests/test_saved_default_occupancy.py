@@ -40,7 +40,7 @@ def retained_fallback(code, *, versions=(62, 62), module_class=524, property_id=
 
 
 @pytest.mark.parametrize("state", range(4))
-@pytest.mark.parametrize("versions", [(60, 60), (62, 62)])
+@pytest.mark.parametrize("versions", [(60, 60), (62, 62), (66, 65), (67, 65)])
 def test_saved_fallback_round_trips_its_exact_state(state, versions):
     output, changes = retained_fallback(state, versions=versions)
     assert qualify_parameter_additions(output, changes)["qualified_fields"] == 1
@@ -61,7 +61,12 @@ def test_saved_fallback_round_trips_its_exact_state(state, versions):
         (1, {"versions": (60, 60), "kind": 18}),
         (1, {"versions": (61, 61)}),
         (1, {"versions": (62, 60)}),
-        (1, {"versions": (66, 65)}),
+        (1, {"versions": (66, 66)}),
+        (1, {"versions": (68, 65)}),
+        (4, {"versions": (66, 65)}),
+        (4, {"versions": (67, 65)}),
+        (1, {"versions": (66, 65), "kind": 18}),
+        (1, {"versions": (67, 65), "kind": 18}),
     ],
 )
 def test_unknown_domain_datatype_or_release_stays_unqualified(code, options):
@@ -69,4 +74,15 @@ def test_unknown_domain_datatype_or_release_stays_unqualified(code, options):
     with pytest.raises(
         ValueError, match="Default Occupancy|Unqualified omitted|qualified application datatype"
     ):
+        qualify_parameter_additions(output, changes)
+
+
+@pytest.mark.parametrize("versions", [(66, 65), (67, 65)])
+@pytest.mark.parametrize("format_property", [4128, 4129])
+def test_saved_format_change_cannot_qualify_the_fallback(versions, format_property):
+    output, changes = retained_fallback(1, versions=versions)
+    changes["changed_parameters"].append(
+        {"class": 194, "instance": 101, "property": format_property}
+    )
+    with pytest.raises(ValueError, match="saved format change"):
         qualify_parameter_additions(output, changes)
