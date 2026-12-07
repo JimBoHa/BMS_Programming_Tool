@@ -25,6 +25,8 @@ from bms_tool.bacnet_read import close_application
 from bms_tool.connections import Bacnet
 from bms_tool.storage import Store
 
+from .udp_loopback import wait_for_loopback
+
 
 def port():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -147,9 +149,12 @@ async def link(tmp_path):
     )
     server.setup([log(index + 0.25) for index in range(7)])
     connector = Bacnet(Store(tmp_path))
-    await connector.connect(f"127.0.0.1:{port()}")
-    service = BacnetHistory(connector, tmp_path, timeout=0.1, operation_timeout=2)
     try:
+        await wait_for_loopback(server, remote)
+        local = port()
+        await connector.connect(f"127.0.0.1:{local}")
+        await wait_for_loopback(connector.require(), local)
+        service = BacnetHistory(connector, tmp_path, timeout=1, operation_timeout=2)
         yield (
             server,
             connector,
@@ -418,6 +423,7 @@ async def test_missing_sequence_for_sequence_response_and_unknown_object_are_exp
 
 async def test_partial_timeout_and_config_fault_keep_only_received_records_and_release_lock(link):
     server, connector, service, target = link
+    service.timeout = 0.1
     server.drop_after = 1
     report = await service.read(**target)
     assert len(report["records"]) == 2 and report["truncated"] and report["errors"]
