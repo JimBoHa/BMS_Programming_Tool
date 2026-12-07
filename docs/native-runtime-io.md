@@ -21,6 +21,15 @@ firmware 11.0.2.8 with ACS 67 and DMCS 65. Local review checks both format
 versions in the saved Device record as well as the assigned identifier, name
 and model. The editor labels these captures for local review only.
 
+The output and dry-contact editors also recognize an earlier assigned Device
+number in a retained CVM application. The saved identifier, model and both
+format versions must match the separately captured device identity. The
+application and responding device must have the same name. Both editors use
+the saved identity to display the terminal assignments and review a local
+edit. The original capture remains available for recovery. Controller transfer
+of a program reconstructed from an earlier Device number requires separate
+startup qualification.
+
 The offline compiler supports the documented M4/F4 CVM03050 and CVE03050 model
 variants listed in the module. Capacity is supplementary hardware evidence; it
 never supplies a point inventory. Physical SA expansion or ambiguous host maps
