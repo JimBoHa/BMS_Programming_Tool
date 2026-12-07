@@ -10,6 +10,7 @@ from bms_tool.bacnet_exchange import _OwnedResponseFuture, confirmed_exchange
 from bms_tool.bacnet_read import close_application
 
 from .test_connections import application, free_udp, point
+from .udp_loopback import wait_for_loopback
 
 
 @pytest.fixture
@@ -21,11 +22,9 @@ async def udp_pair():
             port = free_udp()
             app = application(port, instance)
             apps.append(app)
-            (layer,) = app.link_layers.values()
             # Endpoint setup is asynchronous. Reserve this actual port before
             # choosing the next peer port or sending the first datagram.
-            await asyncio.wait_for(layer.server._local_transport_ready.wait(), 2)
-            assert layer.server.local_transport.get_extra_info("sockname") == ("127.0.0.1", port)
+            await wait_for_loopback(app, port)
         return apps
 
     try:

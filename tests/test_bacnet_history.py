@@ -25,6 +25,8 @@ from bms_tool.bacnet_read import close_application
 from bms_tool.connections import Bacnet
 from bms_tool.storage import Store
 
+from .udp_loopback import wait_for_loopback
+
 
 def port():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -148,17 +150,10 @@ async def link(tmp_path):
     server.setup([log(index + 0.25) for index in range(7)])
     connector = Bacnet(Store(tmp_path))
     try:
-        (remote_layer,) = server.link_layers.values()
-        await asyncio.wait_for(remote_layer.server._local_transport_ready.wait(), 2)
-        assert remote_layer.server.local_transport.get_extra_info("sockname") == (
-            "127.0.0.1",
-            remote,
-        )
+        await wait_for_loopback(server, remote)
         local = port()
         await connector.connect(f"127.0.0.1:{local}")
-        (local_layer,) = connector.require().link_layers.values()
-        await asyncio.wait_for(local_layer.server._local_transport_ready.wait(), 2)
-        assert local_layer.server.local_transport.get_extra_info("sockname") == ("127.0.0.1", local)
+        await wait_for_loopback(connector.require(), local)
         service = BacnetHistory(connector, tmp_path, timeout=1, operation_timeout=2)
         yield (
             server,

@@ -25,6 +25,8 @@ from bms_tool.bacnet_files import BacnetFiles
 from bms_tool.connections import Bacnet
 from bms_tool.storage import Store
 
+from .udp_loopback import wait_for_loopback
+
 
 def port():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -151,9 +153,12 @@ async def link(tmp_path):
     server.setup()
     store = Store(tmp_path)
     connector = Bacnet(store)
-    await connector.connect(f"127.0.0.1:{port()}")
-    service = BacnetFiles(connector, store, timeout=0.1, operation_timeout=3, request_gap=0.01)
     try:
+        await wait_for_loopback(server, remote)
+        local = port()
+        await connector.connect(f"127.0.0.1:{local}")
+        await wait_for_loopback(connector.require(), local)
+        service = BacnetFiles(connector, store, timeout=1, operation_timeout=3, request_gap=0.01)
         yield (
             server,
             connector,
@@ -253,8 +258,6 @@ async def test_file_size_mutation_before_or_after_transfer_refuses_complete_capt
 @pytest.mark.parametrize("mode", ["wrong-start", "no-progress", "too-large", "early-eof"])
 async def test_malformed_stream_ack_is_rejected_without_saving_partial_bytes(link, mode):
     server, connector, service, _, request = await inspect(link)
-    # This test needs the malformed reply to arrive before validating its payload.
-    service.timeout = 1
 
     def mutate(reply):
         value = reply.accessMethod.streamAccess
@@ -276,6 +279,7 @@ async def test_malformed_stream_ack_is_rejected_without_saving_partial_bytes(lin
 async def test_timeout_and_cancellation_remove_transaction_and_release_connector_lock(link):
     server, connector, service, _, request = await inspect(link)
     server.drop = True
+    service.timeout = 0.1
     with pytest.raises(ValueError, match="timed out"):
         await service.read_raw_file(**request)
     assert not connector.lock.locked() and not connector.app.asap.clientTransactions
