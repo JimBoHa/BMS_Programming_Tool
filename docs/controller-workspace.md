@@ -56,6 +56,8 @@ controller's own reported date. A controller can also report a sequence number, 
 without a date, or an unavailable property. Read back the application and its
 operating points to verify the intended program is running.
 
+For a CVM03050 reporting version 11.0.x, the startup reading also identifies a manufacturer-documented power-cycle issue. Loss of power can cause the controller to lose settings or suspend logic. Johnson Controls lists the correction in 12.0.0 and its cumulative 12.0.1 package. Version 12 removes the built-in selectable applications. An upgrade requires the appropriate Boot and Main Code and a reloadable application. [Metasys firmware bulletin, Tables 2–3 and Solution](https://docs.johnsoncontrols.com/bas/api/khub/documents/lg43HaZZ9Qx8xeMW6xqYcA/content#page=1), [Facility Explorer firmware bulletin](https://docs.johnsoncontrols.com/bas/api/khub/documents/NYd4Lf0CBJqn50_~BfYaJg/content#page=1).
+
 To change an instance number, open **Overview → Edit instance number**, enter the
 new allocated number and choose **Review instance change**. Review the exact
 physical target, identity, old/new values and collision-query limitations. Confirm

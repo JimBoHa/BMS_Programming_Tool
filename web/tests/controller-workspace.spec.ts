@@ -229,6 +229,50 @@ for (const mode of ["dated", "undated"] as const) {
       await expect(panel).toContainText("unknown");
       expect(reads).toBe(1);
       if (mode === "undated") {
+        const bulletin = panel.getByRole("link", { name: /GIV-171435/ });
+        await expect(bulletin).toHaveCount(0);
+        const source = "**/api/bacnet/controller/properties";
+        const cases = [
+          {
+            model: "M4-CVM03050-0",
+            fw: "11.0.2.8",
+            vendor: 5,
+            bulletin: "lg43HaZZ9Qx8xeMW6xqYcA",
+          },
+          {
+            model: "F4-CVM03050-0P",
+            fw: "11.0.3",
+            vendor: 5,
+            bulletin: "NYd4Lf0CBJqn50_~BfYaJg",
+          },
+          { model: "M4-CVM03050-0", fw: "12.0.1.34", vendor: 5, bulletin: "" },
+          { model: "M4-CGM09090-0", fw: "11.0.2.8", vendor: 5, bulletin: "" },
+          { model: "M4-CVM03050-0", fw: "11.0.2.8", vendor: 999, bulletin: "" },
+        ];
+        let selected = cases[0];
+        await page.route(source, async (route) => {
+          const response = await route.fetch();
+          const report = await response.json();
+          const props = report.objects[0].properties;
+          props["model-name"] = { status: "ok", value: selected.model };
+          props["firmware-revision"] = { status: "ok", value: selected.fw };
+          props["vendor-identifier"] = { status: "ok", value: selected.vendor };
+          await route.fulfill({ response, json: report });
+        });
+        for (selected of cases) {
+          await read.click();
+          await expect(panel).toContainText(selected.fw);
+          await expect(read).toBeEnabled();
+          if (selected.bulletin) {
+            await expect(bulletin).toHaveAttribute(
+              "href",
+              new RegExp(selected.bulletin),
+            );
+          } else {
+            await expect(bulletin).toHaveCount(0);
+          }
+        }
+        await page.unroute(source);
         let anomalousDates = true;
         await page.route(
           "**/api/bacnet/controller/properties",
