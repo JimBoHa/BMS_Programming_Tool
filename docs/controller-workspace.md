@@ -51,7 +51,8 @@ reference material. Opening the start screen does not open a field interface.
 To check a controller after a restart, open **Program → Controller identity,
 protocol and Program objects → Read startup history**. The Device object's
 status, last restore, last restart and restart reason appear together. Times
-use the device clock. A controller can also report a sequence number, a time
+use the device clock. The view flags the epoch date and dates later than the
+controller's own reported date. A controller can also report a sequence number, a time
 without a date, or an unavailable property. Read back the application and its
 operating points to verify the intended program is running.
 

@@ -44,15 +44,40 @@ const field = (properties: RecordValue | undefined, name: string) => {
 
 const startupProperties = {
   "system-status": "Device status",
+  "local-date": "Controller date at read",
   "last-restore-time": "Last configuration restore",
   "time-of-device-restart": "Last device restart",
   "last-restart-reason": "Restart reason",
 };
 
-function deviceTimestamp(stamp: RecordValue | null): string {
+function controllerDate(value: RecordValue | undefined): string | null {
+  const date = value?.fields;
+  if (
+    value?.native_datatype !== "Date" ||
+    !Array.isArray(date) ||
+    date.length !== 4 ||
+    !date.slice(0, 3).every(Number.isInteger) ||
+    date[0] < 0 ||
+    date[0] >= 255 ||
+    date[1] < 1 ||
+    date[1] > 12 ||
+    date[2] < 1 ||
+    date[2] > new Date(Date.UTC(1900 + date[0], date[1], 0)).getUTCDate()
+  )
+    return null;
+  return [
+    1900 + date[0],
+    String(date[1]).padStart(2, "0"),
+    String(date[2]).padStart(2, "0"),
+  ].join("-");
+}
+
+function deviceTimestamp(
+  stamp: RecordValue | null,
+  today: string | null,
+): string {
   if (stamp?.type === "sequenceNumber" && Number.isInteger(stamp.value))
     return `Sequence number ${stamp.value}`;
-  const date = stamp?.value?.date?.fields;
   const time = (stamp?.type === "time" ? stamp.value : stamp?.value?.time)
     ?.fields;
   const pad = (v: number) => String(v).padStart(2, "0");
@@ -66,20 +91,14 @@ function deviceTimestamp(stamp: RecordValue | null): string {
     return "No specific time reported";
   const clock = time.slice(0, 3).map(pad).join(":") + "." + pad(time[3]);
   if (stamp?.type === "time") return clock + " (time only)";
-  if (
-    stamp?.type !== "dateTime" ||
-    !Array.isArray(date) ||
-    date.length !== 4 ||
-    !date.slice(0, 3).every(Number.isInteger) ||
-    date[0] < 0 ||
-    date[0] >= 255 ||
-    date[1] < 1 ||
-    date[1] > 12 ||
-    date[2] < 1 ||
-    date[2] > new Date(Date.UTC(1900 + date[0], date[1], 0)).getUTCDate()
-  )
-    return "No specific date reported";
-  return [1900 + date[0], pad(date[1]), pad(date[2])].join("-") + " " + clock;
+  const date = controllerDate(stamp?.value?.date);
+  if (stamp?.type !== "dateTime" || !date) return "No specific date reported";
+  const when = date + " " + clock;
+  if (date === "1970-01-01")
+    return when + " (epoch date, verify the controller clock)";
+  if (today && date > today)
+    return when + " (later than the reported controller date)";
+  return when;
 }
 
 function ControllerStartup({
@@ -92,6 +111,8 @@ function ControllerStartup({
   const [reading, setReading] = useState<RecordValue | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const dateRow = reading?.["local-date"];
+  const today = dateRow?.status === "ok" ? controllerDate(dateRow.value) : null;
   const generation = useRef(0);
   useEffect(
     () => () => {
@@ -154,7 +175,9 @@ function ControllerStartup({
                 (prop === "last-restore-time" ||
                   prop === "time-of-device-restart")
               )
-                value = deviceTimestamp(item.value);
+                value = deviceTimestamp(item.value, today);
+              if (item?.status === "ok" && prop === "local-date")
+                value = today ?? "No specific date reported";
               return (
                 <div key={prop}>
                   <dt>{label}</dt>

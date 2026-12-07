@@ -229,11 +229,34 @@ for (const mode of ["dated", "undated"] as const) {
       await expect(panel).toContainText("unknown");
       expect(reads).toBe(1);
       if (mode === "undated") {
+        let anomalousDates = true;
         await page.route(
           "**/api/bacnet/controller/properties",
           async (route) => {
             const original = await route.fetch();
             const report = await original.json();
+            if (anomalousDates) {
+              const props = report.objects[0].properties;
+              const date = (year: number) => ({
+                native_datatype: "Date",
+                fields: [year, 1, 1, 255],
+              });
+              const stamp = (year: number) => ({
+                status: "ok",
+                value: {
+                  type: "dateTime",
+                  value: {
+                    date: date(year),
+                    time: { native_datatype: "Time", fields: [1, 2, 3, 4] },
+                  },
+                },
+              });
+              props["local-date"] = { status: "ok", value: date(125) };
+              props["last-restore-time"] = stamp(150);
+              props["time-of-device-restart"] = stamp(70);
+              await route.fulfill({ response: original, json: report });
+              return;
+            }
             report.objects[0].properties["last-restore-time"] = {
               status: "unsupported",
             };
@@ -250,6 +273,14 @@ for (const mode of ["dated", "undated"] as const) {
             await route.fulfill({ response: original, json: report });
           },
         );
+        await read.click();
+        await expect(panel).toContainText(
+          "2050-01-01 01:02:03.04 (later than the reported controller date)",
+        );
+        await expect(panel).toContainText(
+          "1970-01-01 01:02:03.04 (epoch date, verify the controller clock)",
+        );
+        anomalousDates = false;
         await read.click();
         await expect(panel).toContainText("Unavailable (unsupported)");
         await expect(panel).toContainText("No specific time reported");
