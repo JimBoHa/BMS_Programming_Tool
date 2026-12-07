@@ -27,6 +27,11 @@ Ordinary ZIP export still contains exactly the manifest and three original
 binary files, using the existing manifest JSON serialization. It excludes local
 provenance and transfer state.
 
+Repeated exports of a retained capture produce the same ZIP bytes on the same
+toolchain, including after restarting the app. The ZIP uses a fixed entry order
+and entry timestamp. Read the capture time from the sealed manifest. Earlier
+exports remain importable with their original timestamps.
+
 An identical complete capture is reported as already present without replacing
 files or changing its active/archived state. A locally acquired capture is never
 relabeled as imported merely because the same ZIP is presented. Conflicting IDs
