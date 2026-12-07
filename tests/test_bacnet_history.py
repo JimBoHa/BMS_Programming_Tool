@@ -147,9 +147,19 @@ async def link(tmp_path):
     )
     server.setup([log(index + 0.25) for index in range(7)])
     connector = Bacnet(Store(tmp_path))
-    await connector.connect(f"127.0.0.1:{port()}")
-    service = BacnetHistory(connector, tmp_path, timeout=0.1, operation_timeout=2)
     try:
+        (remote_layer,) = server.link_layers.values()
+        await asyncio.wait_for(remote_layer.server._local_transport_ready.wait(), 2)
+        assert remote_layer.server.local_transport.get_extra_info("sockname") == (
+            "127.0.0.1",
+            remote,
+        )
+        local = port()
+        await connector.connect(f"127.0.0.1:{local}")
+        (local_layer,) = connector.require().link_layers.values()
+        await asyncio.wait_for(local_layer.server._local_transport_ready.wait(), 2)
+        assert local_layer.server.local_transport.get_extra_info("sockname") == ("127.0.0.1", local)
+        service = BacnetHistory(connector, tmp_path, timeout=1, operation_timeout=2)
         yield (
             server,
             connector,
@@ -246,8 +256,6 @@ async def test_requested_sequence_before_retained_buffer_is_disclosed(link):
 
 async def test_count_bound_and_explicit_sequence_cursor_do_not_claim_full_history(link):
     _, _, service, target = link
-    # Both successful reads must finish before their continuation cursors can be compared.
-    service.timeout = 1
     report = await service.read(**target, count=3, page_size=2)
     assert report["truncated"] and not report["complete"]
     assert len(report["records"]) == 3 and report["next_cursor"] == {
@@ -420,6 +428,7 @@ async def test_missing_sequence_for_sequence_response_and_unknown_object_are_exp
 
 async def test_partial_timeout_and_config_fault_keep_only_received_records_and_release_lock(link):
     server, connector, service, target = link
+    service.timeout = 0.1
     server.drop_after = 1
     report = await service.read(**target)
     assert len(report["records"]) == 2 and report["truncated"] and report["errors"]
