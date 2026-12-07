@@ -246,6 +246,8 @@ async def test_requested_sequence_before_retained_buffer_is_disclosed(link):
 
 async def test_count_bound_and_explicit_sequence_cursor_do_not_claim_full_history(link):
     _, _, service, target = link
+    # Both successful reads must finish before their continuation cursors can be compared.
+    service.timeout = 1
     report = await service.read(**target, count=3, page_size=2)
     assert report["truncated"] and not report["complete"]
     assert len(report["records"]) == 3 and report["next_cursor"] == {

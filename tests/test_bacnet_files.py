@@ -253,6 +253,8 @@ async def test_file_size_mutation_before_or_after_transfer_refuses_complete_capt
 @pytest.mark.parametrize("mode", ["wrong-start", "no-progress", "too-large", "early-eof"])
 async def test_malformed_stream_ack_is_rejected_without_saving_partial_bytes(link, mode):
     server, connector, service, _, request = await inspect(link)
+    # This test needs the malformed reply to arrive before validating its payload.
+    service.timeout = 1
 
     def mutate(reply):
         value = reply.accessMethod.streamAccess

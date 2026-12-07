@@ -12,13 +12,35 @@ from bms_tool.bacnet_read import close_application
 from .test_connections import application, free_udp, point
 
 
+@pytest.fixture
+async def udp_pair():
+    apps = []
+
+    async def start(first_instance):
+        for instance in (first_instance, first_instance + 1):
+            port = free_udp()
+            app = application(port, instance)
+            apps.append(app)
+            (layer,) = app.link_layers.values()
+            # Endpoint setup is asynchronous. Reserve this actual port before
+            # choosing the next peer port or sending the first datagram.
+            await asyncio.wait_for(layer.server._local_transport_ready.wait(), 2)
+            assert layer.server.local_transport.get_extra_info("sockname") == ("127.0.0.1", port)
+        return apps
+
+    try:
+        yield start
+    finally:
+        for app in reversed(apps):
+            close_application(app)
+
+
 @pytest.mark.parametrize("response", ["ack", "error"])
 @pytest.mark.parametrize("window", ["cancelled", "completed"])
 async def test_actual_udp_completion_cannot_change_retired_owned_future(
-    tmp_path, monkeypatch, response, window
+    tmp_path, monkeypatch, response, window, udp_pair
 ):
-    server = application(free_udp(), 4190590)
-    client = application(free_udp(), 4190591)
+    server, client = await udp_pair(4190590)
     server.add_object(point())
     other_point = point()
     other_point.objectIdentifier = "analog-value,2"
@@ -122,14 +144,11 @@ async def test_actual_udp_completion_cannot_change_retired_owned_future(
             await asyncio.gather(task, return_exceptions=True)
         if other is not None and not other.done():
             other.cancel()
-        close_application(client)
-        close_application(server)
         await asyncio.sleep(0.01)
 
 
-async def test_cancelled_owned_preparation_does_not_dispatch_after_release(monkeypatch):
-    server = application(free_udp(), 4190592)
-    client = application(free_udp(), 4190593)
+async def test_cancelled_owned_preparation_does_not_dispatch_after_release(monkeypatch, udp_pair):
+    server, client = await udp_pair(4190592)
     server.add_object(point())
     entered, release = asyncio.Event(), asyncio.Event()
     reads = []
@@ -167,8 +186,6 @@ async def test_cancelled_owned_preparation_does_not_dispatch_after_release(monke
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        close_application(client)
-        close_application(server)
 
 
 @pytest.mark.parametrize("first", ["result", "exception", "cancel"])
@@ -198,9 +215,10 @@ async def test_first_outcome_survives_opposite_and_duplicate_completions(first):
             future.result()
 
 
-async def test_actual_udp_interface_close_retires_future_before_late_delivery(monkeypatch):
-    server = application(free_udp(), 4190594)
-    client = application(free_udp(), 4190595)
+async def test_actual_udp_interface_close_retires_future_before_late_delivery(
+    monkeypatch, udp_pair
+):
+    server, client = await udp_pair(4190594)
     server.add_object(point())
     original = client.confirmation
     delivered = asyncio.Event()
@@ -228,5 +246,3 @@ async def test_actual_udp_interface_close_retires_future_before_late_delivery(mo
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-        close_application(client)
-        close_application(server)
