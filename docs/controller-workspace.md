@@ -48,6 +48,13 @@ reference material. Opening the start screen does not open a field interface.
    Reading a diagram does not qualify arbitrary native logic generation or a
    complete CAF application transfer.
 
+To check a controller after a restart, open **Program → Controller identity,
+protocol and Program objects → Read startup history**. The Device object's
+status, last restore, last restart and restart reason appear together. Times
+use the device clock. A controller can also report a sequence number, a time
+without a date, or an unavailable property. Read back the application and its
+operating points to verify the intended program is running.
+
 To change an instance number, open **Overview → Edit instance number**, enter the
 new allocated number and choose **Review instance change**. Review the exact
 physical target, identity, old/new values and collision-query limitations. Confirm

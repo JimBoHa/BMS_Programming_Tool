@@ -17,6 +17,7 @@ async function controller(
   modules: number,
   value = 21,
   native: boolean | "signal-default" | "identity" | "moz" | "records" = false,
+  startup?: "dated" | "undated",
 ) {
   const port = await freePort();
   const child = spawn(
@@ -32,6 +33,13 @@ from bacpypes3.primitivedata import ObjectIdentifier
 async def main():
  app=workspace_device(int(sys.argv[1]),model=sys.argv[2],modules=int(sys.argv[3]),vendor=5 if sys.argv[5]=='identity' else 999)
  app.device_object.objectName=sys.argv[2]
+ if sys.argv[6]:
+  from bacpypes3.basetypes import DateTime,TimeStamp
+  from bacpypes3.primitivedata import Time
+  dev=app.device_object
+  dev.lastRestoreTime=TimeStamp(dateTime=DateTime('2025-04-10 09:15:30.25')) if sys.argv[6]=='dated' else TimeStamp(sequenceNumber=7)
+  dev.timeOfDeviceRestart=TimeStamp(dateTime=DateTime('2025-04-11 10:16:31.05')) if sys.argv[6]=='dated' else TimeStamp(time=Time('11:40:00.05'))
+  dev.lastRestartReason='unknown'
  point=app.get_object_id(ObjectIdentifier(('analog-input',1)))
  point.presentValue=float(sys.argv[4])
  if sys.argv[5] in ('true','signal-default','identity','moz','records'):
@@ -84,6 +92,7 @@ asyncio.run(main())
       String(modules),
       String(value),
       String(native),
+      startup ?? "",
     ],
     {
       cwd: root,
@@ -170,6 +179,102 @@ async function openController(page: Page, endpoint: string, name: string) {
 }
 const tasks = (page: Page) =>
   page.getByRole("navigation", { name: "Workspace tasks" });
+
+for (const mode of ["dated", "undated"] as const) {
+  test(`read ${mode} startup history from the selected controller on demand`, async ({
+    page,
+    request,
+  }) => {
+    const device = await controller(
+      "Startup test controller",
+      1,
+      21,
+      false,
+      mode,
+    );
+    try {
+      await session(request);
+      await interfaceSetup(page);
+      await openController(page, device.endpoint, "Startup test controller");
+      let reads = 0;
+      page.on("request", (req) => {
+        if (
+          req.url().endsWith("/controller/properties") &&
+          req.postDataJSON().properties.includes("last-restore-time")
+        )
+          reads++;
+      });
+      await tasks(page)
+        .getByRole("button", { name: "Program", exact: true })
+        .click();
+      await page
+        .getByText("Controller identity, protocol and Program objects", {
+          exact: true,
+        })
+        .click();
+      const panel = page.getByRole("region", {
+        name: "Controller startup history",
+      });
+      const read = panel.getByRole("button", { name: "Read startup history" });
+      await expect(read).toBeEnabled();
+      expect(reads).toBe(0);
+      await read.focus();
+      await page.keyboard.press("Enter");
+      await expect(panel).toContainText(
+        mode === "dated" ? "2025-04-10 09:15:30.25" : "Sequence number 7",
+      );
+      await expect(panel).toContainText(
+        mode === "dated" ? "2025-04-11 10:16:31.05" : "11:40:00.05 (time only)",
+      );
+      await expect(panel).toContainText("unknown");
+      expect(reads).toBe(1);
+      if (mode === "undated") {
+        await page.route(
+          "**/api/bacnet/controller/properties",
+          async (route) => {
+            const original = await route.fetch();
+            const report = await original.json();
+            report.objects[0].properties["last-restore-time"] = {
+              status: "unsupported",
+            };
+            report.objects[0].properties["time-of-device-restart"] = {
+              status: "ok",
+              value: {
+                type: "time",
+                value: {
+                  native_datatype: "Time",
+                  fields: [255, 255, 255, 255],
+                },
+              },
+            };
+            await route.fulfill({ response: original, json: report });
+          },
+        );
+        await read.click();
+        await expect(panel).toContainText("Unavailable (unsupported)");
+        await expect(panel).toContainText("No specific time reported");
+      } else {
+        await page.route(
+          "**/api/bacnet/controller/properties",
+          async (route) => {
+            const original = await route.fetch();
+            const report = await original.json();
+            report.objects[0].object = "device,1";
+            await route.fulfill({ response: original, json: report });
+          },
+        );
+        await read.click();
+        await expect(panel.getByRole("alert")).toContainText(
+          "unverified Device",
+        );
+        await expect(panel).not.toContainText("2025-04-11");
+      }
+    } finally {
+      device.close();
+      await session(request);
+    }
+  });
+}
 
 test("a connected controller supplies actual program information, discovered points and changing live values", async ({
   page,
