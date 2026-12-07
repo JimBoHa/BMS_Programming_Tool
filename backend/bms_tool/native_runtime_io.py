@@ -64,19 +64,35 @@ def factory_io_candidate(summary, identity):
 
 
 def retained_cv_identity(summary, identity):
-    versions = summary["format_versions"]
+    versions = summary.get("format_versions") or {}
     return (
         identity.get("vendor-identifier") == 5
         and identity.get("model-name") == summary.get("model") == "M4-CVM03050-0"
         and summary.get("root_class") == 194
         and summary.get("root_ref") == "8-1"
         and RETAINED_CV_VERSIONS.get(identity.get("firmware-revision"))
-        == (versions["acs"], versions["dmcs"])
-        and (summary["instance"] == 1 or summary["name"] == identity.get("object-name"))
+        == (versions.get("acs"), versions.get("dmcs"))
+        and (summary.get("instance") == 1 or summary.get("name") == identity.get("object-name"))
     )
 
 
-def effective_source(files, identity, *, retained_copy=False):
+def reassigned_io_candidate(summary, identity):
+    previous = summary.get("instance")
+    return (
+        type(previous) is int
+        and 1 < previous <= 4194302
+        and isinstance(identity.get("object-name"), str)
+        and bool(identity["object-name"].strip())
+        and identity.get("device") != f"device,{previous}"
+        and retained_cv_identity(summary, identity)
+    )
+
+
+def uses_saved_device_number(proof):
+    return proof["original_identity"]["instance"] != proof["effective_identity"]["instance"]
+
+
+def effective_source(files, identity, *, retained_copy=False, reassigned_io=False):
     if set(files) != {3, 11, 12} or identity.get("vendor-identifier") != 5:
         raise ValueError("A complete native capture and exact native-family identity are required.")
     original = MoiIdentity(files[3])
@@ -87,7 +103,10 @@ def effective_source(files, identity, *, retained_copy=False):
         raise ValueError("Use an actual responding Device identity.")
     source = files[3]
     factory = original.instance != device[1]
-    retained = retained_copy and factory and retained_cv_identity(summary, identity)
+    retained = factory and (
+        (retained_copy and retained_cv_identity(summary, identity))
+        or (reassigned_io and reassigned_io_candidate(summary, identity))
+    )
     if (versions["acs"], versions["dmcs"]) not in FORMATS and not (
         retained or (factory and factory_io_candidate(summary, identity))
     ):
@@ -273,7 +292,7 @@ def _network_only_sa(app, row):
 
 
 def qualified_io_source(files, identity):
-    app, proof = effective_source(files, identity)
+    app, proof = effective_source(files, identity, reassigned_io=True)
     capacity = model_capacity(identity["model-name"])
     if capacity is None or identity["model-name"] not in CV_MODELS:
         raise ValueError(

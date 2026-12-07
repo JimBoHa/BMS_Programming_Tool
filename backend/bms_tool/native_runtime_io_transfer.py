@@ -39,6 +39,8 @@ from .native_runtime_io import (
     compile_io,
     factory_io_candidate,
     qualified_io_source,
+    reassigned_io_candidate,
+    uses_saved_device_number,
 )
 from .property_evidence import PropertyEvidence
 
@@ -208,8 +210,10 @@ class RuntimeIOOperations:
         async with native.operation(request.operation_id, "runtime-io-review"):
             native.available(request)
             capture, files, _, compilation = self.source(request)
-            if compilation["factory_identity_materialized"]:
-                raise ValueError("Factory-derived copies are offline only in this field profile.")
+            if uses_saved_device_number(compilation):
+                raise ValueError(
+                    "Copies reconstructed with a saved Device ID are offline only in this field profile."
+                )
             if capture["connector_config"] != native.bacnet.config:
                 raise ValueError("Open the capture's exact original interface before field review.")
             async with native.path._path(request) as session:
@@ -407,7 +411,8 @@ class RuntimeIOOperations:
                         )
                     output, compilation = compile_io(files, actual, request.edit)
                     if (
-                        compilation["configuration_guard"]
+                        uses_saved_device_number(compilation)
+                        or compilation["configuration_guard"]
                         != body["compilation"]["configuration_guard"]
                         or compilation["changes"] != body["compilation"]["changes"]
                         or time.monotonic() >= plan["expires"]
@@ -549,6 +554,7 @@ def router(native):
                 and (
                     c.get("source_identity_matches")
                     or factory_io_candidate(c.get("application") or {}, c["identity"])
+                    or reassigned_io_candidate(c.get("application") or {}, c["identity"])
                 )
             ],
             "receipts": [
@@ -592,7 +598,7 @@ def router(native):
             "target": capture["target"],
             "suggested_instance": candidate if candidate <= 4194302 else None,
             "local_review_only": (
-                proof["factory_identity_materialized"]
+                uses_saved_device_number(proof)
                 or capture["identity"].get("firmware-revision") != "10.0.0.2125"
             ),
             **(

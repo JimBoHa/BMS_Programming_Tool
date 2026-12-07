@@ -272,6 +272,73 @@ def test_reassigned_retained_source_rejects_conflicting_identity(root_name, save
         )
 
 
+@pytest.mark.parametrize("acs,firmware", [(66, "10.0.0.2125"), (67, "11.0.2.8")])
+async def test_reopen_output_and_contact_editors_after_device_id_assignment(io_link, acs, firmware):
+    import httpx
+    from bms_tool.native_runtime_io_transfer import router
+    from fastapi import FastAPI
+
+    peer, native, target, service = io_link
+    peer.metadata["firmware-revision"] = firmware
+    peer.files = source(
+        acs=acs,
+        root_id=6123,
+        root_name="Authored controller",
+        save_name=False,
+        saved_versions=[(4128, acs), (4129, 65)],
+    )
+    original = dict(peer.files)
+    capture = await native.capture(**target, operation_id="retain-io-source")
+    assert not capture["source_identity_matches"]
+    request = IOReview(
+        **target,
+        capture_id=capture["id"],
+        snapshot_sha256=capture["snapshot_evidence_sha256"],
+        operation_id="review-assigned-io",
+        edit=allocation(),
+    )
+    events = list(peer.events)
+    app = FastAPI()
+    app.include_router(router(native))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        base = "/api/bacnet/controller/native-application/runtime-io"
+        for route, catalog in [("output-sources", "outputs"), ("contact-sources", "contacts")]:
+            listing = await client.post(f"{base}/{route}", json=target)
+            assert [item["capture_id"] for item in listing.json()["sources"]] == [capture["id"]]
+            view = await client.post(f"{base}/{catalog}", json=request.model_dump(exclude={"edit"}))
+            view.raise_for_status()
+            assert view.json()["local_review_only"]
+            assert not view.json()["controller_queries"] and not view.json()["controller_writes"]
+
+    _, _, image, compiled = service.source(request)
+    assert MoiIdentity(image).instance == int(target["device"].split(",")[1])
+    assert compiled["original_identity"]["instance"] == 6123
+    assert compiled["effective_identity"]["instance"] == MoiIdentity(image).instance
+    with pytest.raises(ValueError, match="offline only"):
+        await service.preview(request)
+    assert peer.events == events and peer.files == original and not service.plans
+
+
+@pytest.mark.parametrize(
+    "saved_number,versions",
+    [(5137, [(4128, 66), (4129, 65)]), (5136, [(4129, 65)]), (5136, [(4128, 67), (4129, 65)])],
+)
+def test_reassigned_io_requires_the_saved_id_and_both_matching_format_versions(
+    saved_number, versions
+):
+    files = source(
+        root_id=6123,
+        root_name="Authored controller",
+        save_name=False,
+        saved_id=saved_number,
+        saved_versions=versions,
+    )
+    with pytest.raises(ValueError):
+        compile_io(files, {**identity(), "firmware-revision": "10.0.0.2125"}, allocation())
+
+
 @pytest.mark.parametrize("compressed", [False, True])
 @pytest.mark.parametrize("edit", [allocation(), movement()])
 def test_saved_effective_identity_and_exact_unrelated_record_preservation(compressed, edit):
