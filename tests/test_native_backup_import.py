@@ -20,6 +20,25 @@ from fastapi.testclient import TestClient
 from .test_native_signal_compiler import retained
 
 
+def test_export_reopens_byte_for_byte_after_clock_and_store_restart(tmp_path, monkeypatch):
+    store = ApplicationStore(Store(tmp_path))
+    manifest = retained(store)
+    capture_id = manifest["id"]
+    first = store.export(capture_id)
+
+    # An export regenerated on another day must verify against the same archive digest.
+    monkeypatch.setattr(zipfile.time, "time", lambda: 1893456000)
+    reopened = ApplicationStore(Store(tmp_path))
+    second = reopened.export(capture_id)
+    assert first == second
+    snapshot, originals = reopened.load(capture_id)
+    with zipfile.ZipFile(io.BytesIO(second)) as archive:
+        assert archive.testzip() is None
+        assert archive.namelist() == ["manifest.json", "file-11.bin", "file-12.bin", "file-3.bin"]
+        assert archive.read("manifest.json") == encoded(snapshot)
+        assert all(archive.read(f"file-{key}.bin") == data for key, data in originals.items())
+
+
 @pytest.fixture(scope="module")
 def original(tmp_path_factory):
     store = ApplicationStore(Store(tmp_path_factory.mktemp("exported-native-original")))

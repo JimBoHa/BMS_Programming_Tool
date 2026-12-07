@@ -207,10 +207,15 @@ class ApplicationStore:
     def export(self, capture_id):
         manifest, files = self.load(capture_id)
         output = io.BytesIO()
-        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("manifest.json", encoded(manifest))
-            for key, value in files.items():
-                archive.writestr(f"file-{key}.bin", value)
+        entries = {"manifest.json": encoded(manifest)}
+        entries.update((f"file-{key}.bin", files[key]) for key in sorted(files, key=str))
+        with zipfile.ZipFile(output, "w") as archive:
+            for name, data in entries.items():
+                # The manifest records capture time. A repeat export must retain its checksum.
+                entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                entry.create_system = 3
+                entry.external_attr = (stat.S_IFREG | 0o600) << 16
+                archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
         return output.getvalue()
 
     def intent(self, body):
