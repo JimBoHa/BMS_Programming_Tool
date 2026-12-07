@@ -55,7 +55,16 @@ def qualify_parameter_additions(application, parameter_merge):
         if (cid, pid) == (524, 3111) and (versions["acs"], versions["dmcs"]) in {
             (60, 60),
             (62, 62),
+            (66, 65),
+            (67, 65),
         }:
+            if versions["dmcs"] == 65 and any(
+                row["class"] == app.root["class_id"]
+                and row["instance"] == app.instance
+                and row["property"] in (4128, 4129)
+                for row in parameter_merge["changed_parameters"]
+            ):
+                raise ValueError("A saved format change cannot qualify Default Occupancy.")
             # Default Occupancy uses the four-state effective-occupancy enumeration.
             # The schedule and override inputs have separate enumerations.
             value = app.reader.scalar(record, pid)
