@@ -92,6 +92,24 @@ test("review and save a grouped native control draft with the field connection c
   expect(r.compilation.activity_layout.record_order).toBe("parent-first");
   expect(r.production_transfer_qualified).toBe(false);
   expect(r.controller_queries).toBe(false);
+  expect(r.identifier_counts.added).toBeGreaterThan(0);
+  expect(r.identifier_counts.removed).toBe(0);
+  const counts = panel.getByText("Object identifiers in the program files", {
+    exact: true,
+  });
+  await counts.focus();
+  await page.keyboard.press("Enter");
+  const identifiers = panel.getByRole("table", {
+    name: "Program object identifier counts",
+  });
+  await expect(
+    identifiers
+      .getByRole("row", { name: /Distinct identifiers/ })
+      .getByRole("cell"),
+  ).toHaveText([
+    String(r.identifier_counts.original.distinct),
+    String(r.identifier_counts.proposed.distinct),
+  ]);
   await expect(
     panel
       .getByRole("status")
@@ -103,6 +121,16 @@ test("review and save a grouped native control draft with the field connection c
     path: image,
     contentType: "image/png",
   });
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await identifiers.scrollIntoViewIfNeeded();
+  await expect(
+    identifiers.getByRole("columnheader", { name: "Reviewed program" }),
+  ).toBeInViewport();
+  await page.screenshot({
+    path: testInfo.outputPath("reviewed-identifiers-mobile.png"),
+  });
+  await page.setViewportSize(desktop);
   const file = page.waitForEvent("download");
   await panel
     .getByRole("button", { name: "Save reviewed program file", exact: true })

@@ -188,6 +188,7 @@ export function NativeBackupInspection({
               source={source as SnapshotRestoreArchive}
               sources={sources}
               edgeSampling={source.inline_edge_sampling === true}
+              identifierCounts={source.inline_identifier_counts === true}
               groupedLayout={
                 source.inline_ordered_activities === true
                   ? "ordered-activities"

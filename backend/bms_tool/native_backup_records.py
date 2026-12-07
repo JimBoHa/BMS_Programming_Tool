@@ -122,6 +122,7 @@ class NativeBackupRecords:
             report["inline_edge_sampling"] = True
             report["inline_positioned_activities"] = True
             report["inline_ordered_activities"] = True
+            report["inline_identifier_counts"] = True
         return report
 
     def capabilities(self, request):

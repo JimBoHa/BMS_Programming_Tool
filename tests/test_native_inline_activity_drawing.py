@@ -6,14 +6,14 @@ import sys
 from argparse import Namespace
 
 import pytest
-from bacpypes3.primitivedata import Enumerated
+from bacpypes3.primitivedata import CharacterString, Enumerated, ObjectIdentifier
 from bms_tool.__main__ import main
 from bms_tool.moi_application import _structs
 from bms_tool.moi_identity import MoiIdentity, sha
 from bms_tool.native_activity_record_order import order_activity_records
 from bms_tool.native_inline_activity_drawing import ActivityDrawing, Port
 from bms_tool.native_inline_activity_plan import plan_activities
-from bms_tool.native_inline_draft import compile_draft, local_draft
+from bms_tool.native_inline_draft import compare_identifiers, compile_draft, local_draft
 from bms_tool.native_inline_monitor import record
 from bms_tool.native_inline_sequence_62 import LegacyInlineSequenceCompiler
 from bms_tool.native_inputs import archive, encoded, raw_property, replace_properties
@@ -58,6 +58,34 @@ def compiler(model="FX-PCV1630-0"):
     program = LegacyInlineSequenceCompiler(files, donor, 200)
     program.body()
     return program
+
+
+def test_identifier_comparison_tracks_types_repeated_declarations_and_untyped_records():
+    original = drawing_source(root_layout=True)[3]
+    app = MoiIdentity(original)
+    frames = [app.data[r["offset"] : r["end_offset"]] for r in app.records]
+    original_scope = app.ref + "/575_1"
+    one = record(526, 9800, 2, original_scope + ".2_9800", {})
+    same_number_other_type = record(530, 9800, 5, original_scope + ".5_9800", {})
+    repeated = record(
+        526, 9801, 2, original_scope + ".2_9801", {75: encoded(ObjectIdentifier((2, 9800)))}
+    )
+    untyped = record(
+        526,
+        9802,
+        2,
+        original_scope + ".2_9802",
+        {75: encoded(CharacterString("analog-value,9802"))},
+    )
+    first = archive(app, frames[:-1] + [one] + frames[-1:])
+    second = archive(
+        app, frames[:-1] + [one, same_number_other_type, repeated, untyped] + frames[-1:]
+    )
+    counts = compare_identifiers(first, second)
+    assert counts["added"] == 1 and counts["removed"] == 0
+    assert counts["proposed"] == {k: v + 1 for k, v in counts["original"].items()}
+    reverse = compare_identifiers(second, first)
+    assert reverse["added"] == 0 and reverse["removed"] == 1
 
 
 @pytest.mark.parametrize(
@@ -311,6 +339,7 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
     assert archive["inline_edge_sampling"] is True
     assert archive["inline_positioned_activities"] is True
     assert archive["inline_ordered_activities"] is True
+    assert archive["inline_identifier_counts"] is True
     options = {
         **target,
         **selector,
@@ -340,7 +369,21 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
             and report["production_transfer_qualified"] is False
         )
         export = {**options, "review_sha256": report["review_sha256"]}
+        assert "identifier_counts" not in report
+        counted = {**options, "include_identifier_counts": True}
+        measured = (await client.post(base + "/review", json=counted)).raise_for_status().json()
+        numbers = measured["identifier_counts"]
+        assert numbers["removed"] == 0 and numbers["added"] > 0
+        assert numbers["original"]["distinct"] + numbers["added"] == numbers["proposed"]["distinct"]
+        assert measured["review_sha256"] != report["review_sha256"]
+        same_file = await client.post(
+            base + "/export", json={**counted, "review_sha256": measured["review_sha256"]}
+        )
+        assert (
+            sha(same_file.raise_for_status().content) == report["compilation"]["candidate_sha256"]
+        )
         for change in (
+            {"include_identifier_counts": True},
             {"sampling": "clock-edge"},
             {"layout": "positioned-activities"},
             {"layout": "ordered-activities"},
