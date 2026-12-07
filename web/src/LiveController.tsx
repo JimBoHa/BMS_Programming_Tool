@@ -43,12 +43,32 @@ const field = (properties: RecordValue | undefined, name: string) => {
 };
 
 const startupProperties = {
+  "model-name": "Controller model",
+  "firmware-revision": "Firmware revision",
   "system-status": "Device status",
   "local-date": "Controller date at read",
   "last-restore-time": "Last configuration restore",
   "time-of-device-restart": "Last device restart",
   "last-restart-reason": "Restart reason",
 };
+
+function cvmPowerCycleBulletin(properties: RecordValue) {
+  const value = (key: string) =>
+    properties[key]?.status === "ok" ? properties[key].value : undefined;
+  const model = value("model-name");
+  const firmware = value("firmware-revision");
+  if (
+    value("vendor-identifier") !== 5 ||
+    typeof model !== "string" ||
+    typeof firmware !== "string" ||
+    !/^(M4|F4)-CVM03050-0P?G?$/.test(model.trim()) ||
+    !/^11\.0\.\d+(?:\.\d+)?$/.test(firmware.trim())
+  )
+    return null;
+  return model.trim().startsWith("F4-")
+    ? "https://docs.johnsoncontrols.com/bas/api/khub/documents/NYd4Lf0CBJqn50_~BfYaJg/content#page=1"
+    : "https://docs.johnsoncontrols.com/bas/api/khub/documents/lg43HaZZ9Qx8xeMW6xqYcA/content#page=1";
+}
 
 function controllerDate(value: RecordValue | undefined): string | null {
   const date = value?.fields;
@@ -113,6 +133,7 @@ function ControllerStartup({
   const [error, setError] = useState("");
   const dateRow = reading?.["local-date"];
   const today = dateRow?.status === "ok" ? controllerDate(dateRow.value) : null;
+  const bulletin = reading && cvmPowerCycleBulletin(reading);
   const generation = useRef(0);
   useEffect(
     () => () => {
@@ -129,7 +150,7 @@ function ControllerStartup({
       const report = await api(base + "properties", {
         ...target(controller),
         object_ids: [controller.device],
-        properties: Object.keys(startupProperties),
+        properties: [...Object.keys(startupProperties), "vendor-identifier"],
       });
       if (epoch !== generation.current) return;
       check(report, controller);
@@ -186,6 +207,19 @@ function ControllerStartup({
               );
             })}
           </dl>
+          {bulletin && (
+            <p>
+              Johnson Controls documents a power-cycle issue on this firmware.
+              The controller can lose saved settings or stop executing logic
+              after power returns. Back up the application and verify its
+              settings and outputs after a power interruption. Firmware 12.0.0
+              addresses the issue and removes the selectable application
+              library.{" "}
+              <a href={bulletin} target="_blank" rel="noreferrer">
+                Johnson Controls firmware bulletin, GIV-171435
+              </a>
+            </p>
+          )}
         </>
       )}
     </section>
