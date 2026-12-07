@@ -315,6 +315,21 @@ export function Connections({
     setObjectDownloaded("");
     if (clearRoute) setSelectedRoute(null);
   }
+  function openKnownController() {
+    const address = target.trim();
+    const network = /^(\d+):/.exec(address);
+    const routed = status.config?.transport !== "mstp" && network !== null;
+    if (routed && (!config.router.trim() || probeDnet !== Number(network[1]))) {
+      setError("Enter a router and a network matching the controller address.");
+      return;
+    }
+    void openController({
+      address,
+      device: object.startsWith("device,") ? object : "",
+      router: routed ? config.router.trim() : null,
+      dnet: routed ? probeDnet : null,
+    });
+  }
   function selectScannedDevice(device: ScanTarget) {
     void openController(device);
   }
@@ -776,8 +791,10 @@ export function Connections({
             >
               <h2>Open a known controller</h2>
               <p>
-                Enter the exact station. Leave Device blank to read its actual
-                identifier at that address.
+                {status.config?.transport === "mstp"
+                  ? "Enter the station MAC address."
+                  : "For a direct connection, enter the IPv4 address and optional port. For a routed station, enter its network:station address and the matching router and network."}{" "}
+                Leave Device blank to read its identifier.
               </p>
               <div className="form-grid">
                 <label>
@@ -827,17 +844,7 @@ export function Connections({
                 <button
                   className="primary"
                   disabled={busy || !target}
-                  onClick={() =>
-                    void openController({
-                      address: target,
-                      device: object.startsWith("device,") ? object : "",
-                      router: config.router || null,
-                      dnet:
-                        config.router && config.dnet
-                          ? Number(config.dnet)
-                          : null,
-                    })
-                  }
+                  onClick={openKnownController}
                 >
                   Open controller
                 </button>

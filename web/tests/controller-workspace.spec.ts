@@ -128,6 +128,7 @@ async function session(request: APIRequestContext) {
     "X-Studio-Token": (await (await request.get("/api/session")).json()).token,
   };
   await request.post("/api/bacnet/disconnect", { headers, data: {} });
+  return headers;
 }
 async function interfaceSetup(page: Page) {
   await page.goto("/");
@@ -158,8 +159,6 @@ async function openController(page: Page, endpoint: string, name: string) {
   await page
     .getByLabel("Known Device object", { exact: true })
     .fill("device,4190090");
-  await page.getByLabel("Known router", { exact: true }).fill("");
-  await page.getByLabel("Known network", { exact: true }).fill("");
   await page
     .getByRole("region", { name: "Known controller connection" })
     .getByRole("button", { name: "Open controller", exact: true })
@@ -170,6 +169,71 @@ async function openController(page: Page, endpoint: string, name: string) {
 }
 const tasks = (page: Page) =>
   page.getByRole("navigation", { name: "Workspace tasks" });
+
+test("a known direct controller opens after a routed interface was saved", async ({
+  page,
+  request,
+}) => {
+  const direct = await controller("Direct controller", 1);
+  try {
+    const headers = await session(request);
+    const previousRouter = `127.0.0.1:${await freePort()}`;
+    const connected = await request.post("/api/bacnet/connect", {
+      headers,
+      data: {
+        local_address: `127.0.0.1:${await freePort()}`,
+        instance: 4194100,
+        router: previousRouter,
+        dnet: 3001,
+      },
+    });
+    expect(connected.ok()).toBe(true);
+    await page.goto("/");
+    await page
+      .getByRole("button", { name: /^Connect to a controller/ })
+      .click();
+    await page
+      .getByRole("button", { name: "Known controller address", exact: true })
+      .click();
+    const form = page.getByRole("region", {
+      name: "Known controller connection",
+    });
+    await expect(form.getByLabel("Known router", { exact: true })).toHaveValue(
+      previousRouter,
+    );
+    const address = form.getByLabel("Known controller address", {
+      exact: true,
+    });
+    const open = form.getByRole("button", {
+      name: "Open controller",
+      exact: true,
+    });
+    await address.fill("3002:7");
+    await open.click();
+    await expect(page.getByRole("alert")).toHaveText(
+      "Enter a router and a network matching the controller address.",
+    );
+    expect(
+      (await (await request.get("/api/bacnet/status")).json()).config,
+    ).toMatchObject({
+      router: previousRouter,
+      dnet: 3001,
+    });
+    const details = page.waitForRequest("**/api/bacnet/device-details");
+    await openController(page, direct.endpoint, "Direct controller");
+    expect((await details).postDataJSON()).toMatchObject({
+      address: direct.endpoint,
+      device: "device,4190090",
+      router: null,
+      dnet: null,
+    });
+    const status = await (await request.get("/api/bacnet/status")).json();
+    expect(status.config).toMatchObject({ router: null, dnet: null });
+  } finally {
+    direct.close();
+    await session(request);
+  }
+});
 
 test("a connected controller supplies actual program information, discovered points and changing live values", async ({
   page,

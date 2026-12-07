@@ -61,8 +61,12 @@ addresses are loopback test endpoints, not a real building or a connection prese
 
 An empty response window does not prove that the trunk is empty. Broadcast
 discovery may not cross a VPN/router. Use **Enter an engine IP address instead**
-for a known reachable engine, or **Known controller address** for a complete known
-route. Advanced timing and protocol settings stay under their disclosure controls.
+for a known reachable engine. With **Known controller address**, enter the
+controller’s IPv4 address and optional UDP port for a direct connection. A direct
+connection works even if the previous session used a router. For a routed
+station, enter its network and station address together, then supply the router
+and matching network. Advanced timing and protocol settings stay under their
+disclosure controls.
 Keep duplicate Device instances distinct by router, network and station address.
 See [the controller workspace](controller-workspace.md) for the subsequent tasks.
 
