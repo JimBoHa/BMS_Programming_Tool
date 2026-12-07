@@ -5,6 +5,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal
 
+from pydantic import StrictBool
+
 from .file_access import sync_directory
 from .moi_application import MAX_SOURCE
 from .moi_identity import MoiIdentity, seal, sha
@@ -89,10 +91,38 @@ class RetainedDraft(MonitorReview):
         "activities"
     )
     sampling: Literal["paired", "clock-edge"] = "paired"
+    include_identifier_counts: StrictBool = False
 
 
 class RetainedExport(RetainedDraft):
     review_sha256: Hash
+
+
+def declared_identifiers(image):
+    """Count explicit Object Identifiers across all native records, including metadata."""
+    app = MoiIdentity(image)
+    values = []
+    for record in app.records:
+        scalar = record["properties"].get(75, {}).get("scalar")
+        if scalar and scalar["datatype"] == "ObjectIdentifier":
+            values.append(scalar["value"])
+    unique = set(values)
+    return unique, {
+        "distinct": len(unique),
+        "additional_declarations": len(values) - len(unique),
+        "records_without_typed_identifier": len(app.records) - len(values),
+    }
+
+
+def compare_identifiers(source, candidate):
+    original, before = declared_identifiers(source)
+    proposed, after = declared_identifiers(candidate)
+    return {
+        "original": before,
+        "proposed": after,
+        "added": len(proposed - original),
+        "removed": len(original - proposed),
+    }
 
 
 def from_captures(native, options):
@@ -129,6 +159,8 @@ def from_captures(native, options):
         "prototype_capture_id": donor["id"],
         "prototype_snapshot_sha256": donor["evidence_sha256"],
     }
+    if options.include_identifier_counts:
+        report["identifier_counts"] = compare_identifiers(files[3], candidate)
     digest = seal(report)
     if isinstance(options, RetainedExport) and digest != options.review_sha256:
         raise ValueError("The source, settings or layout differ from the reviewed local draft.")

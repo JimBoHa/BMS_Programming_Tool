@@ -8,15 +8,38 @@ type Row = Record<string, any>;
 const profile = "native-inline-local-program-draft/1";
 const base = "/bacnet/controller/native-application/inline-sequence/draft";
 
+const idMetrics = {
+  distinct: "Distinct identifiers",
+  additional_declarations: "Repeated declarations",
+  records_without_typed_identifier: "Records without a typed identifier",
+};
+function validIdentifierCounts(counts: Row | undefined) {
+  const integer = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
+  return (
+    counts &&
+    [counts.original, counts.proposed].every((image) =>
+      Object.keys(idMetrics).every((key) => integer(image?.[key])),
+    ) &&
+    integer(counts.added) &&
+    integer(counts.removed) &&
+    counts.removed <= counts.original.distinct &&
+    counts.added <= counts.proposed.distinct &&
+    counts.original.distinct + counts.added - counts.removed ===
+      counts.proposed.distinct
+  );
+}
+
 export function NativeInlineDraft({
   source,
   sources,
   edgeSampling,
+  identifierCounts = false,
   groupedLayout = "activities",
 }: {
   source: SnapshotRestoreArchive;
   sources: Row[];
   edgeSampling?: boolean;
+  identifierCounts?: boolean;
   groupedLayout?: "activities" | "positioned-activities" | "ordered-activities";
 }) {
   const candidates = sources.filter(
@@ -53,6 +76,7 @@ export function NativeInlineDraft({
     layout,
     sampling,
     first,
+    identifierCounts,
   ]);
   if (current.current !== selection) {
     current.current = selection;
@@ -98,6 +122,7 @@ export function NativeInlineDraft({
       first_instance: Number(first),
       purpose,
       layout,
+      ...(identifierCounts ? { include_identifier_counts: true } : {}),
       ...(sampling === "clock-edge" ? { sampling } : {}),
     };
     pendingRef.current = selection;
@@ -133,6 +158,7 @@ export function NativeInlineDraft({
           !/^[0-9a-f]{64}$/.test(r.review_sha256) ||
           !/^[0-9a-f]{64}$/.test(r.compilation?.candidate_sha256) ||
           !Number.isSafeInteger(r.compilation?.root_members) ||
+          (identifierCounts && !validIdentifierCounts(r.identifier_counts)) ||
           (layout !== "flat" &&
             r.compilation?.activity_layout?.flattened_schedule_verified !==
               true)
@@ -258,6 +284,34 @@ export function NativeInlineDraft({
             ? "The existing valve wiring is preserved."
             : "The draft connects the valve to the protected heat command."}
         </p>
+      )}
+      {identifierCounts && applicable && (
+        <details>
+          <summary>Object identifiers in the program files</summary>
+          <table aria-label="Program object identifier counts">
+            <thead>
+              <tr>
+                <th scope="col">Measure</th>
+                <th scope="col">Original</th>
+                <th scope="col">Reviewed program</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(idMetrics).map(([key, label]) => (
+                <tr key={key}>
+                  <th scope="row">{label}</th>
+                  <td>{applicable.identifier_counts.original[key]}</td>
+                  <td>{applicable.identifier_counts.proposed[key]}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p>
+            The revision adds {applicable.identifier_counts.added} distinct
+            identifiers and removes {applicable.identifier_counts.removed}.
+            Running table usage and startup require a controller check.
+          </p>
+        </details>
       )}
       <button
         type="button"

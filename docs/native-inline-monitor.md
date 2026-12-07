@@ -152,6 +152,8 @@ To reproduce a previously reviewed file, select its original sampling method and
 
 Choose **Review local program**, then **Save reviewed program file** to save a native MOI. This workflow needs no network connection. The local comparison covers graph connectivity, order, port assignments and original records. Controller startup, I/O behavior and interlock response require separate field qualification.
 
+Open **Object identifiers in the program files** to compare the original capture and the reviewed image. Each distinct, explicitly typed BACnet Object Identifier counts once. The comparison shows additions, removals, repeated declarations and records without a typed identifier. Both files can be examined offline. The controller supplies its own table usage and operating status during commissioning.
+
 The command line accepts a native application, its static and dynamic parameter files and the matching logic-block archive.
 
 ```sh
