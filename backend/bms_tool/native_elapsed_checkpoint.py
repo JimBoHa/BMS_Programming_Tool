@@ -1,0 +1,379 @@
+"""One exact nonzero elapsed-time checkpoint after a verified clock-monitor return.
+
+A running counter and its saved parameter are independent observations.
+Never infer a stored value from an acknowledgement or a live reading.
+"""
+
+import copy
+from datetime import UTC, datetime, timedelta
+
+from bacpypes3.apdu import SimpleAckPDU, WritePropertyRequest
+from bacpypes3.basetypes import DateTime, PriorityArray, StatusFlags
+from bacpypes3.constructeddata import Any
+from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, ObjectIdentifier, Unsigned
+from pydantic import Field, StrictBool
+
+from . import native_monitor_return as recovery
+from .application_store import utc
+from .device_details import DeviceDetailsRequest
+from .models import StrictModel
+from .moi_identity import MoiIdentity, seal, sha
+from .moi_parameters import ParameterApplication
+from .native_snapshot_restore import Hash, Identifier, records
+from .property_evidence import PropertyEvidence
+
+PROFILE = "native-elapsed-checkpoint/1"
+EVENT = "elapsed-checkpoint-intent"
+
+
+class CheckpointReview(DeviceDetailsRequest):
+    operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+    receipt_id: Identifier
+
+
+class CheckpointApply(StrictModel):
+    operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
+    review_sha256: Hash
+    same_elapsed_seconds_confirmed: StrictBool
+
+
+def source(native, options):
+    record = native.storage.receipt(options.receipt_id)
+    intent = record["intent"]
+    identity = intent["identity"]
+    events = record["events"]
+    restored = [e for e in events if e["stage"] == recovery.EVENT]
+    if (
+        not record["pending"]
+        or native.has_other_pending(options.receipt_id)
+        or intent["id"] != options.receipt_id
+        or intent["change_kind"] != "inline-monitor"
+        or intent["target"] != native.target(options)
+        or identity["device"] != options.device
+        or identity["model-name"] != "FX-PCV1630-0"
+        or identity["firmware-revision"] != "6.2.2.6"
+        or native.bacnet.config != intent["connector_config"]
+        or len(restored) != 1
+        or any(e["stage"] == EVENT for e in events)
+    ):
+        raise ValueError(
+            "Select the pending original return at its exact station with no earlier checkpoint attempt."
+        )
+    native.instances._available(intent["target"], returning_monitor=intent["id"])
+    native.instances._endpoint(options, native.bacnet.require())
+    mark = restored[0]
+    after = events[events.index(mark) + 1 :]
+    recalls = [e["detail"] for e in after if e["stage"] == "readback"]
+    recovery_request = mark["detail"]
+    payload, original = recovery.original(native, intent)
+    digest = sha(MoiIdentity(payload).data)
+    live = recovery_request["live_counter"]
+    desired = live.get("live_seconds")
+    if (
+        recovery_request["profile"] != recovery.PROFILE
+        or recovery_request["receipt_id"] != intent["id"]
+        or recovery_request["identity"] != identity
+        or recovery_request["target"] != intent["target"]
+        or recovery_request["intent_sha256"] != intent["evidence_sha256"]
+        or recovery_request["original_return_confirmed"] is not True
+        or recovery_request["original_capture_id"] != intent["backup_id"]
+        or recovery_request["original_evidence_sha256"] != original["evidence_sha256"]
+        or recovery_request["native_payload_sha256"] != digest
+        or recovery_request["payload_sha256"] != sha(payload)
+        or sum(e["stage"] == "return-ack-end-restore" for e in after) != 1
+        or len(recalls) < 2
+        or after[-1]["stage"] != "readback"
+        or recalls[-1] != record["latest_readback"]
+        or type(desired) is not int
+        or not 0 < desired <= 4294967295
+        or live.get("application_seconds") != desired
+        or live.get("status") != "live_matches_application"
+        or live.get("saved_seconds") != 0
+        or live.get("property") != 33
+        or int(ObjectIdentifier(live["object"])[0]) != 5
+        or any(
+            r.get("status") != "unknown"
+            or r.get("operational") is not True
+            or r.get("system_status") != 0
+            or r.get("counter_readback") != live
+            or r.get("native_sha256") != digest
+            or r.get("returned_image", {}).get("saved_counter_verified") is not False
+            for r in recalls[-2:]
+        )
+        or recalls[-2]["verification_capture_id"] == recalls[-1]["verification_capture_id"]
+    ):
+        raise ValueError(
+            "Verify the same isolated elapsed discrepancy twice on the returned original."
+        )
+    _, initial = recovery.captured(native, intent, intent["backup_id"])
+    saved = ParameterApplication(initial[3], initial[11], initial[12])
+    app = MoiIdentity(payload)
+    for observation in recalls[-2:]:
+        _, files = recovery.captured(native, intent, observation["verification_capture_id"])
+        change, _ = recovery.discrepancy(files)
+        if sha(MoiIdentity(files[3]).data) != digest or change["application_value"] != desired:
+            raise ValueError("The stored returned image differs from the verified original.")
+        ref = (change["class"] << 22) | change["instance"]
+        item = records(app)[ref]
+        name = app.reader.scalar(item, 2390)
+        if (
+            not name
+            or app.reader.scalar(item, 75) != live["object"]
+            or app.reader.scalar(item, 33) != desired
+            or not any(
+                (v["class"], v["instance"], v["property"])
+                == (change["class"], change["instance"], 33)
+                for v in saved.parameters
+            )
+        ):
+            raise ValueError(
+                "No single matching elapsed property in the original saved configuration."
+            )
+    position = elapsed_location(files, change, live["object"])
+    original_position = elapsed_location(initial, change, live["object"])
+    if initial[12][original_position : original_position + 4] != desired.to_bytes(4, "big"):
+        raise ValueError("The verified original did not store the same positive elapsed time.")
+    if files[12][position : position + 4] != bytes(4):
+        raise ValueError("An elapsed checkpoint requires the original zero storage discrepancy.")
+    return (
+        intent,
+        seal(after[-1]),
+        files,
+        {"object": live["object"], "name": name, "seconds": desired, "original": digest},
+    )
+
+
+async def point(native, session, intent, bound):
+    obj = bound["object"]
+    device = intent["identity"]["device"]
+
+    async def read(pid, kind):
+        return await native.input_atomic(session, obj, pid, kind)
+
+    if (
+        (await native.identity(session, device))[0] != intent["identity"]
+        or int(await native.input_atomic(session, device, 112, Enumerated)) != 0
+        or str(await read(75, ObjectIdentifier)) != obj
+        or str(await read(77, CharacterString)) != bound["name"]
+        or int(await read(103, Enumerated)) != 0
+        or bool(await read(81, Boolean))
+        or any(await read(111, StatusFlags))
+        or int(await read(36, Enumerated)) != 0
+    ):
+        raise ValueError("The station or counter identity or health changed.")
+    priorities = list(await read(87, PriorityArray))
+    if len(priorities) != 16 or any(getattr(p, "_choice", None) != "null" for p in priorities):
+        raise ValueError("The binary counter has a command or an incomplete priority array.")
+    timestamps = {}
+    for pid in (16, 114, 115):
+        stamp = await read(pid, DateTime)
+        timestamps[str(pid)] = [list(stamp.date), list(stamp.time)]
+    count = int(await read(15, Unsigned))
+    if int(await read(85, Enumerated)) != 0 or int(await read(33, Unsigned)) != bound["seconds"]:
+        raise ValueError(
+            "The binary point is no longer inactive at the exact current elapsed time."
+        )
+    return {"timestamps": timestamps, "change_count": count}
+
+
+async def prepare(native, options, session):
+    intent, tip, current, bound = source(native, options)
+    before = await point(native, session, intent, bound)
+    capture, files, _ = await native.capture_session(options, session, identity=intent["identity"])
+    if not capture["source_identity_matches"] or files != current:
+        raise ValueError("The returned program or saved data changed. Read back again.")
+    if await point(native, session, intent, bound) != before:
+        raise ValueError("Binary state history changed during preflight.")
+    if source(native, options)[1] != tip:
+        raise ValueError("The stored counter readback changed during review.")
+    return (
+        intent,
+        capture,
+        files,
+        {
+            "profile": PROFILE,
+            "receipt_id": intent["id"],
+            "tip": tip,
+            "identity": intent["identity"],
+            "target": intent["target"],
+            "intent_sha256": intent["evidence_sha256"],
+            "counter": bound,
+            "history": before,
+            "property": 33,
+            "saved_seconds": 0,
+        },
+    )
+
+
+async def review(native, options):
+    from .native_applications import PLAN_SECONDS, backup_effects
+
+    async with native.operation(options.operation_id, "review-elapsed-checkpoint"):
+        source(native, options)
+        native.storage.require_capture_capacity()
+        app, config = native.bacnet.require(), copy.deepcopy(native.bacnet.config)
+        async with native.path._path(options) as session:
+            PropertyEvidence.pin(session, options.router)
+            _, capture, _, binding = await prepare(native, options, session)
+            native.path._guard(session)
+        body = {
+            **binding,
+            "capture_id": capture["id"],
+            "snapshot_sha256": capture["evidence_sha256"],
+            "can_apply": True,
+            "created_at": utc(),
+            "expires_at": (datetime.now(UTC) + timedelta(seconds=PLAN_SECONDS)).isoformat(),
+            "scope": "Write the existing nonzero elapsed seconds once to the inactive binary value. Verify the saved copy separately. No command, counter reset or program transfer.",
+            "backup_effects": backup_effects(),
+        }
+        return native.retain_plan(body, options, app, config)
+
+
+async def apply(native, request):
+    plan = native.plans.pop(request.token, None)
+    if (
+        not plan
+        or plan["body"].get("profile") != PROFILE
+        or request.review_sha256 != plan["digest"]
+        or not isinstance(plan["options"], CheckpointReview)
+        or not request.same_elapsed_seconds_confirmed
+    ):
+        raise ValueError("Confirm the exact unused same-value elapsed review.")
+    options, body = plan["options"], plan["body"]
+    rid = options.receipt_id
+    async with native.operation(request.operation_id, "apply-elapsed-checkpoint"):
+        recovery.current_plan(native, plan)
+        intent, tip, _, _ = source(native, options)
+        if tip != body["tip"]:
+            raise ValueError("A newer observation invalidated this review.")
+        meta, old = recovery.captured(native, intent, body["capture_id"])
+        if meta["evidence_sha256"] != body["snapshot_sha256"]:
+            raise ValueError("The reviewed capture changed.")
+        native.storage.require_capture_capacity(2)
+        async with native.path._path(options) as session:
+            PropertyEvidence.pin(session, options.router)
+            _, fresh, files, proof = await prepare(native, options, session)
+            if files != old or any(body[k] != v for k, v in proof.items()):
+                raise ValueError("The counter, binary history or returned configuration changed.")
+            recovery.current_plan(native, plan)
+            counter = proof["counter"]
+            packet = WritePropertyRequest(
+                objectIdentifier=ObjectIdentifier(counter["object"]),
+                propertyIdentifier=33,
+                propertyValue=Any(Unsigned(counter["seconds"])),
+            )
+            if source(native, options)[1] != tip:
+                raise ValueError("The pending receipt changed before the checkpoint.")
+
+            def before(pdu):
+                PropertyEvidence(native.path).guard(session)
+                recovery.current_plan(native, plan)
+                if source(native, options)[1] != tip:
+                    raise ValueError("The pending receipt changed at dispatch.")
+                native.storage.event(
+                    rid,
+                    EVENT,
+                    {
+                        **proof,
+                        "operation_id": request.operation_id,
+                        "review_sha256": plan["digest"],
+                        "review_capture_id": meta["id"],
+                        "backup_id": fresh["id"],
+                        "invoke_id": pdu.apduInvokeID,
+                        "service": pdu.apduService,
+                        "same_elapsed_seconds_confirmed": True,
+                    },
+                )
+
+            try:
+                await native.files.exchange(session, packet, SimpleAckPDU, before_send=before)
+            except (ValueError, TimeoutError, OSError) as exc:
+                if not any(e["stage"] == EVENT for e in native.storage.receipt(rid)["events"]):
+                    raise
+                native.storage.event(
+                    rid,
+                    "elapsed-checkpoint-unconfirmed",
+                    {"error": str(exc)[:256], "repeated": False},
+                )
+            else:
+                native.storage.event(
+                    rid, "elapsed-checkpoint-ack", {"invoke_id": packet.apduInvokeID}
+                )
+            # Even a lost reply can be followed by an independent read. Never retry the write.
+            try:
+                state = await point(native, session, intent, counter)
+                if state != proof["history"]:
+                    raise ValueError("The state count or a reset timestamp changed.")
+                observed = await native.verify(session, intent)
+                if await point(native, session, intent, counter) != state:
+                    raise ValueError("The binary state history changed during verification.")
+                if observed.get("status") == "recovered_original":
+                    _, post = recovery.captured(native, intent, observed["verification_capture_id"])
+                    confirm_saved(old, post, counter)
+                elif observed.get("status") != "unknown":
+                    raise ValueError("Unexpected return status. Check the receipt.")
+            except (ValueError, TimeoutError, OSError) as exc:
+                native.storage.event(
+                    rid,
+                    "elapsed-checkpoint-review-required",
+                    {"error": str(exc)[:256], "repeated": False},
+                )
+                return native.storage.receipt(rid)
+            return native.storage.resolve(rid, observed)
+
+
+def confirm_saved(old, post, counter):
+    """Permit exactly the four elapsed seconds bytes and their checksum in dynamic storage."""
+    if old[3] != post[3] or old[11] != post[11] or len(old[12]) != len(post[12]):
+        raise ValueError("The application or saved parameter layout changed.")
+    change, _ = recovery.discrepancy(old)
+    before = MoiIdentity(old[3])
+    ref = (change["class"] << 22) | change["instance"]
+    item = records(before)[ref]
+    if (
+        before.reader.scalar(item, 75) != counter["object"]
+        or before.reader.scalar(item, 33) != counter["seconds"]
+    ):
+        raise ValueError("Unexpected elapsed selector in the current return.")
+    # ParameterApplication verifies each selector, storage width, bounds and checksum.
+    saved = ParameterApplication(post[3], post[11], post[12])
+    selected = [
+        v
+        for v in saved.parameters
+        if (v["class"], v["instance"], v["property"]) == (change["class"], change["instance"], 33)
+    ]
+    if len(selected) != 1 or selected[0]["changed"]:
+        raise ValueError("The stored seconds differ from the current elapsed value.")
+    pos = elapsed_location(old, change, counter["object"])
+    if (
+        old[12][:pos] != post[12][:pos]
+        or old[12][pos + 5 :] != post[12][pos + 5 :]
+        or post[12][pos : pos + 4] != counter["seconds"].to_bytes(4, "big")
+    ):
+        raise ValueError("The saved configuration did not change only at the elapsed selector.")
+
+
+def elapsed_location(files, change, obj):
+    from .moi_parameters import STORAGE
+
+    oid = ObjectIdentifier(obj)
+    expected = (int(oid[0]) << 22) | int(oid[1])
+    offset = 0
+    data = files[11]
+    while offset < len(data):
+        size = int.from_bytes(data[offset : offset + 2], "big")
+        if size < 14 or offset + size > len(data):
+            raise ValueError("Invalid saved directory.")
+        row = data[offset : offset + size]
+        offset += size
+        if int.from_bytes(row[2:6], "big") == expected and int.from_bytes(row[6:8], "big") == 33:
+            if (
+                size != 16
+                or row[8] not in (0x6F, 0xEF)
+                or STORAGE.get(row[9]) != (4, Unsigned)
+                or int.from_bytes(row[10:12], "big") != change["class"]
+            ):
+                raise ValueError("Unsupported elapsed storage.")
+            return int.from_bytes(row[12:14], "big")
+    raise ValueError("Missing saved elapsed selector.")
