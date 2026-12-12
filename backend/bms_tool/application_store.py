@@ -265,7 +265,7 @@ class ApplicationStore:
                 "SELECT pending FROM application_transfers WHERE id=?", (receipt_id,)
             ).fetchone():
                 raise ValueError("Native transfer has no durable intent.")
-            if stage == "monitor-return-intent":
+            if stage in {"monitor-return-intent", "interrupted-recovery-intent"}:
                 # Reserve one attempt on the existing pending receipt. Do not
                 # release its station lock or replace the original result.
                 pending = db.execute(
@@ -279,11 +279,16 @@ class ApplicationStore:
                     tip = checked(raw_event)
                     if tip["stage"] == stage:
                         raise ValueError("This receipt already has an original return attempt.")
+                previous = (
+                    "dispatch-application-block"
+                    if stage == "interrupted-recovery-intent"
+                    else "readback"
+                )
                 if (
                     len(pending) != 1
                     or pending[0][0] != receipt_id
                     or not tip
-                    or tip["stage"] != "readback"
+                    or tip["stage"] != previous
                     or tip["receipt_id"] != receipt_id
                     or seal(tip) != detail.get("last_event_sha256")
                 ):
