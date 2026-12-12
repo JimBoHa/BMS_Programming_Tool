@@ -32,6 +32,7 @@ guard_network_commands = grouped.guard_network_commands
 
 
 class ValveReview(DeviceDetailsRequest):
+    local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     capture_id: restore.Identifier
     snapshot_sha256: restore.Hash
@@ -51,7 +52,10 @@ class ValveApply(StrictModel):
 
 
 def receipt_fields(options):
-    return {"valve_request": options.model_dump(exclude={"operation_id"})}
+    exclude = {"operation_id"}
+    if options.local_unoccupied_module is None:
+        exclude.add("local_unoccupied_module")
+    return {"valve_request": options.model_dump(exclude=exclude)}
 
 
 def drawing_changes(observed, controlled, graph):
@@ -232,6 +236,8 @@ def binding(native, options, identity, *, history=None):
 def compile_valve(native, options, identity, files, *, history=None):
     source, observation, proof = binding(native, options, identity, history=history)
     req = source["grouped_request"]
+    if req.get("local_unoccupied_module") != options.local_unoccupied_module:
+        raise ValueError("The local fallback module differs from the observation.")
     control, report = draft.from_captures(
         native,
         draft.RetainedExport(
@@ -336,7 +342,11 @@ async def review(native, options):
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             live = await guard(native, session, identity, graph)
-            await guard_network_commands(native, session, identity, files, graph["root"], options)
+            fallback = await guard_network_commands(
+                native, session, identity, files, graph["root"], options
+            )
+            if fallback:
+                live["local_fallback"] = fallback
         device = int(ObjectIdentifier(options.device)[1])
         body = dict(
             profile=APPLICATION_PROFILE,

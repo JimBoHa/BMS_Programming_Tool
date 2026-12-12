@@ -2200,9 +2200,11 @@ class NativeApplications(
                         else:
                             await inline_operation.guard(self, session, actual, compilation)
                         if inline_operation in (inline_monitor, inline_grouped, grouped_valve):
-                            await inline_operation.guard_network_commands(
+                            fallback = await inline_operation.guard_network_commands(
                                 self, session, actual, files, compilation["root"], options
                             )
+                            if fallback != body["live_review"].get("local_fallback"):
+                                raise ValueError("The reviewed local fallback has changed.")
                     if input_edit:
                         await self.input_live_guard(session, options, compilation, files)
                     if inline_edit:

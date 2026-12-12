@@ -23,7 +23,7 @@ async def check_auto(native, session, oid, name, slots):
         raise ValueError("The selected mode does not identify state 6 as Auto.")
 
 
-async def _observe_one(native, session, oid, mode):
+async def _observe_one(native, session, oid, mode, *, local=None):
     name, priority, expected = ("SYSTEM-MODE", 16, 6) if mode else ("OCC-SCHEDULE", 15, 2)
     row = dict(object=oid, name=name, priority=priority, expected=expected, status="unconfirmed")
     read = native.path._read
@@ -35,6 +35,11 @@ async def _observe_one(native, session, oid, mode):
         raise ValueError("Cannot verify all network command slots after restart.")
     active = [i for i, slot in enumerate(slots, 1) if slot._choice != "null"]
     row["active_priorities"] = active
+    if local:
+        from .native_inline_local_occupancy import confirm
+
+        row.update(await confirm(native, session, local, slots, after_restart=True))
+        return row
     check = check_auto if mode else check_unoccupied
     if not active:
         # The fallback can mask a cleared command. Record it separately and
@@ -72,9 +77,20 @@ async def observe_coordinated_inputs(native, session, intent):
     identity = intent["identity"]
     result = {"read_only": True, "status": "unconfirmed", "inputs": []}
     try:
+        local = None
+        if module := intent.get("local_unoccupied_module"):
+            from .native_inline_local_occupancy import binding
+
+            meta, files = native.storage.load(intent["backup_id"])
+            if meta["identity"] != identity or meta["target"] != intent["target"]:
+                raise ValueError("The occupancy verification backup belongs to another target.")
+            local = binding(
+                files, intent["compilation"]["root"], intent["scheduled_reissue_object"], module
+            )
         for key in ("scheduled_reissue_object", "auto_reissue_object"):
             if oid := intent.get(key):
-                row = await _observe_one(native, session, oid, key == "auto_reissue_object")
+                mode = key == "auto_reissue_object"
+                row = await _observe_one(native, session, oid, mode, local=None if mode else local)
                 result["inputs"].append(row)
         if (await native.identity(session, identity["device"]))[0] != identity:
             result["inputs"] = []
@@ -85,7 +101,7 @@ async def observe_coordinated_inputs(native, session, intent):
                 if all(v["status"] == "present" for v in result["inputs"])
                 else "owner-check-required"
             )
-    except (ValueError, TypeError, TimeoutError, OSError, AttributeError) as exc:
+    except (KeyError, ValueError, TypeError, TimeoutError, OSError, AttributeError) as exc:
         result["inputs"] = []
         result["error"] = (str(exc) or type(exc).__name__)[:200]
     return result

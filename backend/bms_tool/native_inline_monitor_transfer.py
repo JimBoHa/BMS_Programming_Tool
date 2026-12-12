@@ -18,6 +18,7 @@ from .device_details import DeviceDetailsRequest
 from .models import StrictModel
 from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
+from .native_inline_local_occupancy import MODULE
 from .native_inline_monitor import FIRMWARE, MODELS, PROFILE, compile_monitor
 from .native_snapshot_restore import Hash, Identifier, fresh_current, qualify_restore_counters
 from .property_evidence import PropertyEvidence, ReadBudget
@@ -31,6 +32,7 @@ class MonitorReview(DeviceDetailsRequest):
 
 
 class ClockMonitorReview(MonitorReview):
+    local_unoccupied_module: str | None = Field(default=None, pattern=MODULE)
     paired_allocation_reads: StrictBool = False
     sample_register: StrictBool = False
     activity_input: StrictBool = False
@@ -267,6 +269,18 @@ async def guard_network_commands(
     """A program restart can clear a supervisory command even when its fallback matches."""
     window = grouped_observation or getattr(options, "window_probe", "off") != "off"
     reissue = getattr(options, "scheduled_reissue_object", None)
+    local = getattr(options, "local_unoccupied_module", None)
+    if local and (
+        not reissue
+        or identity["firmware-revision"] != FIRMWARE
+        or not (
+            grouped_observation
+            or getattr(options, "window_probe", "off") in ("airflow-30", "clock-30")
+        )
+    ):
+        raise ValueError(
+            "A local fallback needs a scheduled input and a full window or grouped drawing."
+        )
     auto = getattr(options, "auto_reissue_object", None)
     compact = getattr(options, "compact_window", False) and getattr(
         options, "window_probe", "off"
@@ -289,6 +303,7 @@ async def guard_network_commands(
     types = {526: 2, 528: 19, 530: 5}
     seen = set()
     active = []
+    fallback = None
     for record in app.records:
         kind = record["class_id"]
         if kind not in types:
@@ -320,7 +335,13 @@ async def guard_network_commands(
         if oid == reissue:
             from .native_inline_window import check_unoccupied
 
-            await check_unoccupied(native, session, oid, name, slots)
+            if local:
+                from .native_inline_local_occupancy import binding, confirm
+
+                selected = binding(files, root, oid, local)
+                fallback = await confirm(native, session, selected, slots)
+            else:
+                await check_unoccupied(native, session, oid, name, slots)
             continue
         if oid == auto:
             from .native_inline_handoff import check_auto
@@ -339,6 +360,8 @@ async def guard_network_commands(
             + "; ".join(active)
             + ". Coordinate release and reissue with their original owners before commissioning."
         )
+
+    return fallback
 
 
 async def review(native, options):
@@ -388,9 +411,11 @@ async def review(native, options):
                 compilation,
                 paired=getattr(options, "paired_allocation_reads", False),
             )
-            await guard_network_commands(
+            fallback = await guard_network_commands(
                 native, session, identity, files, compilation["root"], options
             )
+            if fallback:
+                guard["local_fallback"] = fallback
         instance = int(ObjectIdentifier(options.device)[1])
         body = dict(
             profile=APPLICATION_PROFILE,
@@ -477,6 +502,8 @@ def validate_review(plan):
         is not getattr(plan["options"], "paired_allocation_reads", False)
         or body.get("scheduled_reissue_object")
         != getattr(plan["options"], "scheduled_reissue_object", None)
+        or body.get("local_unoccupied_module")
+        != getattr(plan["options"], "local_unoccupied_module", None)
         or body.get("auto_reissue_object") != getattr(plan["options"], "auto_reissue_object", None)
     ):
         raise ValueError("The exact monitor review has changed. Review again.")
@@ -611,6 +638,8 @@ scope = allocation_scope
 
 def receipt_fields(options):
     result = {"first_instance": options.first_instance}
+    if getattr(options, "local_unoccupied_module", None):
+        result["local_unoccupied_module"] = options.local_unoccupied_module
     if getattr(options, "paired_allocation_reads", False):
         result["paired_allocation_reads"] = True
     if getattr(options, "scheduled_reissue_object", None):

@@ -483,6 +483,10 @@ can route those two signals to a proportional program after checking the
 live observation again. It checks the extra port, saved parameters, original
 destinations and command owners. The transfer receipt documents application
 preservation. Operating response still requires a separate field check.
+The [inline monitor](docs/native-inline-monitor.md) also checks an explicitly
+selected Unoccupied module behind a Not Set schedule on supported full
+windows. Commissioning still requires independent confirmation of the
+schedule owner and the actual command priorities after each restart.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.
