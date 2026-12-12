@@ -44,6 +44,12 @@ countdown direction and rollover, signal reliability and controller identity.
 The program and saved-setting verification remains available if the clock stalls,
 so the operator can still select and restore the original application.
 
+The full-sequence observation also records when each read was requested and
+received. The downstream clock must count down at one second per elapsed
+second, including across the one-minute rollover. The report includes the
+elapsed countdown alongside sample count, airflow and the proposed valve
+command. These checks can be run on retained observations during qualification.
+
 ### Observing a retriggerable timer
 
 Select `sample_register: true` and `pulse_witness: true` in the existing

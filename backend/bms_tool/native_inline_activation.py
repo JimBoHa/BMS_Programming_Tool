@@ -205,7 +205,18 @@ def validate_samples(rows):
         or any(not 0 < b["time"] - a["time"] <= 2.5 for a, b in zip(rows, rows[1:], strict=False))
     ):
         raise ValueError("A continuous 35-second observation of the actual sequence is required.")
-    ticks = {r["clock_witness"] for r in rows}
+    clock_steps = monitor.elapsed_countdown(
+        [
+            {
+                "seconds": r["clock_witness"],
+                "requested": r.get("requested", r["time"]),
+                "received": r["time"],
+            }
+            for r in rows
+        ],
+        28,
+    )
+    ticks = {r["clock_witness"] % 60 for r in rows}
     if len(ticks) < 28:
         raise ValueError("The sampling clock is not advancing independently.")
     for row in rows:
@@ -251,6 +262,7 @@ def validate_samples(rows):
         "samples": len(rows),
         "elapsed": rows[-1]["time"] - rows[0]["time"],
         "distinct_clock_values": len(ticks),
+        "countdown_seconds": clock_steps,
         "flow_range": [min(window), max(window)],
         "mean": end["mean"],
         "shadow_valve": end["proposed_valve"],
@@ -266,8 +278,9 @@ async def guard(native, session, identity, compiled):
     start = time.monotonic()
     for i in range(37):
         await asyncio.sleep(max(0, start + i - time.monotonic()))
+        requested = time.monotonic() - start
         values = await sample(native, session, compiled)
-        rows.append({**values, "time": time.monotonic() - start})
+        rows.append({**values, "requested": requested, "time": time.monotonic() - start})
     return {**validate_samples(rows), "operating_state": physical}
 
 
