@@ -1,0 +1,202 @@
+"""Checks on independently maintained airflow and proposed output samples."""
+
+import gc
+import math
+from types import MethodType
+
+import pytest
+from bacpypes3.apdu import ReadPropertyMultipleACK
+from bacpypes3.basetypes import (
+    ReadAccessResult,
+    ReadAccessResultElement,
+    ReadAccessResultElementChoice,
+)
+from bacpypes3.constructeddata import Any
+from bacpypes3.primitivedata import Boolean, Enumerated, Real
+from bms_tool import native_inline_grouped_readback as run
+from bms_tool import native_window_log as log
+from bms_tool import native_window_observation as sampler
+
+from .test_native_window_evidence import series, timed_peer
+from .test_native_window_registers import history
+
+
+def limits(tick):
+    second = int(tick)
+    mean = 0.0 if second < 12 else 43.0
+    duct = 101.0 if second < 33 else (121.0 if second < 39 else 126.0)
+    return {
+        "clock": (-second) % 60 or 60,
+        "closing_clock": (-second) % 60 or 60,
+        "demand": 95.0,
+        "limit": 125.0,
+        "threshold": 30.0,
+        "mean": mean,
+        "count": 30.0,
+        "duct": duct,
+        "ready": True,
+        "permit": mean >= 30 and duct < 125,
+        "proposed_valve": max(0.0, min(95.0, (second - 11) * 5, (125 - duct) * 10)),
+        "actual_valve": 97.0,
+    }
+
+
+def control():
+    return [
+        {"requested": t, "received": t + 0.1, **limits(t)}
+        for v in range(95)
+        if (t := 0.5 * v + 0.1) > 0
+    ]
+
+
+def test_distinguish_actual_valve_and_qualified_proposal():
+    window, selectors, slots = history()
+    refs = {"window": selectors, "control": limits(1), "registers": slots}
+    result = run.compare(refs, window, control())
+    assert result["status"] == "matched", result
+    reading = result["proposed_output"]
+    assert all(
+        reading[k] > 0
+        for k in ("taper_reads", "low_flow_reads", "at_limit_reads", "positive_proposals")
+    )
+    rows = control()
+    assert run.compare_control(rows[:12], refs["control"])["status"] == "inconclusive"
+    window[100]["mean"] += 1
+    assert run.compare(refs, window, control())["status"] == "mismatch"
+
+
+@pytest.mark.parametrize(
+    ("index", "edit", "cause"),
+    [
+        (4, {"permit": True}, "unsafe_permission"),
+        (7, {"proposed_valve": 9}, "above_allowed"),
+        (24, {"proposed_valve": 15}, "opening_rate"),
+        (55, {"mean": 29.9}, "unsafe_permission"),
+        (64, {"ready": False}, "inconsistent_history"),
+        (70, {"proposed_valve": 41}, "above_allowed"),
+        (80, {"permit": True}, "unsafe_permission"),
+        (88, {"proposed_valve": 1}, "above_allowed"),
+        (5, {"threshold": 21}, "tuning_changed"),
+        (9, {"limit": 126}, "tuning_changed"),
+        (72, {"actual_valve": 102}, "output_range"),
+        (62, {"clock": 15}, "clock_disagreement"),
+    ],
+)
+def test_detect_unsafe_proposals_and_bad_signals(index, edit, cause):
+    rows = control()
+    rows[index].update(edit)
+    result = run.compare_control(rows, limits(0))
+    assert result["status"] == "mismatch" and cause in result["errors"]
+
+
+def test_frozen_closed_valve_is_detected_and_low_load_is_reported():
+    rows = control()
+    for row in rows:
+        row["proposed_valve"] = 0.0
+    outcome = run.compare_control(rows, limits(0))
+    assert outcome["errors"]["no_response_to_demand"] > 0
+    for row in rows:
+        row["demand"] = 0.0
+    no_load = run.compare_control(rows, limits(0))
+    assert no_load["positive_proposals"] == 0 and not no_load["errors"]
+
+
+def test_require_recovery_margin_after_a_high_limit_event():
+    rows = control()
+    rows[-1].update(duct=124.5, permit=True)
+    assert run.compare_control(rows, limits(0))["errors"]["premature_recovery"] == 1
+    rows[-1]["duct"] = 123
+    assert not run.compare_control(rows, limits(0))["errors"]
+
+
+def test_invalid_signals_never_verify():
+    for changed in ({"permit": 2}, {"duct": math.inf}, {"unexpected": 2}, {"mean": True}):
+        rows = control()
+        rows[0].update(changed)
+        with pytest.raises(ValueError):
+            run.compare_control(rows, limits(0))
+
+
+async def check_receipt(peer, service, target, monkeypatch, result):
+    intent = result["intent"]
+    original = peer.files.copy()
+    keys = run.selection(original[3], intent["compilation"])
+    opts = run.GroupedReadback(
+        **target, receipt_id=intent["id"], operation_id="read-grouped-evidence"
+    )
+    with pytest.raises(ValueError, match="this station"):
+        run.reviewed(service, opts.model_copy(update={"device": "device,303"}))
+    with pytest.raises(ValueError, match="latest"):
+        run.latest(service, intent, original[3])
+    with monkeypatch.context() as local:
+        tick = timed_peer(
+            peer, keys["window"], local, mode="airflow-30", registers=keys["registers"]
+        )
+        readings = series("airflow-30", 200)
+        control_begin = None
+
+        async def multiple(self, request):
+            nonlocal control_begin
+            items = request.listOfReadAccessSpecs
+            is_control = str(items[1].objectIdentifier) == keys["control"]["count"][0]
+            if is_control:
+                if control_begin is None:
+                    control_begin = tick.now
+                current = limits(tick.now - control_begin)
+                lookups = keys["control"]
+            else:
+                second = int(tick.now)
+                current = dict(readings[second * 2])
+                lookups = dict(keys["window"])
+                last = lookups.pop("closing_clock")
+                for item in items[len(lookups) : -1]:
+                    key = str(item.objectIdentifier)
+                    index = keys["registers"].index(key)
+                    when = second - (index + second) % 30 - 1
+                    current[key] = 2 + (when * 19) % 157
+                    lookups[key] = [key, 85]
+                lookups["closing_clock"] = last
+            results = []
+            for item, (key, (obj, pid)) in zip(items, lookups.items(), strict=True):
+                assert str(item.objectIdentifier) == obj
+                assert [int(ref.propertyIdentifier) for ref in item.listOfPropertyReferences] == [
+                    pid,
+                    103,
+                ]
+                value = (
+                    Boolean(current[key])
+                    if key in ("ready", "permit", "odd")
+                    else Real(current[key])
+                )
+                attrs = [
+                    ReadAccessResultElement(
+                        propertyIdentifier=p,
+                        readResult=ReadAccessResultElementChoice(propertyValue=Any(v)),
+                    )
+                    for p, v in ((pid, value), (103, Enumerated(0)))
+                ]
+                results.append(
+                    ReadAccessResult(objectIdentifier=item.objectIdentifier, listOfResults=attrs)
+                )
+            tick.now += 0.11
+            tick.polls += 1
+            await self.response(
+                ReadPropertyMultipleACK(context=request, listOfReadAccessResults=results)
+            )
+
+        local.setattr(peer, "do_ReadPropertyMultipleRequest", MethodType(multiple, peer))
+        local.setattr(run, "time", sampler.time)
+        local.setattr(run, "asyncio", sampler.asyncio)
+        gc.collect()
+        proof = await run.observe(service, opts)
+        assert proof["comparison"]["status"] == "matched", proof["comparison"]
+        assert (
+            proof["read_only"]
+            and not proof["controls_outputs"]
+            and not proof["authorizes_transfer"]
+        )
+        assert peer.files == original and run.latest(service, intent, original[3]) == proof
+        assert service.storage.receipt(intent["id"])["result"] == result["result"]
+        log.begin(service.storage, intent["id"])
+        with pytest.raises(ValueError, match="latest"):
+            run.latest(service, intent, original[3])

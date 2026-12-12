@@ -17,6 +17,7 @@ from pydantic import Field, SecretStr, StrictBool, field_validator
 from . import native_inline_activation as inline_activation
 from . import native_inline_draft as inline_draft
 from . import native_inline_grouped as inline_grouped
+from . import native_inline_grouped_readback as grouped_readback
 from . import native_inline_heat_transfer as inline_heat
 from . import native_inline_monitor_transfer as inline_monitor
 from . import native_inline_shadow as inline_shadow
@@ -2601,6 +2602,10 @@ def native_application_router(service):
             media_type="application/octet-stream",
             headers={"Content-Disposition": 'attachment; filename="inline-reheat-draft.moi"'},
         )
+
+    @router.post("/inline-sequence/grouped/observe")
+    async def inspect_grouped_program(body: grouped_readback.GroupedReadback):
+        return await grouped_readback.observe(service, body)
 
     @router.post("/inline-sequence/grouped/review")
     async def review_grouped_inline_observation(body: inline_grouped.GroupedReview):

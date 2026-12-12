@@ -250,6 +250,9 @@ async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_co
     assert grouped.reconstruct(service, result["intent"]) == expected
     with pytest.raises(ValueError, match="differs"):
         grouped.reconstruct(service, {**result["intent"], "payload_sha256": "0" * 64})
+    from .test_native_inline_grouped_readback import check_receipt
+
+    await check_receipt(peer, service, target, monkeypatch, result)
     await original(service, peer, target, "grouped", source, baseline)
 
 

@@ -474,6 +474,10 @@ the same controller, an exact running drawing and a complete observed window.
 Full-window and grouped observation reviews can overlap two independent
 identifier reads. Each identifier still needs its own verified response during
 review and again before transfer.
+The [grouped readback](docs/native-inline-monitor.md#checking-the-proposed-valve-before-connection)
+checks the actual drawing, 30 retained samples, protective limits and proposed
+valve independently of the existing command. Its report distinguishes observed
+conditions from tests that still require a change of load or sensor state.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.
