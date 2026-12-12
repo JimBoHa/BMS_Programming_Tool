@@ -158,7 +158,7 @@ def peer_sources(peer):
         mode = key == MODE
         data = point(mode)
         priorities = data["priority-array"]
-        if ("state", "end-restore") in self.events:
+        if ("state", "end-restore") in self.events and not getattr(self, "owners_present", False):
             priorities = array(0)
         elif self.extra_command and mode:
             priorities[12] = PriorityValue(unsigned=6)

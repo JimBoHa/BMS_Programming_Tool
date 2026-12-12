@@ -458,6 +458,12 @@ class NativeApplications(
             ],
         }
 
+    def has_other_pending(self, receipt_id):
+        """Only a selected monitor return can retain its own station lock."""
+        with self.store.connect() as db:
+            pending = db.execute("SELECT id FROM application_transfers WHERE pending=1").fetchall()
+        return len(pending) != 1 or pending[0][0] != receipt_id
+
     def has_pending(self):
         with self.store.connect() as db:
             return bool(
@@ -1760,6 +1766,27 @@ class NativeApplications(
         except SavedCounterMismatch as exc:
             result["error"] = str(exc)
             if (
+                inline_operation is inline_monitor
+                and identity == intent["identity"]
+                and result.get("operational")
+                and backup.get("source_identity_matches")
+                and digest != intent["native_payload_sha256"]
+                and digest == original_digest
+            ):
+                # The original path already compared the whole merged image
+                # and configuration. Its saved counter still fails the guard.
+                result["returned_image"] = {
+                    "native_sha256": original_digest,
+                    "capture_id": intent["backup_id"],
+                    "saved_counter_verified": False,
+                    "proposed_change_verified": False,
+                }
+                details = await inspect_elapsed(
+                    self, session, {**intent, "native_payload_sha256": digest}, files, exc.change
+                )
+                if details is not None:
+                    result["counter_readback"] = details
+            if (
                 identity == intent["identity"]
                 and result.get("native_sha256") == intent["native_payload_sha256"]
                 and result.get("operational")
@@ -1816,6 +1843,57 @@ class NativeApplications(
         return await self.apply_reviewed(
             InputApply(**arguments), default_edit=False, input_edit=True
         )
+
+    async def check_application_capacity(self, session, output):
+        capacity_request = ReadPropertyRequest(objectIdentifier=(10, 3), propertyIdentifier=3380)
+        capacity_reply = await self.files.exchange(session, capacity_request, ReadPropertyACK)
+        if (
+            capacity_reply.objectIdentifier != capacity_request.objectIdentifier
+            or capacity_reply.propertyIdentifier != capacity_request.propertyIdentifier
+            or capacity_reply.propertyArrayIndex is not None
+        ):
+            raise ValueError("Application capacity reply does not match its request.")
+        capacity = int(capacity_reply.propertyValue.cast_out(Unsigned))
+        if capacity <= 0 or len(output) > capacity:
+            raise ValueError(
+                "Compiled application exceeds the controller-reported application capacity."
+            )
+
+    async def dispatch_reviewed_image(
+        self, session, receipt_id, output, chunk, before, *, prefix=""
+    ):
+        """Use the same guarded File 3 transfer for apply and exact-original recovery."""
+        self.phase("starting reviewed application restore")
+        await self.files.state(
+            session,
+            "start-restore",
+            password=self.credentials.get()["restore"],
+            before_send=before("dispatch-start-restore", {}),
+        )
+        self.storage.event(
+            receipt_id, prefix + "ack-start-restore", session["last_application_wire"]
+        )
+        self.phase("preparing controller application storage")
+        self.storage.event(
+            receipt_id,
+            prefix + "restore-preparation-start",
+            {"wait_seconds": RESTORE_PREPARATION_SECONDS},
+        )
+        await asyncio.sleep(RESTORE_PREPARATION_SECONDS)
+        self.path._guard(session)
+        self.storage.event(receipt_id, prefix + "restore-preparation-finished", {})
+        self.phase("transferring reviewed application")
+
+        def block(detail, packet):
+            before("dispatch-application-block", detail)(packet)
+
+        transfer = await self.files.write(session, 3, output, before_send=block, chunk=chunk)
+        self.storage.event(receipt_id, prefix + "application-file-acknowledged", transfer)
+        self.phase("committing reviewed application")
+        await self.files.state(
+            session, "end-restore", before_send=before("dispatch-end-restore", {})
+        )
+        self.storage.event(receipt_id, prefix + "ack-end-restore", session["last_application_wire"])
 
     async def apply_reviewed(
         self,
@@ -2185,23 +2263,7 @@ class NativeApplications(
                             else self.compile(files, options.new_instance, options.new_name)
                         )
                     )
-                    capacity_request = ReadPropertyRequest(
-                        objectIdentifier=(10, 3), propertyIdentifier=3380
-                    )
-                    capacity_reply = await self.files.exchange(
-                        session, capacity_request, ReadPropertyACK
-                    )
-                    if (
-                        capacity_reply.objectIdentifier != capacity_request.objectIdentifier
-                        or capacity_reply.propertyIdentifier != capacity_request.propertyIdentifier
-                        or capacity_reply.propertyArrayIndex is not None
-                    ):
-                        raise ValueError("Application capacity reply does not match its request.")
-                    capacity = int(capacity_reply.propertyValue.cast_out(Unsigned))
-                    if capacity <= 0 or len(output) > capacity:
-                        raise ValueError(
-                            "Compiled application exceeds the controller-reported application capacity."
-                        )
+                    await self.check_application_capacity(session, output)
                     if inline_operation:
                         await inline_operation.guard(self, session, actual, compilation)
                         if inline_operation.KIND == "inline-monitor":
@@ -2433,41 +2495,7 @@ class NativeApplications(
 
                         return dispatch
 
-                    self.phase("starting reviewed application restore")
-                    await self.files.state(
-                        session,
-                        "start-restore",
-                        password=self.credentials.get()["restore"],
-                        before_send=before("dispatch-start-restore", {}),
-                    )
-                    self.storage.event(
-                        receipt_id, "ack-start-restore", session["last_application_wire"]
-                    )
-                    self.phase("preparing controller application storage")
-                    self.storage.event(
-                        receipt_id,
-                        "restore-preparation-start",
-                        {"wait_seconds": RESTORE_PREPARATION_SECONDS},
-                    )
-                    await asyncio.sleep(RESTORE_PREPARATION_SECONDS)
-                    self.path._guard(session)
-                    self.storage.event(receipt_id, "restore-preparation-finished", {})
-                    self.phase("transferring reviewed application")
-
-                    def block(detail, packet):
-                        before("dispatch-application-block", detail)(packet)
-
-                    transfer = await self.files.write(
-                        session, 3, output, before_send=block, chunk=chunk
-                    )
-                    self.storage.event(receipt_id, "application-file-acknowledged", transfer)
-                    self.phase("committing reviewed application")
-                    await self.files.state(
-                        session, "end-restore", before_send=before("dispatch-end-restore", {})
-                    )
-                    self.storage.event(
-                        receipt_id, "ack-end-restore", session["last_application_wire"]
-                    )
+                    await self.dispatch_reviewed_image(session, receipt_id, output, chunk, before)
                     result.update(protocol_accepted=True, may_have_applied=True)
                     readiness = await self.wait_for_restore_readiness(session, intent)
                     result["restore_readiness"] = readiness
@@ -2534,8 +2562,17 @@ def native_application_router(service):
         BackupLifecycleChange,
         NativeBackupLifecycle,
     )
+    from .native_monitor_return import ReturnApply, ReturnReview, apply_return, review_return
 
     router = APIRouter(prefix="/api/bacnet/controller/native-application")
+
+    @router.post("/inline-monitor/return/review")
+    async def review_monitor_return(body: ReturnReview):
+        return await review_return(service, body)
+
+    @router.post("/inline-monitor/return/apply")
+    async def apply_monitor_return(body: ReturnApply):
+        return await apply_return(service, body)
 
     @router.post("/inline-heat/review")
     async def review_inline_heat(body: inline_heat.InlineReview):
