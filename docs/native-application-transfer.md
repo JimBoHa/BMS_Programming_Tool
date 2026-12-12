@@ -91,6 +91,33 @@ This recovery is available through the local service API. The original receipt,
 including the unsuccessful verification, stays available for inspection. The
 operation accepts no replacement file, target, point value or arbitrary edit.
 
+### Save the existing elapsed time after a clock return
+
+This local service operation covers an FX-PCV1630-0 running 6.2.2.6 after
+one acknowledged original return. Use ordinary readback first. Two distinct
+captures must show the original application running with one saved elapsed
+counter at zero. The actual elapsed seconds must still equal the positive
+value in both the original application and its original saved parameters.
+The [FX-PC conformance statement, Table 12](https://s3.us-east-2.amazonaws.com/buildingcontrolsgroup.media/downloads_1/12011658.PDF#page=19)
+lists Elapsed Active Time as writable. Storage behavior still needs verification
+on each device.
+
+1. Under `/api/bacnet/controller/native-application/inline-monitor/return/elapsed`,
+   POST the route, receipt ID and operation ID to `/review`. Check the counter
+   identity, seconds, state count, timestamps and new backup. Verify there is
+   no conflicting work. The point must be healthy, inactive and uncommanded.
+2. POST the unused token, review digest, new operation ID and
+   `same_elapsed_seconds_confirmed: true` to `/apply` only to save those same
+   seconds. The service repeats the checks, takes another backup and records
+   its single attempt before transmission. It accepts no object or value
+   argument. It never writes Present Value, requests a reset or transfers an
+   application.
+3. Inspect the acknowledgement and verification separately. The service checks
+   the running counter, state history and new files. Only the four saved seconds
+   bytes and their checksum may change. A missing response, rejection or storage
+   discrepancy calls for readback and investigation. Never repeat the write.
+   Retain the pre-transfer backup and receipt even if the counter later matches.
+
 ## Backup and verification effects
 
 **Read application backup** and **Read back application and instance/name** use

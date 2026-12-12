@@ -40,6 +40,7 @@ BACKEND = [
     "native_inline_handoff",
     "native_counter_readback",
     "native_monitor_return",
+    "native_elapsed_checkpoint",
     "native_inline_phase",
     "native_inline_sequence",
     "native_root_layout_62",
@@ -59,7 +60,7 @@ BROWSER = [
     "change-ledger",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 642
+BACKEND_CASES = 650
 BROWSER_CASES = 539
 PREFILL_CASES = 6
 

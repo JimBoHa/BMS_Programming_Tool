@@ -2552,6 +2552,7 @@ class NativeApplications(
 
 
 def native_application_router(service):
+    from . import native_elapsed_checkpoint as checkpoint
     from .native_backup_integrity import (
         BackupIntegrityCheck,
         BackupStorageQuery,
@@ -2573,6 +2574,14 @@ def native_application_router(service):
     @router.post("/inline-monitor/return/apply")
     async def apply_monitor_return(body: ReturnApply):
         return await apply_return(service, body)
+
+    @router.post("/inline-monitor/return/elapsed/review")
+    async def review_elapsed_checkpoint(body: checkpoint.CheckpointReview):
+        return await checkpoint.review(service, body)
+
+    @router.post("/inline-monitor/return/elapsed/apply")
+    async def apply_elapsed_checkpoint(body: checkpoint.CheckpointApply):
+        return await checkpoint.apply(service, body)
 
     @router.post("/inline-heat/review")
     async def review_inline_heat(body: inline_heat.InlineReview):

@@ -371,6 +371,12 @@ Bluetooth physical acceptance remains deferred until the adapter is available.
 
 ## Johnson Controls FX and Metasys: configure first
 
+The [elapsed time recovery check](docs/native-application-transfer.md#save-the-existing-elapsed-time-after-a-clock-return)
+adds a service operation for one pending original return on FX-PCV1630-0
+6.2.2.6. Acceptance requires an unchanged inactive binary point, matching
+original and live elapsed seconds, and a new backup showing exactly the saved
+counter update. Keep other releases and general elapsed editing separate.
+
 The native editing prerequisite integration combines the supported local Real-default
 file-copy editor (`FMT-SIGNAL-DEFAULT-COPY-001`) with explicit backup/readback
 state effects (`COMM-NATIVE-EFFECTS-001`). Both criteria and scopes remain intact.
