@@ -28,6 +28,7 @@ scope = monitor.allocation_scope
 
 
 class GroupedReview(monitor.MonitorReview):
+    local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
     paired_allocation_reads: StrictBool = False
     clock_receipt: restore.Identifier
     flow_receipt: restore.Identifier
@@ -46,6 +47,8 @@ class GroupedApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if options.local_unoccupied_module is None:
+        exclude.add("local_unoccupied_module")
     if not options.paired_allocation_reads:
         exclude.add("paired_allocation_reads")
     return {"grouped_request": options.model_dump(exclude=exclude)}
@@ -177,7 +180,7 @@ async def guard(native, session, identity, compilation, *, paired=False):
 
 
 async def guard_network_commands(native, session, identity, files, root, options):
-    await monitor.guard_network_commands(
+    return await monitor.guard_network_commands(
         native, session, identity, files, root, options, grouped_observation=True
     )
 
@@ -211,9 +214,11 @@ async def review(native, options):
             live = await guard(
                 native, session, identity, compilation, paired=options.paired_allocation_reads
             )
-            await guard_network_commands(
+            fallback = await guard_network_commands(
                 native, session, identity, files, compilation["root"], options
             )
+            if fallback:
+                live["local_fallback"] = fallback
         instance = int(ObjectIdentifier(options.device)[1])
         body = dict(
             profile=APPLICATION_PROFILE,

@@ -191,6 +191,24 @@ with Unoccupied at priority 15, the same current and fallback value, and no
 other active inputs. On firmware 6.2.2.6 the coordinated test can additionally
 include the distinct `auto_reissue_object` described above. Arrange to restore
 each command with its owner first.
+
+For full window trials and grouped drawings on 6.2.0.1054, a separate
+`local_unoccupied_module` option accepts the exact native class 524
+identifier when the schedule's relinquish default is state 4, Not Set.
+Select it together with `scheduled_reissue_object`. Keep the ordinary
+handoff for a schedule that defaults directly to Unoccupied.
+
+The tool checks the wire from the named schedule to that module, the
+persisted and live Default Occupancy, and the effective output belonging
+to the module. Only a single priority 15 Unoccupied command qualifies.
+The override and occupancy sensor must be Not Set, bypass must be
+inactive, and the effective output must confirm Unoccupied. The review
+and the fresh transfer both require the same evidence. After a diagnostic
+restart, a cleared command with Not Set at the input can still show
+Unoccupied at the output. It is recorded as cleared and requires an
+owner check. Confirm the original command, all other priorities and
+the effective state independently after each transfer.
+
 Changing the default or entering the identifier cannot create a schedule.
 This diagnostic never writes to the schedule or any priority. Compare all
 slots after both installation and restoration, including when the effective
