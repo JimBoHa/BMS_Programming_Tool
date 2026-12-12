@@ -310,6 +310,37 @@ def verify(native, intent, files):
     }
 
 
+def elapsed_countdown(samples, minimum):
+    """Check a one-minute countdown against the time bounds of each actual read."""
+    for row in samples:
+        seconds = row["seconds"]
+        if (
+            not math.isfinite(seconds)
+            or not float(seconds).is_integer()
+            or not 0 <= seconds <= 60
+            or not 0 <= row["requested"] <= row["received"]
+        ):
+            raise ValueError("Invalid countdown clock or read times.")
+    advance = 0
+    first = samples[0]
+    for previous, current in zip(samples, samples[1:], strict=False):
+        step = (previous["seconds"] - current["seconds"]) % 60
+        low = current["requested"] - previous["received"] - 1
+        high = current["received"] - previous["requested"] + 1
+        advance += step
+        if (
+            previous["received"] > current["requested"]
+            or not low <= step <= high
+            or not current["requested"] - first["received"] - 1
+            <= advance
+            <= current["received"] - first["requested"] + 1
+        ):
+            raise ValueError("The countdown clock differs from elapsed observation time.")
+    if advance < minimum:
+        raise ValueError("Insufficient elapsed countdown clock progression.")
+    return int(advance)
+
+
 async def observe_execution(native, session, intent):
     """Read the installed timer's downstream value without polling the timer itself."""
     witness = intent["compilation"]["clock_witness"]
@@ -339,22 +370,7 @@ async def observe_execution(native, session, intent):
         if len({r["seconds"] % 60 for r in samples}) == 1:
             evidence["status"] = "stationary"
             return evidence
-        advance = 0
-        for previous, current in zip(samples, samples[1:], strict=False):
-            step = (previous["seconds"] - current["seconds"]) % 60
-            low = current["requested"] - previous["received"] - 1
-            high = current["received"] - previous["requested"] + 1
-            if not low <= step <= high:
-                raise ValueError("The downstream countdown differs from elapsed observation time.")
-            advance += step
-        first, last = samples[0], samples[-1]
-        if (
-            advance < 3
-            or not last["requested"] - first["received"] - 1
-            <= advance
-            <= last["received"] - first["requested"] + 1
-        ):
-            raise ValueError("Insufficient elapsed countdown progression.")
+        advance = elapsed_countdown(samples, 3)
         evidence.update(status="advancing", countdown_seconds=advance)
     except (ValueError, TimeoutError, OSError) as exc:
         evidence["error"] = (str(exc) or type(exc).__name__)[:256]
