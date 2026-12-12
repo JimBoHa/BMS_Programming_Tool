@@ -371,7 +371,7 @@ def observation_peer(
             else:
                 raise ExecutionError(errorClass="property", errorCode="unknown-property")
         elif first_instance <= key[1] < first_instance + allocated_count and pid in (85, 103):
-            installed = MoiIdentity(self.files[3])
+            installed = self.decode_image(self.files[3])
             rd = installed.reader
             clock_output = {
                 rd.scalar(child, 75)

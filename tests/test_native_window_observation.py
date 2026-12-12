@@ -231,6 +231,9 @@ async def test_udp_window_round_trip_does_not_claim_sampling_from_file_success(n
     files = station()
     original, _ = ParameterApplication(files[3], files[11], files[12]).compile()
     peer.files = files.copy()
+    expected, _ = compile_monitor(files, 2020, window_probe=mode)
+    for image in (original, expected):
+        peer.decode_image(image)
     cap = await service.capture(**target, operation_id="original-window-timing")
     options = ClockMonitorReview(
         **target,
@@ -260,10 +263,9 @@ async def test_udp_window_round_trip_does_not_claim_sampling_from_file_success(n
     reply = await service.apply_reviewed(req, default_edit=False, inline_kind="inline-monitor")
     assert reply["result"]["status"] == "verified", reply["result"]
     assert reply["result"]["preservation"]["runtime_sampling_verified"] is False
-    assert (
-        MoiIdentity(peer.files[3]).data
-        == MoiIdentity(compile_monitor(files, 2020, window_probe=mode)[0]).data
-    )
+    assert peer.files[3] == expected
+    assert peer.decode_image.cache_info().misses == 2
+    assert MoiIdentity(peer.files[3]).data == MoiIdentity(expected).data
     plan = await service.preview_snapshot_restore(
         **target,
         operation_id="restore-window-review",
@@ -279,6 +281,8 @@ async def test_udp_window_round_trip_does_not_claim_sampling_from_file_success(n
     )
     assert restored["result"]["status"] == "verified", restored["result"]
     assert MoiIdentity(peer.files[3]).data == MoiIdentity(original).data
+    assert peer.files[3] == original
+    assert peer.decode_image.cache_info().misses == 2
 
 
 async def test_new_allocation_during_slot_checks_invalidates_review(native_link):
