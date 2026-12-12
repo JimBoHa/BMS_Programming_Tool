@@ -28,6 +28,10 @@ monitor on a proportional inline application. Leave the sample register off.
 The review verifies the original capture and live terminal assignments before
 offering a download. After restart, inspect the downstream clock and the
 original valve and damper control, then restore the retained application.
+Review and apply both check the exposed commandable root inputs. A program
+restart can clear a scheduled command even when the displayed value matches
+its fallback. If the tool lists an occupied priority, coordinate the release
+and reissue with the original supervisory owner.
 
 A confirmed `inline-monitor/apply` uses the one-use review token and digest,
 `monitor_confirmed` and `application_transfer_confirmed`. Transfer temporarily

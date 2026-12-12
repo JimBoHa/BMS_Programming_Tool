@@ -166,6 +166,53 @@ async def check_allocations(native, session, identity, compilation):
     return {"allocator": floor, "confirmed_absent": len(points), "values": readings}
 
 
+async def guard_network_commands(native, session, identity, files, root):
+    """A program restart can clear a supervisory command even when its fallback matches."""
+    if identity["firmware-revision"] != "6.2.2.6":
+        return
+    app = MoiIdentity(files[3])
+    read = app.reader.scalar
+    types = {526: 2, 528: 19, 530: 5}
+    seen = set()
+    active = []
+    for record in app.records:
+        kind = record["class_id"]
+        if kind not in types:
+            continue
+        ref = read(record, 32527)
+        if not isinstance(ref, str):
+            raise ValueError("A network input has an unreadable native reference.")
+        if ref.rpartition(".")[0] != root:
+            continue
+        flags = (read(record, 3807), read(record, 2567))
+        if any(flag is False for flag in flags):
+            continue
+        oid, name = read(record, 75), read(record, 2390)
+        if (
+            any(flag is not True for flag in flags)
+            or not oid
+            or not name
+            or oid in seen
+            or int(ObjectIdentifier(oid)[0]) != types[kind]
+        ):
+            raise ValueError("A root network input could not be identified for the restart.")
+        seen.add(oid)
+        if str(await native.path._read(session, oid, "object-name")) != name:
+            raise ValueError("A live network input differs from the captured program.")
+        slots = list(await native.path._read(session, oid, "priority-array"))
+        if len(slots) != 16 or any(getattr(s, "_choice", None) is None for s in slots):
+            raise ValueError(f"Cannot verify all command priorities on {name}.")
+        occupied = [str(i) for i, slot in enumerate(slots, 1) if slot._choice != "null"]
+        if occupied:
+            active.append(f"{name} (priority {', '.join(occupied)})")
+    if active:
+        raise ValueError(
+            "A restart could clear active network input commands: "
+            + "; ".join(active)
+            + ". Coordinate release and reissue with their original owners before commissioning."
+        )
+
+
 async def review(native, options):
     from .native_applications import PLAN_SECONDS, backup_effects
 
@@ -203,6 +250,7 @@ async def review(native, options):
                 raise ValueError(
                     "The current controller differs from the selected original backup."
                 )
+            await guard_network_commands(native, session, identity, files, compilation["root"])
             guard = await check_allocations(native, session, identity, compilation)
         instance = int(ObjectIdentifier(options.device)[1])
         body = dict(
