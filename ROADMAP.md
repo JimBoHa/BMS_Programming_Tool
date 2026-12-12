@@ -464,6 +464,10 @@ requires discharge-temperature protection and physical commissioning.
 The [legacy VAV timing diagnostic](docs/native-inline-monitor.md) can verify
 a captured external floating valve's two output terminals and stroke time
 before installing its internal input and timer observations.
+The grouped inline exporter preserves the native record hierarchy, the original
+record order and the trailing root drawing. SEQ-01 still requires startup after
+a controller restart and live verification of airflow sampling and valve control
+on each target release.
 
 | ID | Planned addition | Workspace | Remaining behavior / acceptance |
 | --- | --- | --- | --- |

@@ -4,6 +4,7 @@ import { api } from "./api";
 import { NativeRecords, type NativeArchiveSource } from "./NativeRecords";
 import { NativeBackupCapabilities } from "./NativeBackupCapabilities";
 import { NativeCapacityEvidence } from "./NativeCapacityEvidence";
+import { NativeInlineDraft } from "./NativeInlineDraft";
 import { NativeSnapshotRestore } from "./NativeSnapshotRestore";
 import type { SnapshotRestoreArchive } from "./nativeSnapshotRestoreContract";
 import type { BooleanCopyDrafts } from "./NativeBooleanDefaultCopy";
@@ -19,11 +20,13 @@ type Data = Record<string, any>;
 const profile = "native-backup-record-inspection/1";
 export function NativeBackupInspection({
   selection,
+  sources = [],
   controller,
   visible,
   booleanDrafts,
   wireDrafts,
 }: {
+  sources?: Data[];
   selection: {
     id: string;
     snapshot_sha256: string;
@@ -177,6 +180,31 @@ export function NativeBackupInspection({
               {source.source_identity_error ||
                 "Keep its original source evidence; no compilation or transfer is qualified by inspection."}
             </p>
+          )}
+          {source.inline_draft_profile ===
+            "native-inline-local-program-draft/1" && (
+            <NativeInlineDraft
+              key={owner + source.snapshot_sha256 + "/inline"}
+              source={source as SnapshotRestoreArchive}
+              sources={sources}
+              edgeSampling={source.inline_edge_sampling === true}
+              completedSampling={
+                source.inline_completed_second_sampling === true
+              }
+              catalogue={
+                source.inline_primitive_catalogue === "inline-primitives-62/1"
+                  ? source.inline_primitive_catalogue
+                  : undefined
+              }
+              identifierCounts={source.inline_identifier_counts === true}
+              groupedLayout={
+                source.inline_ordered_activities === true
+                  ? "ordered-activities"
+                  : source.inline_positioned_activities === true
+                    ? "positioned-activities"
+                    : "activities"
+              }
+            />
           )}
           <NativeBackupCapabilities
             key={owner + source.snapshot_sha256}

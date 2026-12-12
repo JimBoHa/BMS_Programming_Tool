@@ -42,6 +42,8 @@ BACKEND = [
     "native_window_evidence",
     "native_inline_phase",
     "native_inline_sequence",
+    "inline_builtin_primitives",
+    "native_inline_activity_drawing",
     "native_root_layout_62",
     "distribution_resources",
 ]
@@ -57,10 +59,11 @@ BROWSER = [
     "native-default-batch-result-match",
     "native-capacity",
     "change-ledger",
+    "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 643
-BROWSER_CASES = 539
+BACKEND_CASES = 678
+BROWSER_CASES = 542
 PREFILL_CASES = 6
 
 
