@@ -30,8 +30,33 @@ offering a download. After restart, inspect the downstream clock and the
 original valve and damper control, then restore the retained application.
 Review and apply both check the exposed commandable root inputs. A program
 restart can clear a scheduled command even when the displayed value matches
-its fallback. If the tool lists an occupied priority, coordinate the release
-and reissue with the original supervisory owner.
+its fallback. Coordinate release and reissue with the supervisory owner.
+
+### Coordinated clock tests on 6.2.2.6
+
+The basic clock review normally stops if any exposed commandable input has
+an occupied priority. An operator who has verified the source and arranged
+reissue can identify the following inputs in the clock review.
+
+| Field | Required state on the controller |
+| --- | --- |
+| `scheduled_reissue_object` | The exact `OCC-SCHEDULE` input has only priority 15 at state 2, labeled Unoccupied. Its local fallback and present value are both 2. |
+| `auto_reissue_object` | The distinct `SYSTEM-MODE` input has only priority 16 at state 6, labeled Auto. Its local fallback and present value are both 6. This option also requires the schedule field. |
+
+The review binds these selections to the original route, application and
+controller. A missing input, additional priority, different mode or changed
+fallback stops the transfer. The basic clock leaves all control wires in place.
+The application transfer can interrupt control and clear command slots.
+
+After a coordinated monitor transfer, read
+`result.diagnostic_execution.network_inputs`. An input marked `present`
+retained or regained the expected priority. An input marked `cleared` has
+the expected local fallback and an empty array. A different command or
+fallback is marked `changed` or `unconfirmed`. Verify the intended command
+with its current owner before any reissue. Recheck all controller inputs
+against the baseline after restoring the original program as well.
+The diagnostic never issues or releases commands. File verification and
+clock progression do not establish supervisory recovery.
 
 A confirmed `inline-monitor/apply` uses the one-use review token and digest,
 `monitor_confirmed` and `application_transfer_confirmed`. Transfer temporarily

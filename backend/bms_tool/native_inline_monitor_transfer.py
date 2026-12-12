@@ -39,6 +39,9 @@ class ClockMonitorReview(MonitorReview):
     scheduled_reissue_object: str | None = Field(
         default=None, pattern=r"^multi-state-value,(0|[1-9][0-9]{0,6})$"
     )
+    auto_reissue_object: str | None = Field(
+        default=None, pattern=r"^multi-state-value,(0|[1-9][0-9]{0,6})$"
+    )
 
 
 def reviewed_window(compilation):
@@ -199,7 +202,17 @@ async def guard_network_commands(native, session, identity, files, root, options
     """A program restart can clear a supervisory command even when its fallback matches."""
     window = getattr(options, "window_probe", "off") != "off"
     reissue = getattr(options, "scheduled_reissue_object", None)
-    if reissue and (not window or identity["firmware-revision"] != FIRMWARE):
+    auto = getattr(options, "auto_reissue_object", None)
+    second_clock = (
+        identity["firmware-revision"] == "6.2.2.6"
+        and not window
+        and not getattr(options, "sample_register", False)
+    )
+    if auto and (not second_clock or not reissue or auto == reissue):
+        raise ValueError(
+            "Select separate schedule and Auto inputs on the second release basic clock."
+        )
+    if reissue and not (second_clock or window and identity["firmware-revision"] == FIRMWARE):
         raise ValueError("Scheduled reissue requires the proportional window observation profile.")
     if identity["firmware-revision"] != "6.2.2.6" and not window:
         return
@@ -241,10 +254,17 @@ async def guard_network_commands(native, session, identity, files, root, options
 
             await check_unoccupied(native, session, oid, name, slots)
             continue
+        if oid == auto:
+            from .native_inline_handoff import check_auto
+
+            await check_auto(native, session, oid, name, slots)
+            continue
         if occupied:
             active.append(f"{name} (priority {', '.join(occupied)})")
     if reissue and reissue not in seen:
         raise ValueError("The scheduled reissue point is absent from the captured network inputs.")
+    if auto and auto not in seen:
+        raise ValueError("The Auto point is absent from the captured network inputs.")
     if active:
         raise ValueError(
             "A restart could clear active network input commands: "
@@ -336,6 +356,13 @@ async def review(native, options):
                     else ""
                 )
                 + (
+                    ". Coordinate priority 16 Auto reissue on "
+                    + options.auto_reissue_object
+                    + " with its owner. The diagnostic does not write these commands"
+                    if getattr(options, "auto_reissue_object", None)
+                    else ""
+                )
+                + (
                     " sampling the captured supply airflow in CFM"
                     if register_source == "supply-airflow"
                     else ""
@@ -367,6 +394,7 @@ def validate_review(plan):
         or reviewed_window(body["compilation"]) != getattr(plan["options"], "window_probe", "off")
         or body.get("scheduled_reissue_object")
         != getattr(plan["options"], "scheduled_reissue_object", None)
+        or body.get("auto_reissue_object") != getattr(plan["options"], "auto_reissue_object", None)
     ):
         raise ValueError("The exact monitor review has changed. Review again.")
 
@@ -430,7 +458,7 @@ def verify(native, intent, files):
     }
 
 
-async def observe_execution(native, session, intent):
+async def _observe_clock(native, session, intent):
     """Read the installed timer's downstream value without polling the timer itself."""
     witness = intent["compilation"]["clock_witness"]
     evidence = {"object": witness, "status": "unconfirmed", "samples": [], "read_only": True}
@@ -481,6 +509,15 @@ async def observe_execution(native, session, intent):
     return evidence
 
 
+async def observe_execution(native, session, intent):
+    evidence = await _observe_clock(native, session, intent)
+    if intent.get("scheduled_reissue_object"):
+        from .native_inline_handoff import observe_coordinated_inputs
+
+        evidence["network_inputs"] = await observe_coordinated_inputs(native, session, intent)
+    return evidence
+
+
 KIND = "inline-monitor"
 CONFIRMATION = "monitor_confirmed"
 guard = check_allocations
@@ -491,4 +528,6 @@ def receipt_fields(options):
     result = {"first_instance": options.first_instance}
     if getattr(options, "scheduled_reissue_object", None):
         result["scheduled_reissue_object"] = options.scheduled_reissue_object
+    if getattr(options, "auto_reissue_object", None):
+        result["auto_reissue_object"] = options.auto_reissue_object
     return result

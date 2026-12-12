@@ -1,0 +1,235 @@
+"""Command handoff on two exact BACnet inputs. All peers are authored."""
+
+from types import MethodType, SimpleNamespace
+
+import pytest
+from bacpypes3.apdu import ReadPropertyACK
+from bacpypes3.basetypes import PriorityArray, PriorityValue
+from bacpypes3.constructeddata import Any, ArrayOf
+from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, ObjectIdentifier, Unsigned
+from bms_tool.moi_identity import MoiIdentity, seal
+from bms_tool.native_inline_handoff import check_auto, observe_coordinated_inputs
+from bms_tool.native_inline_monitor_transfer import (
+    ClockMonitorReview,
+    MonitorApply,
+    guard_network_commands,
+    review,
+    validate_review,
+)
+from bms_tool.native_inputs import archive
+
+from .test_controller_application import encoded, native_record
+from .test_native_applications import native_link as native_link  # noqa: F401
+from .test_native_inline_monitor import ROOT, fixture, observation_peer
+
+SCHEDULE = "multi-state-value,40"
+MODE = "multi-state-value,41"
+OPTIONS = dict(scheduled_reissue_object=SCHEDULE, auto_reissue_object=MODE)
+
+
+def original():
+    files = fixture()
+    image = MoiIdentity(files[3])
+    rows = [image.data[x["offset"] : x["end_offset"]] for x in image.records]
+    for num, label in [(40, "OCC-SCHEDULE"), (41, "SYSTEM-MODE")]:
+        attrs = {
+            75: ObjectIdentifier((19, num)),
+            32527: CharacterString(f"{ROOT}.19_{num}"),
+            2390: CharacterString(label),
+            3807: Boolean(True),
+            2567: Boolean(True),
+            3365: Enumerated(6960 + num),
+        }
+        rows.append(native_record(528, num, [(pid, encoded(v)) for pid, v in attrs.items()]))
+    return {**files, 3: archive(image, rows)}
+
+
+def array(priority=16, value=6):
+    values = [PriorityValue(null=()) for _ in range(16)]
+    if priority:
+        values[priority - 1] = PriorityValue(unsigned=value)
+    return PriorityArray(values)
+
+
+def point(mode):
+    state = 6 if mode else 2
+    return {
+        "object-name": "SYSTEM-MODE" if mode else "OCC-SCHEDULE",
+        "state-text": ["Cool", "Heat", "Fan", "Flush", "Purge", "Auto"]
+        if mode
+        else ["Occupied", "UnOccupied"],
+        "out-of-service": False,
+        "reliability": 0,
+        "priority-array": array(16 if mode else 15, state),
+        "present-value": state,
+        "relinquish-default": state,
+    }
+
+
+def read_only():
+    identity = {"device": "device,200", "firmware-revision": "6.2.2.6"}
+    source = {SCHEDULE: point(False), MODE: point(True)}
+
+    async def read(session, oid, pid):
+        return source[oid][pid]
+
+    async def who(session, device):
+        assert device == identity["device"]
+        return identity.copy(), None
+
+    return source, SimpleNamespace(identity=who, path=SimpleNamespace(_read=read)), identity
+
+
+async def test_handoff_needs_distinct_local_inputs_and_auto_fallback():
+    files = original()
+    source, native, identity = read_only()
+    options = SimpleNamespace(**OPTIONS)
+    await guard_network_commands(native, None, identity, files, ROOT, options)
+    for update in [
+        {"scheduled_reissue_object": None},
+        {"scheduled_reissue_object": MODE},
+        {"auto_reissue_object": SCHEDULE},
+        {"auto_reissue_object": "multi-state-value,53"},
+        {"sample_register": True},
+        {"window_probe": "airflow-edge"},
+        {"auto_reissue_object": None},
+    ]:
+        with pytest.raises(ValueError):
+            await guard_network_commands(
+                native, None, identity, files, ROOT, SimpleNamespace(**{**OPTIONS, **update})
+            )
+    identity["firmware-revision"] = "6.2.0.1054"
+    with pytest.raises(ValueError):
+        await guard_network_commands(native, None, identity, files, ROOT, options)
+    for k, v in [
+        ("state-text", ["Auto"]),
+        ("state-text", [*["Empty"] * 5, "Flush"]),
+        ("present-value", 1),
+        ("relinquish-default", 1),
+        ("out-of-service", True),
+        ("reliability", 1),
+        ("priority-array", array(16, 5)),
+        ("priority-array", array(15)),
+        ("priority-array", list(array())[:15]),
+        ("priority-array", array(0)),
+    ]:
+        target = source[MODE]
+        keep = target[k]
+        target[k] = v
+        with pytest.raises(ValueError):
+            await check_auto(native, None, MODE, "SYSTEM-MODE", target["priority-array"])
+        target[k] = keep
+    changed = array()
+    changed[7] = PriorityValue(unsigned=6)
+    with pytest.raises(ValueError):
+        await check_auto(native, None, MODE, "SYSTEM-MODE", changed)
+
+
+async def test_report_requires_identity_and_does_not_equate_a_default_with_a_command():
+    source, native, identity = read_only()
+    intent = {"identity": identity.copy(), **OPTIONS}
+    assert (await observe_coordinated_inputs(native, None, intent))["status"] == "present"
+    source[MODE]["priority-array"] = array(0)
+    source[SCHEDULE]["priority-array"] = array(9, 2)
+    out = await observe_coordinated_inputs(native, None, intent)
+    assert [r["status"] for r in out["inputs"]] == ["changed", "cleared"]
+    assert out["read_only"] and out["status"] == "owner-check-required"
+    source[MODE]["present-value"] = 2
+    out = await observe_coordinated_inputs(native, None, intent)
+    assert out["inputs"][1]["status"] == "changed"
+    identity["firmware-revision"] = "other"
+    out = await observe_coordinated_inputs(native, None, intent)
+    assert out["status"] == "unconfirmed" and not out["inputs"]
+    source[MODE]["priority-array"] = []
+    assert (await observe_coordinated_inputs(native, None, intent))["status"] == "unconfirmed"
+
+
+def peer_sources(peer):
+    observation_peer(peer, "", firmware="6.2.2.6")
+    peer.files = original()
+    delegate = peer.do_ReadPropertyRequest
+    peer.extra_command = False
+
+    async def read(self, request):
+        obj = request.objectIdentifier
+        key = str(obj)
+        if key not in (SCHEDULE, MODE):
+            return await delegate(request)
+        mode = key == MODE
+        data = point(mode)
+        priorities = data["priority-array"]
+        if ("state", "end-restore") in self.events:
+            priorities = array(0)
+        elif self.extra_command and mode:
+            priorities[12] = PriorityValue(unsigned=6)
+        atom = {
+            77: CharacterString(data["object-name"]),
+            110: ArrayOf(CharacterString)([CharacterString(x) for x in data["state-text"]]),
+            81: Boolean(False),
+            103: Enumerated(0),
+            85: Unsigned(data["present-value"]),
+            104: Unsigned(data["relinquish-default"]),
+            87: priorities,
+        }[int(request.propertyIdentifier)]
+        await self.response(
+            ReadPropertyACK(
+                context=request,
+                objectIdentifier=obj,
+                propertyIdentifier=request.propertyIdentifier,
+                propertyValue=Any(atom),
+            )
+        )
+
+    peer.do_ReadPropertyRequest = MethodType(read, peer)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_udp_second_release_handoff_is_bound_and_observed(native_link, changed):
+    peer, _, _, service, target = native_link
+    peer_sources(peer)
+    cap = await service.capture(**target, operation_id="paired-clock-source")
+    options = ClockMonitorReview(
+        **target,
+        **OPTIONS,
+        capture_id=cap["id"],
+        snapshot_sha256=cap["snapshot_evidence_sha256"],
+        first_instance=100,
+        operation_id="paired-clock-review",
+    )
+    plan = await review(service, options)
+    assert plan["scheduled_reissue_object"] == SCHEDULE and plan["auto_reissue_object"] == MODE
+    body = {k: v for k, v in plan.items() if k not in ("token", "review_sha256")}
+    with pytest.raises(ValueError, match="review has changed"):
+        validate_review(
+            {
+                "body": body,
+                "digest": seal(body),
+                "options": options.model_copy(update={"auto_reissue_object": None}),
+            }
+        )
+    peer.extra_command = changed
+    result = await service.apply_reviewed(
+        MonitorApply(
+            operation_id="paired-clock-apply",
+            token=plan["token"],
+            review_sha256=plan["review_sha256"],
+            monitor_confirmed=True,
+            application_transfer_confirmed=True,
+        ),
+        default_edit=False,
+        inline_kind="inline-monitor",
+    )
+    assert not result["pending"]
+    if changed:
+        assert result["result"]["status"] == "not_sent"
+        assert ("state", "start-restore") not in peer.events
+        assert "SYSTEM-MODE" in str(result["result"]["errors"]) or "Auto input" in str(
+            result["result"]["errors"]
+        )
+    else:
+        assert result["result"]["status"] == "verified"
+        assert result["intent"]["auto_reissue_object"] == MODE
+        report = result["result"]["diagnostic_execution"]["network_inputs"]
+        assert report["read_only"] and report["status"] == "owner-check-required"
+        assert [r["status"] for r in report["inputs"]] == ["cleared", "cleared"]
+        assert peer.events.count(("state", "start-restore")) == 1
