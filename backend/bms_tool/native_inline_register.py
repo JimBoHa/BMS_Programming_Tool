@@ -92,9 +92,8 @@ def verify_clock_activity(app, expected):
         raise ValueError("The serialized timing activity does not connect its input to its output.")
 
 
-def append_clock_register(
-    app, root, add, first, clock_source, *, airflow_source=None, pulse_timer=None
-):
+def primitive_factory(app, root, add):
+    """Replicate only exact two-input layouts and their declared, typed ports."""
     children = defaultdict(list)
     read = app.reader.scalar
     for item in app.records:
@@ -111,7 +110,10 @@ def append_clock_register(
         return fields
 
     def primitive(kind, label, defaults):
-        _, record, ports = released_prototype("ge" if kind == "equal" else kind, [(app, children)])
+        # The two-operand addition and subtraction layouts are identical on 62/62.
+        # Derive the sum from a subtraction even if the source contains only N-way adds.
+        layout = {"equal": "ge", "add": "sub"}.get(kind, kind)
+        _, record, ports = released_prototype(layout, [(app, children)])
         cid = record["class_id"]
         if 3184 not in record["properties"]:
             raise ValueError("The sampling register requires a declared connection port list.")
@@ -124,6 +126,9 @@ def append_clock_register(
             # Both comparisons use the same release-62 block class and typed pins.
             fields[3670] = encoded(Enumerated(30))
             fields[518] = encoded(Enumerated(5))
+        elif kind == "add":
+            fields[3670] = encoded(Enumerated(41))
+            fields[518] = encoded(Enumerated(14))
         parent, _ = add(cid, cid, root, fields, member=True)
         created = {}
         for number, port in ports.items():
@@ -136,6 +141,14 @@ def append_clock_register(
             fields[3113] = encoded(data_type(defaults.get(number, False if typ == 5 else 0.0)))
             _, created[number] = add(port["class_id"], typ, parent, fields)
         return created[85]
+
+    return primitive
+
+
+def append_clock_register(
+    app, root, add, first, clock_source, *, airflow_source=None, pulse_timer=None
+):
+    primitive = primitive_factory(app, root, add)
 
     # The timer gates the register independently of the sampled signal.
     gate = primitive("ge", "Register high half of countdown", {50084: 30.0})

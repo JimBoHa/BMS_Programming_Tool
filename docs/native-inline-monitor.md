@@ -111,6 +111,61 @@ direct witness over both halves of the countdown to check signal propagation
 through the Activity. Readback also checks the nested drawing, declared port
 types and execution order. Existing receipts replay their recorded layout.
 
+## Isolating timer, sample and startup problems
+
+Use the same backup, review, apply and readback endpoints with the optional
+`window_probe` field. Omit it to reproduce the original clock and register
+receipts. Window tests require a proportional inline application on the
+6.2.0.1054 profile. They cannot be combined with `sample_register`. The basic
+6.2.2.6 check keeps its existing restrictions.
+
+| Selection | Calculation added to the existing controller program | Independent check |
+| --- | --- | --- |
+| `airflow-edge` | Track airflow during one second and hold the preceding second's final reading. | Compare both tracks with the source through a change in flow. |
+| `clock-30` | Feed a known, repeating countdown into 30 addressed registers and a balanced sum. | After a full minute, compare the mean to the last 30 integer phases. |
+| `airflow-30` | Feed the captured airflow into the same register bank. | Compare the mean to 30 consecutive, independently timed CFM readings. |
+
+The clock rolls from 1 to 0 to 59. A reload value of 60 represents phase 0.
+Revision 2 uses alternating even and odd tracks. The open track follows
+changes in the current second. The other track supplies one stable value
+from the completed second. A Last Value clock witness can already equal
+the new clock by the time a comparison executes. The sampler no longer
+relies on seeing a momentary difference. Existing receipts can still
+reconstruct the earlier drawing.
+
+For a stable phase `s` after warm-up, expect a sample of `(s + 1) % 60`
+and a mean of `sum((s + i) % 60 for i in range(1, 31)) / 30`. Read the downstream clock
+witness before and after the sample and mean. Discard a read spanning two
+seconds. Check data quality, rollover and repeated executions within a second.
+Include a period with no engineering reads. A stationary pickup cannot prove
+sampling of a changing signal. A timing gap invalidates the comparison until
+another full fresh interval has been observed.
+
+Each trial reports object identifiers and sizes under
+`compilation.window_probe`. The review and final preflight count the pins
+and blocks against the live controller allocation and read available object
+memory. This fixed test keeps a flat drawing of at most 200 members, 1,800
+records and 5,500 root record bytes. It uses at most 85% of the reported
+identifier table. These are bounds on the diagnostic supported here. They do
+not establish a controller loader limit or guarantee startup.
+
+Check network commands before each interruption. The default window review
+refuses active inputs. For a coordinated restart, the optional
+`scheduled_reissue_object` must be the exact captured `OCC-SCHEDULE` input
+with Unoccupied at priority 15, the same current and fallback value, and no
+other active inputs. Arrange to restore that command with its owner first.
+Changing the default or entering the identifier cannot create a schedule.
+This diagnostic never writes to the schedule or any priority. Compare all
+slots after both installation and restoration, including when the effective
+occupancy value appears unchanged.
+
+Use the verified source to restore the original between tests. On a lost reply
+or a controller reporting no application, keep the pending receipt and follow
+[startup readback](native-application-transfer.md#checking-an-acknowledged-program-after-a-failed-start)
+before considering another transfer. The diagnostic does not drive any
+previously connected logic or qualify a valve control change. In particular,
+its unfilled or stale register bank must never be used as an airflow permissive.
+
 ## Reviewing the inline reheat sequence offline
 
 The full reheat program is an engineering draft for matching 6.2 applications.

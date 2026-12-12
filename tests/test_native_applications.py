@@ -6,6 +6,7 @@ import gc
 import socket
 import time
 from contextlib import ExitStack
+from functools import lru_cache
 from types import SimpleNamespace
 
 import pytest
@@ -83,6 +84,10 @@ class NativePeer(Application):
         self.restore_ready_at = 0
         self.restore_delay = 0.02
         self.application_capacity = 131072
+        # Per-peer cache, keyed by every received byte. Large fixture images
+        # can be decoded before the timed UDP exchange. A different payload
+        # always goes through the complete parser.
+        self.decode_image = lru_cache(maxsize=2)(MoiIdentity)
 
     async def do_ReadPropertyRequest(self, request):
         prop = str(request.propertyIdentifier)
@@ -181,9 +186,10 @@ class NativePeer(Application):
         elif state == "end-restore":
             assert self.restore
             self.files[3] = bytes(self.stage)
-            self.instance = MoiIdentity(self.files[3]).instance
+            restored = self.decode_image(self.files[3])
+            self.instance = restored.instance
             if self.mode != "ignore-name":
-                self.metadata["object-name"] = MoiIdentity(self.files[3]).summary()["name"]
+                self.metadata["object-name"] = restored.summary()["name"]
             self.restore = False
             if self.mode == "not-operational":
                 self.metadata["system-status"] = 2

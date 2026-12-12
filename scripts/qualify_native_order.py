@@ -36,6 +36,7 @@ BACKEND = [
     "native_inline_heat",
     "native_inline_heat_transfer",
     "native_inline_monitor",
+    "native_window_observation",
     "native_inline_phase",
     "native_inline_sequence",
     "native_root_layout_62",
@@ -55,7 +56,7 @@ BROWSER = [
     "change-ledger",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 603
+BACKEND_CASES = 618
 BROWSER_CASES = 539
 PREFILL_CASES = 6
 
