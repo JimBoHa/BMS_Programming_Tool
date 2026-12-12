@@ -234,6 +234,38 @@ signal quality. It stops on a changed target, missing signal or unreliable
 reply. A successful check covers the diagnostic only. It cannot prove duct
 airflow or valve movement.
 
+### Reading retained samples on a slower route
+
+The default observation uses direct reads. If network delays skip seconds,
+select `"method": "registers"` on the same `inline-monitor/observe` request.
+This read-only method permits up to 480 requests or seven minutes of sampling,
+whichever comes first. It can stop sooner when the evidence is conclusive.
+The controller must accept a 480-byte APDU. No timer or trend configuration
+is written.
+
+For either full window the service takes the 30 register addresses from the
+verified drawing. Beginning with the second request, each read also asks for
+the last known register and the next three positions in countdown order.
+Each value and its reliability travel in the same reply as the bracketing
+clock readings. Only matching brackets shorter than one second contribute
+samples. The other readings still constrain the elapsed time. All brackets
+must fit a single advancing clock. A gap in polling or a read taking longer
+than 2.5 seconds invalidates the run.
+
+The service distinguishes successive uses of each register by elapsed second.
+It compares new readings with any existing observation for that same second.
+It never interpolates missing flow or repeats an earlier value to fill a gap.
+An airflow mean needs 30 individually observed seconds. A full window also
+requires all 30 register positions and at least 30 overlapping observations,
+alongside the phase, rollover, repeat, changing input and ten-mean checks.
+The small track-only monitor has no history registers. On that drawing the
+method extends the direct check to cover more clock cycles.
+
+The journal rechecks the actual addresses and calculations when it opens the
+result. A later incomplete or unsuccessful observation supersedes an earlier
+pass. The review for a grouped observation still requires successful returns
+to the original application.
+
 ## Testing a grouped observation
 
 Use the native application API for this separate commissioning step. The

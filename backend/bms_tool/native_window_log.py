@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
+from . import native_window_registers as retained
 from .application_store import PROFILE, checked, encoded, evidence, identifier, utc
 from .moi_identity import seal
 from .native_window_evidence import compare_trace
@@ -83,7 +84,7 @@ def latest(storage, intent, selectors):
         <= now
         or wrapper["receipt_id"] != intent["id"]
         or check["receipt_id"] != intent["id"]
-        or check["profile"] != "native-completed-second-readback/1"
+        or check["profile"] not in ("native-completed-second-readback/1", retained.PROFILE)
         or check["identity"] != intent["identity"]
         or check["target"] != intent["target"]
         or check["evidence_sha256"] != digest
@@ -93,7 +94,15 @@ def latest(storage, intent, selectors):
         or not check["last_restore_time"]
         or check["selectors"] != selectors
         or check["comparison"]["status"] != "matched"
-        or compare_trace(mode, check["observations"]) != check["comparison"]
     ):
         raise ValueError("The latest sampling evidence is expired, inconsistent or inconclusive.")
+    if check["profile"] == retained.PROFILE:
+        registers = retained.slots(intent["compilation"])
+        if check.get("registers") != registers:
+            raise ValueError("The retained register addresses have changed.")
+        computed = retained.compare(mode, check["observations"], selectors, registers)
+    else:
+        computed = compare_trace(mode, check["observations"])
+    if computed != check["comparison"]:
+        raise ValueError("The latest sampling evidence is inconsistent with the measured values.")
     return check

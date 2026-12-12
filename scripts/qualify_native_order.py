@@ -41,6 +41,7 @@ BACKEND = [
     "native_compact_window",
     "native_window_evidence",
     "native_window_log",
+    "native_window_registers",
     "native_inline_phase",
     "native_inline_sequence",
     "inline_builtin_primitives",
@@ -64,7 +65,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 696
+BACKEND_CASES = 712
 BROWSER_CASES = 542
 PREFILL_CASES = 6
 

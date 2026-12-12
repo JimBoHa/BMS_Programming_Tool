@@ -468,6 +468,9 @@ The grouped inline exporter preserves the native record hierarchy, the original
 record order and the trailing root drawing. The grouped observation API can
 stage the completed-second drawing after both full sampling trials and their
 verified returns on the same program. It preserves existing valve connections.
+The optional retained-register read can verify individual completed samples
+when a slow network prevents observing every second directly. It requires
+the same controller, an exact running drawing and a complete observed window.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.
