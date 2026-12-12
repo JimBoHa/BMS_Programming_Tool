@@ -617,8 +617,12 @@ def create_app(state_dir=None, *, operation_power=None):
 
     native_applications = None
 
-    def instance_activity_guard():
-        if native_applications is not None and native_applications.has_pending():
+    def instance_activity_guard(*, returning_monitor=None):
+        if native_applications is not None and (
+            native_applications.has_other_pending(returning_monitor)
+            if returning_monitor is not None
+            else native_applications.has_pending()
+        ):
             raise ValueError(
                 "Resolve the retained native application transfer before another engineering change."
             )

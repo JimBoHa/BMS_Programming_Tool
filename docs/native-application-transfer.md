@@ -58,6 +58,39 @@ pending receipt, or show that the airflow calculation works. Use **Read back
 application** to check the same receipt again after storage has updated. This
 check never resets a counter or repeats a download.
 
+### Return a diagnostic clock to its original application
+
+For a basic proportional clock trial on a supported 1630 running 6.2.2.6,
+an operator can request a narrowly scoped return while the elapsed counter
+remains unresolved. First use **Read back application**. The latest readback
+must show the exact running trial, a clock that advances and a zero saved
+counter whose two live readings agree with both applications. Any coordinated
+network commands must be present again. A different input priority, missing
+identity, changed saved data, stalled clock or second pending station blocks
+the return.
+
+1. Submit the original route and receipt ID to
+   `POST /api/bacnet/controller/native-application/inline-monitor/return/review`.
+   The only source is the receipt's own verified pre-transfer backup.
+   Check the application digest, live operating values, calculated parameters,
+   incoming commands and the counter discrepancy in the review. Check the
+   serving equipment and command owners independently.
+2. Return once with the unused token and review digest at
+   `POST /api/bacnet/controller/native-application/inline-monitor/return/apply`.
+   Confirm the original return, unresolved counter and application transfer.
+   This operation takes a new backup and can interrupt control. The journal
+   reserves its one attempt before any restore request. A failure or lost
+   acknowledgement requires readback. Never replay the operation.
+3. Verify the application and inputs after restart. A `returned_image` with
+   an unresolved counter keeps the original receipt pending. Only the normal
+   verification path can establish `recovered_original`. Check incoming priorities
+   separately with their owners. A matching local fallback does not prove the
+   supervisor reissued a command. The return never writes point values.
+
+This recovery is available through the local service API. The original receipt,
+including the unsuccessful verification, stays available for inspection. The
+operation accepts no replacement file, target, point value or arbitrary edit.
+
 ## Backup and verification effects
 
 **Read application backup** and **Read back application and instance/name** use
