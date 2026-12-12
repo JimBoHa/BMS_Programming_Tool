@@ -1753,6 +1753,12 @@ class NativeApplications(
                 result.update(system_status=status, operational=status == 0)
                 if status == 0:
                     result["status"] = "verified"
+                    if inline_operation or snapshot_restore:
+                        # A reconciliation bypasses finish(). Later sampling
+                        # checks must still bind it to this exact transfer.
+                        result.update(
+                            receipt_id=intent["id"], intent_sha256=intent["evidence_sha256"]
+                        )
                     if not program_edit:
                         self.instances._forget_old_address(session)
                 else:
@@ -2592,6 +2598,14 @@ def native_application_router(service):
     @router.post("/inline-monitor/return/apply")
     async def apply_monitor_return(body: ReturnApply):
         return await apply_return(service, body)
+
+    @router.post("/installed/elapsed/review")
+    async def review_installed_elapsed(body: checkpoint.InstalledReview):
+        return await checkpoint.review(service, body)
+
+    @router.post("/installed/elapsed/apply")
+    async def apply_installed_elapsed(body: checkpoint.CheckpointApply):
+        return await checkpoint.apply(service, body, installed=True)
 
     @router.post("/inline-monitor/return/elapsed/review")
     async def review_elapsed_checkpoint(body: checkpoint.CheckpointReview):

@@ -185,6 +185,31 @@ on each device.
    discrepancy calls for readback and investigation. Never repeat the write.
    Retain the pre-transfer backup and receipt even if the counter later matches.
 
+### Save the existing elapsed time on the installed program
+
+An FX-PCV1630-0 running 6.2.2.6 can return the exact new application and the
+original positive elapsed seconds while its saved counter reads zero.
+The application receipt stays pending. The following workflow applies only
+to an acknowledged inline installation or retained application restore.
+
+1. Read the pending receipt back. Compare independent captures against the
+   same receipt and reconstructed application. Confirm a single affected
+   elapsed-time property, the same positive pre-transfer saved value and an
+   inactive, healthy, uncommanded binary value. A returned original uses the
+   separate clock-return procedure above.
+2. POST the same target, receipt ID and new operation ID to
+   `/api/bacnet/controller/native-application/installed/elapsed/review`.
+   Check that `image` is `installed`. Confirm the exact point, seconds and
+   history in the preview. A command or reset invalidates it.
+3. POST the one-use token, review digest and a new operation ID to
+   `/api/bacnet/controller/native-application/installed/elapsed/apply` with
+   `same_elapsed_seconds_confirmed=true`. The service checks the full backup
+   again and reserves one write on the original receipt.
+4. Check the fresh files, history and operational status. Only the four
+   elapsed-time bytes and their checksum may change. A verified result
+   preserves the installed application and the original receipt history.
+   An inconclusive result requires readback. Do not repeat the write.
+
 ## Backup and verification effects
 
 **Read application backup** and **Read back application and instance/name** use
