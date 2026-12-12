@@ -98,6 +98,9 @@ async def test_second_release_signed_window_and_original_recovery(native_link, m
     install_budget_peer(peer)
     files = peer.files.copy()
     original, _ = ParameterApplication(files[3], files[11], files[12]).compile()
+    expected, _ = compile_monitor(files, 2020, compact_window=True, window_probe=mode)
+    for image in (original, expected):
+        peer.decode_image(image)
     cap = await service.capture(**target, operation_id="snapshot-before-window")
     source = dict(
         capture_id=cap["id"],
@@ -146,7 +149,8 @@ async def test_second_release_signed_window_and_original_recovery(native_link, m
     assert outcome["status"] == "verified", outcome["errors"]
     assert not outcome["preservation"]["runtime_sampling_verified"]
     assert outcome["diagnostic_execution"]["network_inputs"]["status"] == "owner-check-required"
-    expected, _ = compile_monitor(files, 2020, compact_window=True, window_probe=mode)
+    assert peer.files[3] == expected
+    assert peer.decode_image.cache_info().misses == 2
     assert MoiIdentity(peer.files[3]).data == MoiIdentity(expected).data
     restore = await service.preview_snapshot_restore(
         **target,
@@ -163,3 +167,5 @@ async def test_second_release_signed_window_and_original_recovery(native_link, m
     )
     assert returned["result"]["status"] == "verified", returned["result"]
     assert MoiIdentity(peer.files[3]).data == MoiIdentity(original).data
+    assert peer.files[3] == original
+    assert peer.decode_image.cache_info().misses == 2
