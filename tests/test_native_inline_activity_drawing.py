@@ -92,6 +92,8 @@ def test_identifier_comparison_tracks_types_repeated_declarations_and_untyped_re
     ("model", "sampling", "purpose", "root_layout"),
     [
         ("FX-PCV1630-0", "clock-edge", "control", True),
+        ("MS-VMA1630-0", "completed-second", "control", False),
+        ("FX-PCV1630-0", "completed-second", "observe", True),
         ("MS-VMA1630-0", "clock-edge", "observe", True),
         ("FX-PCV1630-0", "paired", "observe", False),
         ("MS-VMA1630-0", "paired", "control", False),
@@ -337,6 +339,7 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
     archive = NativeBackupRecords(service.storage).source(selector)
     assert archive["inline_draft_profile"] == "native-inline-local-program-draft/1"
     assert archive["inline_edge_sampling"] is True
+    assert archive["inline_completed_second_sampling"] is True
     assert archive["inline_positioned_activities"] is True
     assert archive["inline_ordered_activities"] is True
     assert archive["inline_identifier_counts"] is True
@@ -450,6 +453,25 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
             sha(edge_file.content) == edge["compilation"]["candidate_sha256"] != sha(copied.content)
         )
         assert edge["compilation"]["new_avs"] == report["compilation"]["new_avs"]
+        completed_options = {**options, "sampling": "completed-second"}
+        changed = await client.post(
+            base + "/export", json={**completed_options, "review_sha256": edge["review_sha256"]}
+        )
+        assert changed.status_code == 422
+        completed = (
+            (await client.post(base + "/review", json=completed_options)).raise_for_status().json()
+        )
+        assert completed["sampling"] == "completed-second"
+        assert completed["review_sha256"] != edge["review_sha256"]
+        assert not completed["production_transfer_qualified"]
+        completed_file = await client.post(
+            base + "/export",
+            json={**completed_options, "review_sha256": completed["review_sha256"]},
+        )
+        assert completed_file.status_code == 200
+        assert sha(completed_file.content) == completed["compilation"]["candidate_sha256"]
+        assert sha(completed_file.content) != sha(edge_file.content)
+        assert completed["compilation"]["new_avs"] == edge["compilation"]["new_avs"]
         assert (
             await client.post(base + "/review", json={**options, "purpose": "unknown"})
         ).status_code == 422

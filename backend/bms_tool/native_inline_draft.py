@@ -13,7 +13,11 @@ from .moi_application import MAX_SOURCE
 from .moi_identity import MoiIdentity, seal, sha
 from .native_inline_monitor import MODELS, sources
 from .native_inline_monitor_transfer import MonitorReview
-from .native_inline_sequence_62 import EdgeTimedInlineSequenceCompiler, LegacyInlineSequenceCompiler
+from .native_inline_sequence_62 import (
+    CompletedSecondInlineCompiler,
+    EdgeTimedInlineSequenceCompiler,
+    LegacyInlineSequenceCompiler,
+)
 from .native_parameter_qualification import qualify_parameter_additions
 from .native_snapshot_restore import Hash, Identifier, require_restore_source
 
@@ -55,6 +59,7 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
     compilers = {
         "paired": LegacyInlineSequenceCompiler,
         "clock-edge": EdgeTimedInlineSequenceCompiler,
+        "completed-second": CompletedSecondInlineCompiler,
     }
     if sampling not in compilers:
         raise ValueError("Unknown inline sampling method.")
@@ -82,7 +87,7 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
         "production_transfer_qualified": False,
     }
     # Preserve the exact bytes and review digest for existing paired-clock drafts.
-    if sampling == "clock-edge":
+    if sampling != "paired":
         review["sampling"] = sampling
     if built_in:
         review["primitive_catalogue"] = primitives.VERSION
@@ -97,7 +102,7 @@ class RetainedDraft(MonitorReview):
     layout: Literal["activities", "positioned-activities", "ordered-activities", "flat"] = (
         "activities"
     )
-    sampling: Literal["paired", "clock-edge"] = "paired"
+    sampling: Literal["paired", "clock-edge", "completed-second"] = "paired"
     include_identifier_counts: StrictBool = False
 
     @model_validator(mode="after")

@@ -167,6 +167,38 @@ test("review and save a grouped native control draft with the field connection c
   expect(prior.compilation.candidate_sha256).not.toBe(
     r.compilation.candidate_sha256,
   );
+  const sampler = panel.getByRole("combobox", { name: "Airflow sampling" });
+  await sampler.focus();
+  await expect(sampler).toBeFocused();
+  await sampler.selectOption("completed-second");
+  await expect(panel.getByText(/Uses the last airflow reading/)).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: "Save reviewed program file" }),
+  ).toHaveCount(0);
+  const completedReview = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/inline-sequence/draft/review") &&
+      response.request().method() === "POST",
+  );
+  await panel
+    .getByRole("button", { name: "Review local program", exact: true })
+    .click();
+  const completed = await (await completedReview).json();
+  expect(completed.sampling).toBe("completed-second");
+  expect(completed.controller_queries).toBe(false);
+  expect(completed.production_transfer_qualified).toBe(false);
+  expect(completed.compilation.candidate_sha256).not.toBe(
+    prior.compilation.candidate_sha256,
+  );
+  await sampler.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("completed-second.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await sampler.scrollIntoViewIfNeeded();
+  await expect(sampler).toBeInViewport();
+  await page.screenshot({
+    path: testInfo.outputPath("completed-second-mobile.png"),
+  });
+  await page.setViewportSize(desktop);
   await expect(
     panel.getByRole("button", {
       name: "Save reviewed program file",

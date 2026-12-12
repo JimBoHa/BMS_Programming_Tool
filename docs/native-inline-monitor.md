@@ -148,7 +148,22 @@ When the capture has a root position table, Studio places the new settings and a
 
 For a controller capture that offers **Airflow sampling**, **One sample per clock change** records the measured flow when the one-second countdown changes. Other input updates during the same second retain that sample. Two alternating retriggerable timers track how recently the clock moved. An expired timer, an out-of-order clock or a bad airflow measurement restarts the 30-second proof period. If a long interruption ends at the same countdown value, the first fresh sample arrives on the following clock change. The discharge limit and the low-flow threshold remain adjustable in both drawings. [Johnson Controls timer behavior](https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/Controller-Tool-Help/13.1/Logic/Timing/Timer)
 
-To reproduce a previously reviewed file, select its original sampling method and layout. Changing either requires a new review. The CLI selects the single-clock method with `--sampling clock-edge` and uses paired clocks when the option is omitted.
+**Last reading each second** records airflow on two alternating tracks. During
+each second one track follows the input and the other holds the previous
+second’s final reading. The mean uses the 30 most recent completed seconds.
+This method does not need the previous-execution block to retain an earlier
+countdown value. On controllers where both clock values already agree when the
+drawing runs, a clock-change comparison can leave the sample unchanged.
+
+In a local draft, choose **Observe existing controls** first. Check both tracks,
+the completed sample and the mean through a minute rollover before considering
+valve control. A matching file and a changing countdown alone cannot establish
+that a particular controller runs the sampling logic.
+
+To reproduce a previously reviewed file, select its original sampling method
+and layout. Changing either requires a new review. The CLI accepts
+`--sampling completed-second` and `--sampling clock-edge`. Omitting the option
+selects paired clocks.
 
 Choose **Review local program**, then **Save reviewed program file** to save a native MOI. This workflow needs no network connection. The local comparison covers graph connectivity, order, port assignments and original records. Controller startup, I/O behavior and interlock response require separate field qualification.
 
