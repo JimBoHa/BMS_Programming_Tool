@@ -63,6 +63,7 @@ from .native_connection_transfer import (
     validate_connection_evidence,
     verify_connection_preservation,
 )
+from .native_counter_readback import SavedCounterMismatch, inspect_elapsed
 from .native_default_batch import BatchPreview
 from .native_default_batch_evidence import BatchEvidenceExport, NativeDefaultBatchEvidence
 from .native_default_batch_recovery import NativeDefaultBatchRecovery
@@ -1756,6 +1757,25 @@ class NativeApplications(
                 result["error"] = (
                     "Device identity changed, but application bytes do not match the transmitted application."
                 )
+        except SavedCounterMismatch as exc:
+            result["error"] = str(exc)
+            if (
+                identity == intent["identity"]
+                and result.get("native_sha256") == intent["native_payload_sha256"]
+                and result.get("operational")
+                and backup.get("source_identity_matches")
+            ):
+                check = await inspect_elapsed(self, session, intent, files, exc.change)
+                if check is not None:
+                    result["counter_readback"] = check
+                    if (
+                        check["status"] == "live_matches_application"
+                        and inline_operation is inline_monitor
+                        and intent["compilation"].get("root_layout_version") == 2
+                    ):
+                        result["diagnostic_execution"] = await inline_monitor.observe_execution(
+                            self, session, intent
+                        )
         except (ValueError, TimeoutError, OSError) as exc:
             result["error"] = (str(exc) or "Application readback timed out.")[:512]
         return result

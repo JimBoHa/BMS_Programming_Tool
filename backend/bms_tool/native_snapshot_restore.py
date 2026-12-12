@@ -13,6 +13,7 @@ from .models import StrictModel
 from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
 from .native_backup_records import BackupInspectionSource, NativeBackupRecords
+from .native_counter_readback import SavedCounterMismatch
 from .native_parameter_qualification import qualify_parameter_additions
 from .native_runtime_io import effective_source, retained_cv_identity
 
@@ -633,13 +634,17 @@ def qualify_restore_counters(after, counters):
         for change in counters:
             previous, value = change["application_value"], change["current_saved_value"]
             if (
-                (change["class"], change["instance"], change["property"]) not in selectors
-                or not all(type(v) is int and 0 <= v <= 4294967295 for v in (previous, value))
-                or value < previous
+                change["class"],
+                change["instance"],
+                change["property"],
+            ) not in selectors or not all(
+                type(v) is int and 0 <= v <= 4294967295 for v in (previous, value)
             ):
                 raise ValueError(
                     "A restored saved value differs beyond qualified advancing runtime counters."
                 )
+            if value < previous:
+                raise SavedCounterMismatch(change)
 
 
 def verify_restore(storage, intent, after):

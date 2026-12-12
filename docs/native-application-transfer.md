@@ -41,6 +41,23 @@ unresolved durable receipt. Use **Read back application and instance**; do not
 resend the operation or assume an automatic rollback. The app retains the
 original bytes and transfer evidence across restarts.
 
+### When a saved elapsed-time counter goes backwards
+
+During an inline trial or a retained-image restore, a lower saved elapsed time
+can leave the transfer pending even when the controller runs the exact reviewed
+application. For a uniquely identified binary object, the receipt's
+`counter_readback` compares the application, saved storage and live BACnet
+Elapsed Active Time in seconds. The service checks the controller identity and
+operational state around two point reads. Both reads must agree and pass the
+object identifier, name, service and reliability checks. A changing counter or
+failed check yields `unconfirmed`.
+
+An exact live match can also support an independent clock observation on a
+diagnostic application. It does not certify the saved counter, clear the
+pending receipt, or show that the airflow calculation works. Use **Read back
+application** to check the same receipt again after storage has updated. This
+check never resets a counter or repeats a download.
+
 ## Backup and verification effects
 
 **Read application backup** and **Read back application and instance/name** use
