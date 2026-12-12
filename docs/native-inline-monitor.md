@@ -234,6 +234,49 @@ signal quality. It stops on a changed target, missing signal or unreliable
 reply. A successful check covers the diagnostic only. It cannot prove duct
 airflow or valve movement.
 
+## Testing a grouped observation
+
+Use the native application API for this separate commissioning step. The
+original application continues to drive the equipment after startup.
+Transferring the observation interrupts controller operation and can clear
+supervisory commands. Preserve the original backup and arrange for the
+existing owners to restore any cleared schedule or mode priorities.
+
+1. Review, apply and verify a full `clock-30` diagnostic. Call
+   `inline-monitor/observe` and inspect the comparison. Return the controller
+   to that diagnostic's original capture and verify the return. Repeat these
+   steps with `airflow-30` on the same effective program.
+2. Capture the original again. Use `inline-sequence/draft/review` with
+   `prototype_source=built-in`, `purpose=observe`, `layout=ordered-activities`,
+   `sampling=completed-second` and `include_identifier_counts=true`. Inspect the
+   drawing, limits, original control connections and proposed identifiers.
+3. POST the target, operation ID, capture ID, snapshot hash, first instance,
+   `draft_review_sha256`, `clock_receipt` and `flow_receipt` to
+   `inline-sequence/grouped/review`. Include any explicitly coordinated
+   schedule and Auto input identifiers. Inspect projected memory use and
+   live values before proceeding.
+4. POST the one-use token, review hash, a new operation ID and explicit
+   `grouped_observation_confirmed` and `application_transfer_confirmed`
+   flags to `inline-sequence/grouped/apply`. Check the receipt, running
+   application, saved settings and command priorities. Resolve an uncertain
+   outcome through readback before any further transfer.
+
+Studio records each attempted observation in its private local database.
+A failed or incomplete check leaves the previous result in the history and
+prevents it from qualifying a new transfer. Both latest results must match
+within 24 hours. Studio independently recomputes the comparisons. This API
+does not accept a client-supplied trace. The two trials and their recoveries
+must be the most recent four transfers for the target.
+
+The historical comparison allows the flow module's calculated autocalibration
+offset to vary. Every new review and its fresh backup must still agree.
+The controller must have room for the entire drawing, including each port.
+The review rejects projected identifier use above 85% and an increase in
+expanded file bytes that equals or exceeds reported free object memory.
+These are screening checks. Verify startup and the running calculations
+separately on each supported controller. This operation cannot connect a
+new heat command to an output.
+
 ## Reviewing the inline reheat sequence offline
 
 The full reheat program is an engineering draft for matching 6.2 applications.
@@ -297,3 +340,50 @@ of the original application. Object count and compressed archive size alone
 cannot establish that an application will execute. Johnson Controls describes
 separate BACnet and controller object limits and recommends simulation above
 85% of system capacity. [System Capacity Indicator](https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/Controller-Tool-Help/16.0.1/User-Interface/User-Interface-Concepts/Status-Bar/System-Capacity-Indicator)
+
+### Reviewing a grouped inline reheat program
+
+In **Program → Native backup defaults**, select the retained controller backup and choose **Inspect retained native backup**. Supported inline valve programs show **Draft an inline reheat program**. Choose **BMS Tool built-in blocks** to prepare a drawing from the selected backup alone on MS-VMA1630-0 and FX-PCV1630-0 firmware 6.2.0.1054 or 6.2.2.6 using native format 62/62. BMS Tool takes suitable blocks from the target first and supplies missing blocks from its versioned library. You can also select a verified archive from the same model, firmware and vendor.
+
+Choose **Observe existing controls** to keep the captured valve connections, or **Control the heating valve** to connect the protected valve command in the local copy. The exposed settings start at 30 CFM for the 30-second airflow window and 125 °F for the discharge limit. The compiler preserves the captured valve output type and its physical bindings.
+
+**Grouped Activities** keeps the two adjustable settings on the root drawing and puts the calculation and sample registers in subdrawings. Review shows the root size, record count and number of signal connections traced through the typed ports. **Single root drawing** uses the existing flat layout. Changing the source, purpose, layout or first instance requires a new review.
+
+When the capture has a root position table, Studio places the new settings and activities in separate grid slots with clearance around the original blocks. Existing coordinates and display flags are preserved. Choose **Grouped Activities (previous layout)** to reproduce a file reviewed with the earlier placement.
+
+For a controller capture that offers **Airflow sampling**, **One sample per clock change** records the measured flow when the one-second countdown changes. Other input updates during the same second retain that sample. Two alternating retriggerable timers track how recently the clock moved. An expired timer, an out-of-order clock or a bad airflow measurement restarts the 30-second proof period. If a long interruption ends at the same countdown value, the first fresh sample arrives on the following clock change. The discharge limit and the low-flow threshold remain adjustable in both drawings. [Johnson Controls timer behavior](https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/Controller-Tool-Help/13.1/Logic/Timing/Timer)
+
+**Last reading each second** records airflow on two alternating tracks. During
+each second one track follows the input and the other holds the previous
+second’s final reading. The mean uses the 30 most recent completed seconds.
+This method does not need the previous-execution block to retain an earlier
+countdown value. On controllers where both clock values already agree when the
+drawing runs, a clock-change comparison can leave the sample unchanged.
+
+In a local draft, choose **Observe existing controls** first. Check both tracks,
+the completed sample and the mean through a minute rollover before considering
+valve control. A matching file and a changing countdown alone cannot establish
+that a particular controller runs the sampling logic.
+
+To reproduce a previously reviewed file, select its original sampling method
+and layout. Changing either requires a new review. The CLI accepts
+`--sampling completed-second` and `--sampling clock-edge`. Omitting the option
+selects paired clocks.
+
+Choose **Review local program**, then **Save reviewed program file** to save a native MOI. This workflow needs no network connection. The local comparison covers graph connectivity, order, port assignments and original records. Controller startup, I/O behavior and interlock response require separate field qualification.
+
+Open **Object identifiers in the program files** to compare the original capture and the reviewed image. Each distinct, explicitly typed BACnet Object Identifier counts once. The comparison shows additions, removals, repeated declarations and records without a typed identifier. Both files can be examined offline. The controller supplies its own table usage and operating status during commissioning.
+
+The command line accepts a native application, its static and dynamic parameter files and the matching logic-block archive.
+
+```sh
+bms-tool inline-reheat-draft --application program.bin --static static.bin \
+  --dynamic saved.bin --prototype library.bin --first-instance 3000000 \
+  --purpose control --layout ordered-activities
+```
+
+Use `--built-in-blocks` in place of `--prototype library.bin` to build with the bundled definitions. Repeat the command with the returned `--review-sha256` and a new `--output` filename to save the exact reviewed copy. The review identifies the library version and fingerprint. A change of source requires a new review. The command checks the native model and format in the supplied files. The capture-based interface additionally verifies the recorded firmware and vendor. Controller restart and operational qualification are separate commissioning steps.
+
+For new grouped reviews, Studio writes each generated Activity before its ports and blocks and keeps its descendants together. It checks every record against the reviewed content after reopening the file. The original records retain their relative order and the root drawing footer stays at the end. The record-order check covers file structure. A restart and live sequence readback on the target firmware establish controller operation.
+
+New CLI reviews use `--layout ordered-activities` by default. Previously reviewed files can still be reproduced with `--layout activities` or `--layout positioned-activities`. Exporting an older sealed CLI review that omitted the layout also reproduces its original file.

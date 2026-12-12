@@ -1,0 +1,364 @@
+import { useEffect, useRef, useState } from "react";
+import { api, download } from "./api";
+import { randomUUID } from "./browserCrypto";
+import { controllerKey } from "./workflow";
+import type { SnapshotRestoreArchive } from "./nativeSnapshotRestoreContract";
+
+type Row = Record<string, any>;
+const profile = "native-inline-local-program-draft/1";
+const base = "/bacnet/controller/native-application/inline-sequence/draft";
+
+const idMetrics = {
+  distinct: "Distinct identifiers",
+  additional_declarations: "Repeated declarations",
+  records_without_typed_identifier: "Records without a typed identifier",
+};
+function validIdentifierCounts(counts: Row | undefined) {
+  const integer = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
+  return (
+    counts &&
+    [counts.original, counts.proposed].every((image) =>
+      Object.keys(idMetrics).every((key) => integer(image?.[key])),
+    ) &&
+    integer(counts.added) &&
+    integer(counts.removed) &&
+    counts.removed <= counts.original.distinct &&
+    counts.added <= counts.proposed.distinct &&
+    counts.original.distinct + counts.added - counts.removed ===
+      counts.proposed.distinct
+  );
+}
+
+export function NativeInlineDraft({
+  source,
+  sources,
+  edgeSampling,
+  completedSampling,
+  catalogue,
+  identifierCounts = false,
+  groupedLayout = "activities",
+}: {
+  source: SnapshotRestoreArchive;
+  sources: Row[];
+  edgeSampling?: boolean;
+  completedSampling?: boolean;
+  catalogue?: string;
+  identifierCounts?: boolean;
+  groupedLayout?: "activities" | "positioned-activities" | "ordered-activities";
+}) {
+  const candidates = sources.filter(
+    (row) =>
+      row.source_identity_matches &&
+      row.identity &&
+      ["model-name", "firmware-revision", "vendor-identifier"].every(
+        (k) => row.identity[k] === source.identity[k],
+      ),
+  );
+  const [donorId, setDonor] = useState(
+    catalogue ? "built-in" : source.capture_id,
+  );
+  const [purpose, setPurpose] = useState("observe");
+  const [layout, setLayout] = useState<string>(groupedLayout);
+  const [sampling, setSampling] = useState(
+    edgeSampling ? "clock-edge" : "paired",
+  );
+  const [first, setFirst] = useState("3000000");
+  const [review, setReview] = useState<Row | null>(null);
+  const [pendingSelection, setPendingSelection] = useState<string | null>(null);
+  const pendingRef = useRef<string | null>(null);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const epoch = useRef(0);
+  const alive = useRef(true);
+  const donor = candidates.find((x) => x.id === donorId);
+  const builtIn = donorId === "built-in" && Boolean(catalogue);
+  const current = useRef("");
+  const selection = JSON.stringify([
+    source.capture_id,
+    source.snapshot_sha256,
+    builtIn ? catalogue : null,
+    donor?.id,
+    donor?.evidence_sha256,
+    controllerKey(source.target),
+    purpose,
+    layout,
+    sampling,
+    first,
+    identifierCounts,
+  ]);
+  if (current.current !== selection) {
+    current.current = selection;
+    epoch.current++;
+  }
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      epoch.current++;
+    };
+  }, []);
+  const working = pendingSelection === selection;
+  const applicable = review?.selection === selection ? review : null;
+  const valid =
+    /^\d+$/.test(first) &&
+    Number(first) >= 1 &&
+    Number(first) <= 4194302 &&
+    (builtIn || Boolean(donor));
+  function reset(change: () => void) {
+    epoch.current++;
+    setReview(null);
+    setError("");
+    setMessage("");
+    pendingRef.current = null;
+    setPendingSelection(null);
+    change();
+  }
+  async function run() {
+    if (pendingRef.current === selection || !valid) return;
+    const ticket = ++epoch.current;
+    const active = () =>
+      alive.current &&
+      epoch.current === ticket &&
+      current.current === selection;
+    const request = {
+      ...source.target,
+      operation_id: randomUUID(),
+      capture_id: source.capture_id,
+      snapshot_sha256: source.snapshot_sha256,
+      ...(builtIn
+        ? { prototype_source: "built-in" }
+        : {
+            prototype_capture_id: donor!.id,
+            prototype_sha256: donor!.evidence_sha256,
+          }),
+      first_instance: Number(first),
+      purpose,
+      layout,
+      ...(identifierCounts ? { include_identifier_counts: true } : {}),
+      ...(sampling !== "paired" ? { sampling } : {}),
+    };
+    pendingRef.current = selection;
+    setPendingSelection(selection);
+    setError("");
+    setMessage("");
+    try {
+      if (applicable) {
+        const saved = await download(
+          base + "/export",
+          { ...request, review_sha256: applicable.review_sha256 },
+          "inline-reheat-" + purpose + ".moi",
+          active,
+        );
+        if (active() && saved)
+          setMessage("Saved the reviewed local program file.");
+      } else {
+        const r = await api(base + "/review", request);
+        if (!active()) return;
+        if (
+          r.profile !== profile ||
+          r.snapshot_sha256 !== source.snapshot_sha256 ||
+          r.capture_id !== source.capture_id ||
+          (builtIn
+            ? r.primitive_catalogue !== catalogue ||
+              r.prototype_capture_id !== undefined ||
+              r.prototype_snapshot_sha256 !== undefined ||
+              !/^[0-9a-f]{64}$/.test(r.prototype_sha256)
+            : r.prototype_capture_id !== donor!.id ||
+              r.prototype_snapshot_sha256 !== donor!.evidence_sha256 ||
+              r.primitive_catalogue !== undefined) ||
+          !r.target ||
+          controllerKey(r.target) !== controllerKey(source.target) ||
+          r.purpose !== purpose ||
+          r.layout !== layout ||
+          (r.sampling ?? "paired") !== sampling ||
+          r.controller_queries !== false ||
+          r.production_transfer_qualified !== false ||
+          !/^[0-9a-f]{64}$/.test(r.review_sha256) ||
+          !/^[0-9a-f]{64}$/.test(r.compilation?.candidate_sha256) ||
+          !Number.isSafeInteger(r.compilation?.root_members) ||
+          (identifierCounts && !validIdentifierCounts(r.identifier_counts)) ||
+          (layout !== "flat" &&
+            r.compilation?.activity_layout?.flattened_schedule_verified !==
+              true)
+        )
+          throw new Error(
+            "The returned draft does not match this archive and selection.",
+          );
+        setReview({ ...r, selection });
+      }
+    } catch (failure) {
+      if (active()) setError(String(failure));
+    } finally {
+      if (active()) {
+        pendingRef.current = null;
+        setPendingSelection(null);
+      }
+    }
+  }
+  const details = applicable?.compilation;
+  return (
+    <details className="native-compiler-source">
+      <summary>Draft an inline reheat program</summary>
+      <p>
+        Build a local program file from the selected archive. The airflow window
+        is 30 seconds. The valve lockout starts at 30 CFM and the discharge
+        limit starts at 125 °F.
+      </p>
+      {!builtIn && !donor && (
+        <p role="status">
+          Select a verified logic block source captured from the same model and
+          firmware.
+        </p>
+      )}
+      <fieldset>
+        <legend>Draft settings</legend>
+        {edgeSampling && (
+          <label>
+            Airflow sampling
+            <select
+              aria-label="Airflow sampling"
+              value={sampling}
+              onChange={(e) => reset(() => setSampling(e.target.value))}
+            >
+              <option value="clock-edge">One sample per clock change</option>
+              {completedSampling && (
+                <option value="completed-second">
+                  Last reading each second
+                </option>
+              )}
+              <option value="paired">Existing paired-clock drawing</option>
+            </select>
+            {sampling === "completed-second" && (
+              <small>
+                Uses the last airflow reading from each of the previous 30
+                seconds. Verify the sampler on the controller before using it to
+                control heat.
+              </small>
+            )}
+          </label>
+        )}
+        <label>
+          Logic block source
+          <select
+            aria-label="Logic block source"
+            value={donorId}
+            onChange={(e) => reset(() => setDonor(e.target.value))}
+          >
+            {catalogue && (
+              <option value="built-in">BMS Tool built-in blocks</option>
+            )}
+            {candidates.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.identity["object-name"]} ·{" "}
+                {new Date(c.captured_at).toLocaleString()}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Program purpose
+          <select
+            aria-label="Program purpose"
+            value={purpose}
+            onChange={(e) => reset(() => setPurpose(e.target.value))}
+          >
+            <option value="observe">Observe existing controls</option>
+            <option value="control">Control the heating valve</option>
+          </select>
+        </label>
+        <label>
+          Drawing layout
+          <select
+            aria-label="Drawing layout"
+            value={layout}
+            onChange={(e) => reset(() => setLayout(e.target.value))}
+          >
+            <option value={groupedLayout}>Grouped Activities</option>
+            {groupedLayout === "ordered-activities" && (
+              <option value="positioned-activities">
+                Earlier grouped file order
+              </option>
+            )}
+            {groupedLayout !== "activities" && (
+              <option value="activities">
+                Grouped Activities (previous layout)
+              </option>
+            )}
+            <option value="flat">Single root drawing</option>
+          </select>
+        </label>
+        <label>
+          First new object instance
+          <input
+            aria-label="First new object instance"
+            type="number"
+            min="1"
+            max="4194302"
+            step="1"
+            value={first}
+            onChange={(e) => reset(() => setFirst(e.target.value))}
+          />
+        </label>
+      </fieldset>
+      {details && (
+        <p role="status">
+          {details.root_members} root blocks · {details.added_records} added
+          records
+          {details.activity_layout && (
+            <>
+              {" "}
+              · {details.activity_layout.activities_added} Activities ·{" "}
+              {details.activity_layout.signal_connections_traced} verified
+              signal connections
+            </>
+          )}
+          .{" "}
+          {purpose === "observe"
+            ? "The existing valve wiring is preserved."
+            : "The draft connects the valve to the protected heat command."}
+        </p>
+      )}
+      {identifierCounts && applicable && (
+        <details>
+          <summary>Object identifiers in the program files</summary>
+          <table aria-label="Program object identifier counts">
+            <thead>
+              <tr>
+                <th scope="col">Measure</th>
+                <th scope="col">Original</th>
+                <th scope="col">Reviewed program</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(idMetrics).map(([key, label]) => (
+                <tr key={key}>
+                  <th scope="row">{label}</th>
+                  <td>{applicable.identifier_counts.original[key]}</td>
+                  <td>{applicable.identifier_counts.proposed[key]}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p>
+            The revision adds {applicable.identifier_counts.added} distinct
+            identifiers and removes {applicable.identifier_counts.removed}.
+            Running table usage and startup require a controller check.
+          </p>
+        </details>
+      )}
+      <button
+        type="button"
+        disabled={!valid || working}
+        onClick={() => void run()}
+      >
+        {working
+          ? "Working…"
+          : applicable
+            ? "Save reviewed program file"
+            : "Review local program"}
+      </button>
+      {message && <p role="status">{message}</p>}
+      {error && <p role="alert">{error}</p>}
+    </details>
+  );
+}

@@ -8,6 +8,8 @@ on:
       - 'backend/bms_tool/native_snapshot_restore*.py'
       - 'backend/bms_tool/native_execution_order.py'
       - 'backend/bms_tool/native_inline*.py'
+      - 'backend/bms_tool/native_window*.py'
+      - 'backend/bms_tool/application_store.py'
       - 'backend/bms_tool/native_root_layout.py'
       - 'backend/bms_tool/native_applications.py'
       - 'backend/bms_tool/change_ledger.py'
@@ -15,12 +17,16 @@ on:
       - 'tests/test_native_snapshot_restore*.py'
       - 'tests/test_native_execution_order.py'
       - 'tests/test_native_inline*.py'
+      - 'tests/test_native_window*.py'
+      - 'tests/test_inline_builtin_primitives.py'
       - 'tests/test_native_root_layout_62.py'
       - 'web/src/NativeOrder*.tsx'
       - 'web/src/NativeSnapshotRestore*.tsx'
       - 'web/src/nativeSnapshotRestore*.ts'
       - 'web/src/native-snapshot-restore.css'
       - 'web/src/NativeBackupInspection.tsx'
+      - 'web/src/NativeInlineDraft.tsx'
+      - 'web/tests/native-inline-draft.spec.ts'
       - 'web/src/NativeExecutionOrder.tsx'
       - 'web/src/nativeOrder*.ts'
       - 'web/src/ChangeLedgerPanel.tsx'
@@ -41,10 +47,9 @@ jobs:
   qualification:
     name: native-order (${{ matrix.mode }}, ${{ matrix.browser }})
     runs-on: ubuntu-24.04
-    # Retained-image cases add real authored restores and recovery boundaries.
-    # Keep existing per-test deadlines and the 45-minute aggregate allocation.
-    # The expanded source/installed cohort declares 3,370 executions.
-    timeout-minutes: 45
+    # Both Chromium jobs also run the complete authored backend transfer group.
+    # Allow time for the additional round trips without changing test deadlines.
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
