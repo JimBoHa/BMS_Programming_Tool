@@ -365,6 +365,38 @@ def test_actual_runtime_observations_gate_valve_activation(change, reason):
         validate_samples([{**r, **change} for r in rows])
 
 
+@pytest.mark.parametrize(
+    "values",
+    [
+        list(range(38)),
+        [(59 - 2 * i) % 60 for i in range(38)],
+        [59.5 - i for i in range(38)],
+        [(59 - i - (4 if 12 <= i <= 24 else 0)) % 60 for i in range(38)],
+    ],
+)
+def test_varied_clock_readings_must_follow_elapsed_countdown(values):
+    from bms_tool.native_inline_activation import validate_samples
+
+    rows = [{**r, "clock_witness": value} for r, value in zip(observations(), values, strict=True)]
+    with pytest.raises(ValueError, match="clock"):
+        validate_samples(rows)
+
+
+def test_countdown_rollover_with_bracketed_observation_latency():
+    from bms_tool.native_inline_activation import validate_samples
+
+    rows = [
+        {
+            **r,
+            "clock_witness": (4 - i) % 60,
+            "requested": i,
+            "time": i + (0.8 if i % 2 else 0.1),
+        }
+        for i, r in enumerate(observations())
+    ]
+    assert validate_samples(rows)["countdown_seconds"] == len(rows) - 1
+
+
 def test_observed_mean_must_match_the_window_after_an_airflow_step():
     from bms_tool.native_inline_activation import validate_samples
 
