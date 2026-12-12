@@ -1,0 +1,118 @@
+"""Keep both sampling trials, grouped observation, and valve activation separate."""
+
+import pytest
+from bms_tool import native_inline_draft as draft
+from bms_tool import native_inline_grouped_valve as valve
+from bms_tool import native_snapshot_restore as restore
+from bms_tool.moi_identity import MoiIdentity
+
+from .test_native_applications import native_link as native_link  # noqa: F401
+from .test_native_inline_grouped import FIRST, capture, installed, joined, original
+from .test_native_inline_grouped_readback import check_receipt
+
+
+def drafts(files):
+    return [
+        draft.compile_draft(files, None, FIRST, purpose, "ordered-activities", "completed-second")
+        for purpose in ("observe", "control")
+    ]
+
+
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+def test_configure_only_the_reviewed_destinations(model):
+    files = joined(model)
+    (obs, _), (active, review) = drafts(files)
+    current = {**files, 3: obs}
+    code, report = valve.connect(current, obs, active, review["compilation"])
+    assert report["controls_outputs"] and not report["field_execution_verified"]
+    assert len(report["added_objects"]) == 1 and len(report["connections"]) == 2
+    assert MoiIdentity(code).data == MoiIdentity(active).data
+    with pytest.raises(ValueError, match="differs"):
+        valve.connect(files, obs, active, review["compilation"])
+    with pytest.raises(ValueError, match="record delta"):
+        valve.connect(current, obs, obs, review["compilation"])
+    graph = review["compilation"]
+    graph["control_edges"][0]["before"] = [0, 0, 0, 0]
+    with pytest.raises(ValueError, match="destinations"):
+        valve.connect(current, obs, active, graph)
+
+
+async def test_grouped_activation_requires_receipt_and_recent_healthy_proof(
+    native_link, monkeypatch
+):
+    peer, _, _, service, target = native_link
+    result, source, baseline = await installed(native_link, monkeypatch)
+    peer.grouped_settings = {
+        x["object"]: name for name, x in result["intent"]["compilation"]["new_avs"].items()
+    }
+    assert set(peer.grouped_settings.values()) == {"VLV-LOCKOUT-CFM", "MAX-DA-T"}
+    expected, review = draft.from_captures(
+        service,
+        draft.RetainedDraft(
+            **target,
+            **source,
+            operation_id="control-local-program",
+            first_instance=FIRST,
+            prototype_source="built-in",
+            layout="ordered-activities",
+            sampling="completed-second",
+            purpose="control",
+            include_identifier_counts=True,
+        ),
+    )
+    old = peer.files.copy()
+    source2 = await capture(service, target, "pre-valve")
+    options = valve.ValveReview(
+        **target,
+        **source2,
+        operation_id="valve-test-review",
+        observation_receipt_id=result["intent"]["id"],
+        observation_sha256="0" * 64,
+        control_draft_sha256=review["review_sha256"],
+    )
+    with pytest.raises(ValueError, match="latest"):
+        await valve.review(service, options)
+
+    async def activate(proof, tick):
+        mark = len(peer.events)
+        peer.budget[1292] = len(MoiIdentity(old[3]).records) + 31
+        with pytest.raises(ValueError, match="latest matching"):
+            await valve.review(service, options)
+        use = options.model_copy(update={"observation_sha256": proof["evidence_sha256"]})
+        tick.restarted = True
+        with pytest.raises(ValueError, match="restarted"):
+            await valve.review(service, use)
+        tick.restarted = False
+        peer.changed_priority = True
+        with pytest.raises(ValueError, match="clear active network input commands"):
+            await valve.review(service, use)
+        peer.changed_priority = False
+        plan = await valve.review(service, use)
+        assert (
+            plan["compilation"]["controls_outputs"] and plan["live_review"]["confirmed_absent"] == 1
+        )
+        assert ("state", "start-restore") not in peer.events[mark:] and old == peer.files
+        peer.decode_image(expected)
+        req = valve.ValveApply(
+            operation_id="apply-valve-test",
+            token=plan["token"],
+            review_sha256=plan["review_sha256"],
+            application_transfer_confirmed=True,
+            valve_connection_confirmed=True,
+        )
+        receipt = await service.apply_reviewed(req, default_edit=False, inline_kind=valve.KIND)
+        assert not receipt["pending"] and receipt["result"]["status"] == "verified", receipt[
+            "result"
+        ]
+        assert receipt["result"]["preservation"]["controls_outputs"]
+        assert not receipt["result"]["preservation"]["runtime_valve_response_verified"]
+        assert MoiIdentity(peer.files[3]).data == MoiIdentity(expected).data
+        assert valve.reconstruct(service, receipt["intent"]) == peer.files[3]
+        with pytest.raises(ValueError, match="confirmed receipt"):
+            valve.reconstruct(service, {**receipt["intent"], "payload_sha256": "0" * 64})
+        with pytest.raises(ValueError, match="latest grouped"):
+            valve.binding(service, use, result["intent"]["identity"])
+
+    await check_receipt(peer, service, target, monkeypatch, result, after_proof=activate)
+    assert restore.merged(peer.files)[1].data == MoiIdentity(expected).data
+    await original(service, peer, target, "active", source, baseline)
