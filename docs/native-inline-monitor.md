@@ -138,7 +138,7 @@ separate BACnet and controller object limits and recommends simulation above
 
 ### Reviewing a grouped inline reheat program
 
-In **Program → Native backup defaults**, select the retained controller backup and choose **Inspect retained native backup**. Supported inline valve programs show **Draft an inline reheat program**. Select the archive that supplies the logic blocks. Both captures must have verified identities and the same model, firmware and vendor.
+In **Program → Native backup defaults**, select the retained controller backup and choose **Inspect retained native backup**. Supported inline valve programs show **Draft an inline reheat program**. Choose **BMS Tool built-in blocks** to prepare a drawing from the selected backup alone on MS-VMA1630-0 and FX-PCV1630-0 firmware 6.2.0.1054 or 6.2.2.6 using native format 62/62. BMS Tool takes suitable blocks from the target first and supplies missing blocks from its versioned library. You can also select a verified archive from the same model, firmware and vendor.
 
 Choose **Observe existing controls** to keep the captured valve connections, or **Control the heating valve** to connect the protected valve command in the local copy. The exposed settings start at 30 CFM for the 30-second airflow window and 125 °F for the discharge limit. The compiler preserves the captured valve output type and its physical bindings.
 
@@ -162,7 +162,7 @@ bms-tool inline-reheat-draft --application program.bin --static static.bin \
   --purpose control --layout ordered-activities
 ```
 
-Repeat the command with the returned `--review-sha256` and a new `--output` filename to save the exact reviewed copy. The command checks the native model and format in the supplied files. The capture-based interface additionally verifies the recorded firmware and vendor.
+Use `--built-in-blocks` in place of `--prototype library.bin` to build with the bundled definitions. Repeat the command with the returned `--review-sha256` and a new `--output` filename to save the exact reviewed copy. The review identifies the library version and fingerprint. A change of source requires a new review. The command checks the native model and format in the supplied files. The capture-based interface additionally verifies the recorded firmware and vendor. Controller restart and operational qualification are separate commissioning steps.
 
 For new grouped reviews, Studio writes each generated Activity before its ports and blocks and keeps its descendants together. It checks every record against the reviewed content after reopening the file. The original records retain their relative order and the root drawing footer stays at the end. The record-order check covers file structure. A restart and live sequence readback on the target firmware establish controller operation.
 

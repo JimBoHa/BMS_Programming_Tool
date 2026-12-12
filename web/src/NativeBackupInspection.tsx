@@ -188,6 +188,11 @@ export function NativeBackupInspection({
               source={source as SnapshotRestoreArchive}
               sources={sources}
               edgeSampling={source.inline_edge_sampling === true}
+              catalogue={
+                source.inline_primitive_catalogue === "inline-primitives-62/1"
+                  ? source.inline_primitive_catalogue
+                  : undefined
+              }
               identifierCounts={source.inline_identifier_counts === true}
               groupedLayout={
                 source.inline_ordered_activities === true

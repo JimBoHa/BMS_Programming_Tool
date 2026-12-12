@@ -123,6 +123,8 @@ class NativeBackupRecords:
             report["inline_positioned_activities"] = True
             report["inline_ordered_activities"] = True
             report["inline_identifier_counts"] = True
+            if native_inline_draft.primitives.supports(snapshot["identity"]):
+                report["inline_primitive_catalogue"] = native_inline_draft.primitives.VERSION
         return report
 
     def capabilities(self, request):

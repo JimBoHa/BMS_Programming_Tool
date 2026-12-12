@@ -33,8 +33,15 @@ def main():
     inline = sub.add_parser(
         "inline-reheat-draft", help="Review and save an offline inline reheat program"
     )
-    for name in ("application", "static", "dynamic", "prototype"):
+    for name in ("application", "static", "dynamic"):
         inline.add_argument("--" + name, type=Path, required=True)
+    blocks = inline.add_mutually_exclusive_group(required=True)
+    blocks.add_argument(
+        "--prototype", type=Path, help="Read block templates from a matching application."
+    )
+    blocks.add_argument(
+        "--built-in-blocks", action="store_true", help="Use the built-in release-62 draft library."
+    )
     inline.add_argument("--first-instance", type=int, required=True)
     inline.add_argument("--purpose", choices=("observe", "control"), default="observe")
     inline.add_argument(
