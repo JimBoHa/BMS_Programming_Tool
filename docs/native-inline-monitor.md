@@ -329,6 +329,30 @@ These are screening checks. Verify startup and the running calculations
 separately on each supported controller. This operation cannot connect a
 new heat command to an output.
 
+### Checking the proposed valve before connection
+
+After a verified grouped observation transfer, POST the same target, a new
+operation ID and the grouped receipt ID to `inline-sequence/grouped/observe`.
+This is a local service operation. Keep the route available throughout the
+test. Studio checks the controller identity, operating conditions, restore
+time and complete running application before and after the observations.
+It reads no addresses supplied by the caller beyond the selected route.
+
+The first trace checks the elapsed clock, current and held readings, all
+30 sample registers and the independent rolling average. The next trace
+checks the history flag, limits, temperature, heat request, permission and
+proposed opening at each stable clock position. The actual valve output
+remains connected to the original application. Its current command can
+differ from the proposal.
+
+Review the counts of low-flow, taper, at-limit and positive-output readings.
+A zero count leaves that condition untested. A matched result covers only
+the conditions observed. Confirm pressure calibration and airflow separately
+with the serving equipment in known states. A calculated flow above the
+threshold alone cannot establish mechanical airflow. Repeat the observation
+after an interruption or inconclusive result. This operation cannot command
+the valve or authorize a transfer.
+
 ## Reviewing the inline reheat sequence offline
 
 The full reheat program is an engineering draft for matching 6.2 applications.

@@ -1,0 +1,367 @@
+"""Observe a grouped proportional drawing without changing its control connections."""
+
+import asyncio
+import math
+import time
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+
+from pydantic import Field
+
+from . import native_inline_activation as signals
+from . import native_inline_grouped as grouped
+from . import native_inline_monitor_transfer as monitor
+from . import native_window_log as log
+from . import native_window_observation as observation
+from . import native_window_registers as registers
+from .application_store import checked, utc
+from .device_details import DeviceDetailsRequest
+from .moi_identity import MoiIdentity, seal, sha
+from .native_snapshot_restore import Identifier
+from .property_evidence import PropertyEvidence
+
+PROFILE = "native-grouped-readback/1"
+
+
+class GroupedReadback(DeviceDetailsRequest):
+    operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+    receipt_id: Identifier
+
+
+def reviewed(native, options):
+    record = native.storage.receipt(options.receipt_id)
+    intent = record["intent"]
+    outcome = record.get("latest_readback") or record["result"] or {}
+    if (
+        record["pending"]
+        or intent["id"] != options.receipt_id
+        or intent["target"] != native.target(options)
+        or intent["identity"]["device"] != options.device
+        or intent["change_kind"] != grouped.KIND
+        or outcome.get("status") != "verified"
+        or outcome.get("receipt_id") != intent["id"]
+        or outcome.get("native_sha256") != intent["native_payload_sha256"]
+        or outcome.get("operational") is not True
+        or outcome.get("system_status") != 0
+        or outcome.get("preservation", {}).get("native_graph_verified") is not True
+        or outcome["preservation"].get("existing_control_connections_preserved") is not True
+        or outcome["preservation"].get("controls_outputs") is not False
+    ):
+        raise ValueError("Select this station's verified grouped observation receipt.")
+    return intent, grouped.reconstruct(native, intent)
+
+
+def selection(image, graph):
+    """Resolve actual blocks. Activity boundaries can repeat labels on port records."""
+    app = MoiIdentity(image)
+    runtime = graph["runtime"]
+    added = set(graph["added_objects"])
+    inventory = {}
+    for record in app.records:
+        cid = record["class_id"]
+        if cid not in (558, 559, 560, 561, 562, 570):
+            continue
+        address = app.reader.scalar(record, 75)
+        if address in added:
+            name = app.reader.scalar(record, 2390)
+            inventory.setdefault((cid, name), []).append(address)
+
+    def block(cid, label, key=None):
+        found = inventory.get((cid, "Inline " + label), [])
+        if len(found) != 1 or (key and found[0] != runtime[key]):
+            raise ValueError(f"Missing or ambiguous grouped signal for {label}.")
+        return found[0]
+
+    timer = [block(558, "elapsed time clock", "timer"), 1081]
+    mean = [block(562, "complete 30-second mean", "mean"), 85]
+    window = {
+        "clock": timer,
+        "phase": [block(562, "normalized second"), 85],
+        "odd": [block(560, "odd clock sector"), 85],
+        "even_track": [block(562, "even airflow"), 85],
+        "odd_track": [block(562, "odd airflow"), 85],
+        "sample": [block(562, "completed second"), 85],
+        "mean": mean,
+        "flow": [block(562, "valid flow or zero"), 85],
+        "closing_clock": timer,
+    }
+    inputs = graph["new_avs"]
+    control = {
+        "clock": timer,
+        "count": [block(562, "confirmed samples in complete window", "n_samples"), 85],
+        "ready": [block(558, "complete timed history", "ready"), 85],
+        "mean": mean,
+        "threshold": [inputs["VLV-LOCKOUT-CFM"]["object"], 85],
+        "limit": [inputs["MAX-DA-T"]["object"], 85],
+        "duct": [block(562, "usable discharge temp"), 85],
+        "permit": [block(559, "automatic heat permitted", "permit"), 85],
+        "demand": [block(562, "valid demand or zero"), 85],
+        "proposed_valve": [block(562, "protected valve command", "command"), 85],
+        "actual_valve": [graph["points"]["valve"], 85],
+        "closing_clock": timer,
+    }
+    samples = [block(562, f"airflow second {index:02d}") for index in range(30)]
+    signals_to_check = {addr for addr, pid in list(window.values()) + list(control.values())}
+    physical = graph["points"]["valve"]
+    if (
+        physical in added
+        or not (signals_to_check - {physical}).issubset(added)
+        or len(set(samples)) != 30
+        or set(samples).intersection(signals_to_check)
+        or len(signals_to_check) != len(window) + len(control) - 4
+        or graph["shadow"] is not True
+        or graph["old_wires_replaced"] != 0
+        or graph["controls_outputs"] is not False
+    ):
+        raise ValueError("Grouped signals must be distinct and preserve the actual valve.")
+    return {"window": window, "registers": samples, "control": control}
+
+
+def compare_control(rows, selectors):
+    """Check each stable controller observation against instantaneous protection limits."""
+    errors = Counter()
+    stable = 0
+    low = at_limit = taper = positive = unfilled = 0
+    previous = None
+    lower, upper = -math.inf, math.inf
+    elapsed = 0
+    previous_end = 0.0
+    last = None
+    waiting_since = None
+    reset_required = False
+    if len(rows) > 160:
+        raise ValueError("Too many guarded-output readings.")
+    for row in rows:
+        if set(row) != set(selectors) | {"requested", "received"}:
+            raise ValueError("An observation must include every selected signal.")
+        for k, v in row.items():
+            if k in ("ready", "permit"):
+                if type(v) is not bool:
+                    raise ValueError("Invalid permission or history flag.")
+            elif type(v) not in (int, float) or not math.isfinite(v):
+                raise ValueError("Invalid numeric observation.")
+        start, end = row["requested"], row["received"]
+        if (
+            not 0 <= previous_end <= start < end <= 125
+            or (previous_end and start - previous_end > 2.5)
+            or end - start > 2.5
+        ):
+            errors["observation_interruption"] += 1
+        previous_end = end
+        for value in (row["clock"], row["closing_clock"]):
+            phase = registers.countdown(value)
+            if previous is not None:
+                elapsed += (previous - phase) % 60
+            previous = phase
+            lower = max(lower, start - elapsed - 1)
+            upper = min(upper, end - elapsed)
+        if lower >= upper:
+            errors["clock_disagreement"] += 1
+        if row["clock"] != row["closing_clock"] or end - start >= 1:
+            # A transition during transmission can conceal a recovery.
+            reset_required = False
+            waiting_since = None
+            continue
+        stable += 1
+        valve = row["proposed_valve"]
+        mean = row["mean"]
+        headroom = row["limit"] - row["duct"]
+        cap = max(0.0, min(100.0, 10.0 * headroom))
+        if row["threshold"] != 30 or row["limit"] != 125:
+            errors["tuning_changed"] += 1
+        if (
+            row["count"] != (30 if row["ready"] else 0)
+            or mean < 0
+            or (not row["ready"] and mean != 0)
+        ):
+            errors["inconsistent_history"] += 1
+        if not (0 <= valve <= 100 and 0 <= row["actual_valve"] <= 100):
+            errors["output_range"] += 1
+        if row["permit"] and (not row["ready"] or mean < row["threshold"] or headroom <= 0):
+            errors["unsafe_permission"] += 1
+        if headroom <= 0:
+            reset_required = True
+        elif headroom >= 2:
+            reset_required = False
+        elif reset_required and row["permit"]:
+            errors["premature_recovery"] += 1
+        allowed = min(max(0.0, row["demand"]), cap) if row["permit"] else 0
+        if valve > allowed + 0.01:
+            errors["above_allowed"] += 1
+        if last:
+            step = elapsed - last[0]
+            if valve > last[1] + 5 * step + 0.01:
+                errors["opening_rate"] += 1
+        # An upper bound alone would accept a frozen valve at zero. Require
+        # progress under sustained permission with unsatisfied demand.
+        if allowed <= valve + 0.01 or (last and valve > last[1] + 0.01):
+            waiting_since = None
+        elif waiting_since is None:
+            waiting_since = elapsed
+        elif elapsed - waiting_since >= 3:
+            errors["no_response_to_demand"] += 1
+        last = (elapsed, valve)
+        unfilled += not row["ready"]
+        low += row["ready"] and mean < row["threshold"]
+        at_limit += headroom <= 0
+        taper += 0 < headroom < 10 and row["demand"] > cap and row["permit"]
+        positive += valve > 0.01
+    enough = elapsed >= 35 and stable >= 30 and previous_end >= 35 and stable > unfilled
+    return {
+        "status": "mismatch" if errors else "matched" if enough else "inconclusive",
+        "errors": dict(errors),
+        "stable_reads": stable,
+        "countdown_advance": elapsed,
+        "low_flow_reads": low,
+        "at_limit_reads": at_limit,
+        "taper_reads": taper,
+        "positive_proposals": positive,
+        "unfilled_reads": unfilled,
+    }
+
+
+def compare(signals, window, control):
+    means = registers.compare("airflow-30", window, signals["window"], signals["registers"])
+    outputs = compare_control(control, signals["control"])
+    states = {means["status"], outputs["status"]}
+    return {
+        "status": "mismatch"
+        if "mismatch" in states
+        else "matched"
+        if states == {"matched"}
+        else "inconclusive",
+        "window": means,
+        "proposed_output": outputs,
+    }
+
+
+async def identity(native, session, intent):
+    expected = intent["identity"]
+    device = expected["device"]
+    if (await native.identity(session, device))[0] != expected:
+        raise ValueError("The grouped drawing is running at a different controller.")
+    await monitor.operating_state(
+        native, session, expected, intent["compilation"], grouped_observation=True
+    )
+    stamp = await native.path._read(session, device, "last-restore-time")
+    restored = getattr(stamp, "dateTime", None)
+    if restored is None or restored.is_special:
+        raise ValueError("A specific grouped restore time is required.")
+    return str(stamp)
+
+
+async def control_trace(native, session, selection):
+    rows = []
+    start = time.monotonic()
+    for i in range(160):
+        requested = time.monotonic() - start
+        if requested >= 105:
+            break
+        row = await signals.sample(native, session, {"selectors": selection})
+        received = time.monotonic() - start
+        rows.append({"requested": requested, "received": received, **row})
+        if (
+            (i + 1) % 20 == 0
+            and received >= 40
+            and compare_control(rows, selection)["status"] != "inconclusive"
+        ):
+            break
+        await asyncio.sleep(max(0.15, 0.65 - (received - requested)))
+    return rows
+
+
+async def observe(native, options):
+    async with native.operation(options.operation_id, "verify-grouped-observation"):
+        native.available(options)
+        intent, image = reviewed(native, options)
+        selectors = selection(image, intent["compilation"])
+        attempt = log.begin(native.storage, intent["id"])
+        async with native.path._path(options) as session:
+            PropertyEvidence.pin(session, options.router)
+            restart = await identity(native, session, intent)
+            native.phase("compare-running-file")
+            limit = int(
+                await native.path._read(session, options.device, "max-apdu-length-accepted")
+            )
+            if not 480 <= limit <= 65535:
+                raise ValueError("Insufficient grouped read size.")
+
+            async def same_program():
+                stored = await native.files.read(session, 3, chunk=min(limit - 64, 384))
+                if sha(MoiIdentity(stored).data) != intent["native_payload_sha256"]:
+                    raise ValueError("Running program does not match the grouped receipt.")
+
+            await same_program()
+            started = utc()
+            native.phase("observe-sampling-window")
+            window = await observation.trace_registers(
+                native, session, "airflow-30", selectors["window"], selectors["registers"]
+            )
+            native.phase("observe-proposed-valve")
+            control = await control_trace(native, session, selectors["control"])
+            finished = utc()
+            await same_program()
+            if (
+                await identity(native, session, intent) != restart
+                or reviewed(native, options)[0] != intent
+            ):
+                raise ValueError("The original station, receipt or startup time changed.")
+            native.path._guard(session)
+        evidence = {
+            "profile": PROFILE,
+            "receipt_id": intent["id"],
+            "identity": intent["identity"],
+            "target": intent["target"],
+            "native_sha256": intent["native_payload_sha256"],
+            "last_restore_time": restart,
+            "read_only": True,
+            "controls_outputs": False,
+            "authorizes_transfer": False,
+            "selectors": selectors,
+            "started_at": started,
+            "finished_at": finished,
+            "window": window,
+            "control": control,
+            "comparison": compare(selectors, window, control),
+        }
+        proof = {**evidence, "evidence_sha256": seal(evidence)}
+        log.finish(native.storage, attempt, proof)
+        return proof
+
+
+def latest(native, intent, image):
+    with native.storage.store.connect() as db:
+        row = log._latest(db, intent["id"])
+    if not row or not row[1]:
+        raise ValueError("Complete the latest grouped observation before using its result.")
+    wrapper = checked(row[1])
+    proof = wrapper["window"]
+    started = datetime.fromisoformat(proof["started_at"])
+    finished = datetime.fromisoformat(proof["finished_at"])
+    now = datetime.now(UTC)
+    selectors = selection(image, intent["compilation"])
+    if (
+        wrapper["sequence"] != row[0]
+        or wrapper["receipt_id"] != intent["id"]
+        or proof["profile"] != PROFILE
+        or proof["receipt_id"] != intent["id"]
+        or not now - timedelta(hours=24)
+        <= started
+        < finished
+        <= datetime.fromisoformat(wrapper["collected_at"])
+        <= now
+        or proof["identity"] != intent["identity"]
+        or proof["target"] != intent["target"]
+        or proof["native_sha256"] != intent["native_payload_sha256"]
+        or proof["read_only"] is not True
+        or proof["controls_outputs"] is not False
+        or proof["authorizes_transfer"] is not False
+        or not proof["last_restore_time"]
+        or proof["selectors"] != selectors
+        or proof["comparison"]["status"] != "matched"
+        or proof["evidence_sha256"]
+        != seal({k: v for k, v in proof.items() if k != "evidence_sha256"})
+        or compare(selectors, proof["window"], proof["control"]) != proof["comparison"]
+    ):
+        raise ValueError("The latest grouped observation is incomplete, inconsistent or expired.")
+    return proof
