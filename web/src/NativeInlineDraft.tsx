@@ -33,6 +33,7 @@ export function NativeInlineDraft({
   source,
   sources,
   edgeSampling,
+  completedSampling,
   catalogue,
   identifierCounts = false,
   groupedLayout = "activities",
@@ -40,6 +41,7 @@ export function NativeInlineDraft({
   source: SnapshotRestoreArchive;
   sources: Row[];
   edgeSampling?: boolean;
+  completedSampling?: boolean;
   catalogue?: string;
   identifierCounts?: boolean;
   groupedLayout?: "activities" | "positioned-activities" | "ordered-activities";
@@ -133,7 +135,7 @@ export function NativeInlineDraft({
       purpose,
       layout,
       ...(identifierCounts ? { include_identifier_counts: true } : {}),
-      ...(sampling === "clock-edge" ? { sampling } : {}),
+      ...(sampling !== "paired" ? { sampling } : {}),
     };
     pendingRef.current = selection;
     setPendingSelection(selection);
@@ -219,8 +221,20 @@ export function NativeInlineDraft({
               onChange={(e) => reset(() => setSampling(e.target.value))}
             >
               <option value="clock-edge">One sample per clock change</option>
+              {completedSampling && (
+                <option value="completed-second">
+                  Last reading each second
+                </option>
+              )}
               <option value="paired">Existing paired-clock drawing</option>
             </select>
+            {sampling === "completed-second" && (
+              <small>
+                Uses the last airflow reading from each of the previous 30
+                seconds. Verify the sampler on the controller before using it to
+                control heat.
+              </small>
+            )}
           </label>
         )}
         <label>

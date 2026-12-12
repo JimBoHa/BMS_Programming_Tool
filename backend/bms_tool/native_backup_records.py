@@ -120,6 +120,7 @@ class NativeBackupRecords:
         if native_inline_draft.offered(snapshot, files[3]):
             report["inline_draft_profile"] = native_inline_draft.PROFILE
             report["inline_edge_sampling"] = True
+            report["inline_completed_second_sampling"] = True
             report["inline_positioned_activities"] = True
             report["inline_ordered_activities"] = True
             report["inline_identifier_counts"] = True

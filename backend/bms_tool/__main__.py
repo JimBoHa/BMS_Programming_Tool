@@ -49,7 +49,9 @@ def main():
         choices=("flat", "activities", "positioned-activities", "ordered-activities"),
         help="Defaults to the grouped, parent-first native record order for new reviews.",
     )
-    inline.add_argument("--sampling", choices=("paired", "clock-edge"), default="paired")
+    inline.add_argument(
+        "--sampling", choices=("paired", "clock-edge", "completed-second"), default="paired"
+    )
     inline.add_argument("--output", type=Path)
     inline.add_argument("--review-sha256")
     for name in ("validate", "simulate", "export", "caf"):

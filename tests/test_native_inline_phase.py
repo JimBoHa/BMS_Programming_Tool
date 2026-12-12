@@ -14,6 +14,7 @@ from bms_tool.native_inline_sequence import (
     InlineSequenceCompiler,
 )
 from bms_tool.native_inline_sequence_62 import (
+    CompletedSecondInlineCompiler,
     EdgeTimedInlineSequenceCompiler,
     LegacyInlineSequenceCompiler,
 )
@@ -22,11 +23,15 @@ from .test_native_inline_sequence import authored_source
 
 
 class PhasePeer:
-    def __init__(self, *, compact=False, legacy=False, edge=False, model="FX-PCV1630-0"):
+    def __init__(
+        self, *, compact=False, legacy=False, edge=False, completed=False, model="FX-PCV1630-0"
+    ):
         source = authored_source(model=model)
         library = authored_source(catalog=True, model=model, wide=legacy)[3]
         compiler = (
-            EdgeTimedInlineSequenceCompiler(source, library, 200)
+            CompletedSecondInlineCompiler(source, library, 200)
+            if completed
+            else EdgeTimedInlineSequenceCompiler(source, library, 200)
             if edge
             else LegacyInlineSequenceCompiler(source, library, 200)
             if legacy
@@ -302,3 +307,47 @@ def test_edge_sampling_withdraws_heat_on_gaps_stalls_and_bad_measurements():
         peer.run(tick, 80)
     assert peer.run(sec + 45, 80)[1]
     assert peer.run(sec + 45.25, 80, healthy=False) == (0, False, 0)
+
+
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+def test_completed_seconds_follow_last_input_without_previous_execution(model):
+    peer = PhasePeer(legacy=True, completed=True, model=model)
+    previous = peer.points["Inline previous clock second"]
+    history = deque(maxlen=30)
+    for sec in range(163):
+        # A previous-execution block may show the current clock by the time
+        # the drawing runs. Do not depend on it to recover a sampling edge.
+        peer.memory[previous] = (-sec) % 60
+        early = peer.run(sec, 123)
+        last = 0 if 53 <= sec < 94 else 38 + (sec * 51) % 79
+        assert peer.run(sec + 0.125, 7) == early
+        assert peer.run(sec + 0.875, last) == early
+        mean, ready, output = early
+        assert ready == (sec >= 31)
+        assert mean == pytest.approx(sum(history) / 30 if ready else 0)
+        assert (output > 0) == (ready and mean >= 30)
+        history.append(last)
+
+
+@pytest.mark.parametrize("gap", [2, 3, 59, 60, 61, 121, 3601])
+def test_completed_seconds_cannot_reuse_a_window_after_an_interruption(gap):
+    peer = PhasePeer(legacy=True, completed=True)
+    for sec in range(61):
+        sample = peer.run(sec, 190)
+    assert sample == (190, True, 100)
+    now = 60 + gap
+    assert peer.run(now, 41) == (0, False, 0)
+    for tick in range(1, 31):
+        assert peer.run(now + tick, 41)[2] == 0
+    for tick in range(31, 34):
+        current = peer.run(now + tick, 41)
+        if current[1]:
+            assert current[0] == 41 and current[2] <= 5 * (tick - 30)
+    assert current[1]
+    assert peer.run(now + 33.25, 500, healthy=False) == (0, False, 0)
+    for tick in range(34, 64):
+        assert peer.run(now + tick, 56)[2] == 0
+    assert peer.run(now + 64, 56) == (56, True, 5)
+    stuck = (-(now + 64)) % 60
+    peer.run(now + 65, 100, phase=stuck)
+    assert peer.run(now + 66, 100, phase=stuck) == (0, False, 0)

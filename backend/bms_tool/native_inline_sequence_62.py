@@ -133,7 +133,7 @@ class LegacyInlineSequenceCompiler(CompactInlineSequenceCompiler):
 class EdgeTimedInlineSequenceCompiler(LegacyInlineSequenceCompiler):
     """Sample on changes of a single native countdown and supervise its actual age."""
 
-    def phase_window(self, phase, clock_ok, data_ok, flow):
+    def sample_tracks(self, phase, clock_ok, flow):
         q = self.arithmetic
         previous = (self.nodes["Inline previous clock second"], 85)
         changed = q(
@@ -155,6 +155,11 @@ class EdgeTimedInlineSequenceCompiler(LegacyInlineSequenceCompiler):
         ]
         even = self.combine(sectors[::2], "or", "Inline even clock sector")
         odd = self.block("xor", "Inline odd clock sector", (7000, even), defaults={7001: True})
+        return values, even, odd, update
+
+    def phase_window(self, phase, clock_ok, data_ok, flow):
+        q = self.arithmetic
+        values, even, odd, update = self.sample_tracks(phase, clock_ok, flow)
         previous_even = self.held("Inline previous even second", even, phase)
         previous_odd = self.held("Inline previous odd second", odd, phase)
         prior = self.select("Inline preceding clock sector", even, previous_odd, previous_even)
@@ -178,7 +183,7 @@ class EdgeTimedInlineSequenceCompiler(LegacyInlineSequenceCompiler):
             self.block(
                 "timer",
                 name,
-                (513, q("and", name + " rising edge", gate, update)),
+                (513, gate if update is None else q("and", name + " rising edge", gate, update)),
                 defaults={518: 1, 1080: 5.0},
                 clock=True,
             )
@@ -230,3 +235,29 @@ class EdgeTimedInlineSequenceCompiler(LegacyInlineSequenceCompiler):
             q("div", "Inline airflow 30-second mean", total, 30.0),
         )
         return even, odd, count, warm, mean
+
+
+class CompletedSecondInlineCompiler(EdgeTimedInlineSequenceCompiler):
+    """Retain the last valid observation of each complete countdown second."""
+
+    def sample_tracks(self, phase, clock_ok, flow):
+        # Compute parity upstream. Reading it back from the thirty sample
+        # gates would make each grouped sample drawing depend on itself.
+        q = self.arithmetic
+        bit = phase
+        for step in (30, 16, 8, 4, 2):
+            label = f"Inline parity fold {step}"
+            high = q("ge", label + " upper", bit, step - 0.5)
+            bit = self.select(label, high, q("sub", label + " lower", bit, float(step)), bit)
+        odd = q("ge", "Inline odd clock sector", bit, 0.5)
+        even = self.block("xor", "Inline even clock sector", (7000, odd), defaults={7001: True})
+        even_flow = self.held("Inline even airflow", even, flow)
+        odd_flow = self.held("Inline odd airflow", odd, flow)
+        completed = self.select("Inline completed second", odd, even_flow, odd_flow)
+        # The inactive track is stable on any number of input changes within
+        # a second. The pulse timers trigger on the parity transitions alone.
+        values = [
+            self.held(f"Inline airflow second {index:02d}", active, completed)
+            for index, active in enumerate(self.phase_sectors(phase))
+        ]
+        return values, even, odd, None
