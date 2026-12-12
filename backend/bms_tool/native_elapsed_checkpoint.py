@@ -1,4 +1,4 @@
-"""One exact nonzero elapsed-time checkpoint after a verified clock-monitor return.
+"""One exact nonzero elapsed-time checkpoint on a verified installed or returned image.
 
 A running counter and its saved parameter are independent observations.
 Never infer a stored value from an acknowledgement or a live reading.
@@ -38,8 +38,88 @@ class CheckpointApply(StrictModel):
     same_elapsed_seconds_confirmed: StrictBool
 
 
+class InstalledReview(CheckpointReview):
+    """Separate, explicit workflow for the image the application writer just installed."""
+
+
+def installed_source(native, options, record):
+    from . import native_snapshot_restore as restore
+    from .native_applications import INLINE_OPERATIONS
+
+    intent = record["intent"]
+    outcome = record["result"] or {}
+    identity = intent["identity"]
+    events = record["events"]
+    digest = intent["native_payload_sha256"]
+    if (
+        not record["pending"]
+        or native.has_other_pending(options.receipt_id)
+        or intent["id"] != options.receipt_id
+        or intent["target"] != native.target(options)
+        or identity["device"] != options.device
+        or identity["model-name"] != "FX-PCV1630-0"
+        or identity["firmware-revision"] != "6.2.2.6"
+        or native.bacnet.config != intent["connector_config"]
+        or intent.get("application_transfer_confirmed") is not True
+        or outcome.get("receipt_id") != intent["id"]
+        or outcome.get("intent_sha256") != intent["evidence_sha256"]
+        or outcome.get("status") != "unknown"
+        or outcome.get("protocol_accepted") is not True
+        or not events
+        or events[-1]["stage"] != "readback"
+        or events[-1]["detail"] != record["latest_readback"]
+        or any(
+            e["stage"]
+            in {
+                EVENT,
+                recovery.EVENT,
+                "failed-start-return-intent",
+                "interrupted-trial-return-intent",
+                "interrupted-recovery-intent",
+            }
+            for e in events
+        )
+        or any(
+            sum(e["stage"] == label for e in events) != 1
+            for label in ("application-file-acknowledged", "ack-end-restore")
+        )
+    ):
+        raise ValueError(
+            "Select the acknowledged, pending installation without a previous checkpoint or return."
+        )
+    native.instances._available(intent["target"], returning_monitor=intent["id"])
+    native.instances._endpoint(options, native.bacnet.require())
+    kind = intent["change_kind"]
+    operation = INLINE_OPERATIONS.get(kind)
+    if (
+        kind == "application-restore"
+        and intent["operation_profile"] == restore.PROFILE
+        and intent.get("historical_application_confirmed") is True
+    ):
+        payload = restore.reconstruct_intent(native.storage, intent)
+    elif (
+        kind in {"inline-monitor", "inline-grouped-observation", "inline-grouped-valve"}
+        and operation is not None
+        and intent["operation_profile"] == operation.PROFILE
+        and intent.get(operation.CONFIRMATION) is True
+    ):
+        payload = operation.reconstruct(native, intent)
+    else:
+        raise ValueError("Select a supported inline trial or retained-image installation.")
+    if sha(payload) != intent["payload_sha256"] or sha(MoiIdentity(payload).data) != digest:
+        raise ValueError("The exact installed application cannot be independently reconstructed.")
+    reads = [outcome] + [e["detail"] for e in events if e["stage"] == "readback"]
+    references = reads[-2:]
+    live = references[-1].get("counter_readback") or {}
+    if any(r.get("returned_image") for r in references):
+        raise ValueError("The stored evidence refers to a returned original.")
+    return confirmed_source(native, intent, events[-1], references, live, payload, installed=True)
+
+
 def source(native, options):
     record = native.storage.receipt(options.receipt_id)
+    if isinstance(options, InstalledReview):
+        return installed_source(native, options, record)
     intent = record["intent"]
     identity = intent["identity"]
     events = record["events"]
@@ -69,7 +149,6 @@ def source(native, options):
     payload, original = recovery.original(native, intent)
     digest = sha(MoiIdentity(payload).data)
     live = recovery_request["live_counter"]
-    desired = live.get("live_seconds")
     if (
         recovery_request["profile"] != recovery.PROFILE
         or recovery_request["receipt_id"] != intent["id"]
@@ -85,6 +164,18 @@ def source(native, options):
         or len(recalls) < 2
         or after[-1]["stage"] != "readback"
         or recalls[-1] != record["latest_readback"]
+    ):
+        raise ValueError(
+            "Verify the same isolated elapsed discrepancy twice on the returned original."
+        )
+    return confirmed_source(native, intent, after[-1], recalls[-2:], live, payload, installed=False)
+
+
+def confirmed_source(native, intent, tip, recalls, live, payload, *, installed):
+    desired = live.get("live_seconds")
+    digest = sha(MoiIdentity(payload).data)
+    if (
+        len(recalls) != 2
         or type(desired) is not int
         or not 0 < desired <= 4294967295
         or live.get("application_seconds") != desired
@@ -98,13 +189,17 @@ def source(native, options):
             or r.get("system_status") != 0
             or r.get("counter_readback") != live
             or r.get("native_sha256") != digest
-            or r.get("returned_image", {}).get("saved_counter_verified") is not False
+            or not r.get("verification_capture_id")
+            or (
+                not installed
+                and r.get("returned_image", {}).get("saved_counter_verified") is not False
+            )
             for r in recalls[-2:]
         )
         or recalls[-2]["verification_capture_id"] == recalls[-1]["verification_capture_id"]
     ):
         raise ValueError(
-            "Verify the same isolated elapsed discrepancy twice on the returned original."
+            "Verify the same isolated elapsed discrepancy twice on the selected program."
         )
     _, initial = recovery.captured(native, intent, intent["backup_id"])
     saved = ParameterApplication(initial[3], initial[11], initial[12])
@@ -138,7 +233,7 @@ def source(native, options):
         raise ValueError("An elapsed checkpoint requires the original zero storage discrepancy.")
     return (
         intent,
-        seal(after[-1]),
+        seal(tip),
         files,
         {"object": live["object"], "name": name, "seconds": desired, "original": digest},
     )
@@ -202,6 +297,7 @@ async def prepare(native, options, session):
             "history": before,
             "property": 33,
             "saved_seconds": 0,
+            **({"image": "installed"} if isinstance(options, InstalledReview) else {}),
         },
     )
 
@@ -230,13 +326,13 @@ async def review(native, options):
         return native.retain_plan(body, options, app, config)
 
 
-async def apply(native, request):
+async def apply(native, request, *, installed=False):
     plan = native.plans.pop(request.token, None)
     if (
         not plan
         or plan["body"].get("profile") != PROFILE
         or request.review_sha256 != plan["digest"]
-        or not isinstance(plan["options"], CheckpointReview)
+        or type(plan["options"]) is not (InstalledReview if installed else CheckpointReview)
         or not request.same_elapsed_seconds_confirmed
     ):
         raise ValueError("Confirm the exact unused same-value elapsed review.")
@@ -276,6 +372,7 @@ async def apply(native, request):
                     EVENT,
                     {
                         **proof,
+                        "last_event_sha256": tip,
                         "operation_id": request.operation_id,
                         "review_sha256": plan["digest"],
                         "review_capture_id": meta["id"],
@@ -308,7 +405,7 @@ async def apply(native, request):
                 observed = await native.verify(session, intent)
                 if await point(native, session, intent, counter) != state:
                     raise ValueError("The binary state history changed during verification.")
-                if observed.get("status") == "recovered_original":
+                if observed.get("status") == ("verified" if installed else "recovered_original"):
                     _, post = recovery.captured(native, intent, observed["verification_capture_id"])
                     confirm_saved(old, post, counter)
                 elif observed.get("status") != "unknown":

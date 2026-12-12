@@ -270,6 +270,7 @@ class ApplicationStore:
                 "interrupted-recovery-intent",
                 "interrupted-trial-return-intent",
                 "failed-start-return-intent",
+                "elapsed-checkpoint-intent",
             }:
                 # Reserve one attempt on the existing pending receipt. Do not
                 # release its station lock or replace the original result.

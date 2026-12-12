@@ -136,6 +136,109 @@ async def test_checkpoint_confirmation_depends_on_actual_storage(native_link, fa
     assert len(peer.counters) == 1
 
 
+@pytest.mark.parametrize("fault", ["ok", "loss", "unchanged", "reject"])
+async def test_preserve_an_installed_clock_without_returning_it(native_link, fault):
+    peer, _, _, service, target = native_link
+    options, data, _ = await pending_clock(native_link)
+    attach(peer)
+    query = checkpoint.InstalledReview(
+        **target, receipt_id=options.receipt_id, operation_id="verify-installed-counter"
+    )
+    mark = len(peer.events)
+    before = peer.files.copy()
+    with pytest.raises(ValueError, match="pending installation"):
+        await checkpoint.review(service, query.model_copy(update={"device": "device,99"}))
+    plan = await checkpoint.review(service, query)
+    assert plan["image"] == "installed"
+    with pytest.raises(ValueError, match="unused"):
+        await checkpoint.apply(service, confirm(plan))
+    assert not peer.counters
+    plan = await checkpoint.review(service, query)
+    peer.case = fault
+    result = await checkpoint.apply(service, confirm(plan), installed=True)
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+    assert result["intent"] == data["intent"] and result["result"] == data["result"]
+    assert ("state", "start-restore") not in peer.events[mark:]
+    assert before[3] == peer.files[3] and before[11] == peer.files[11]
+    if fault in ("ok", "loss"):
+        assert not result["pending"], result["events"][-1]
+        assert result["latest_readback"]["status"] == "verified"
+        assert result["latest_readback"]["receipt_id"] == result["intent"]["id"]
+        assert result["latest_readback"]["intent_sha256"] == result["intent"]["evidence_sha256"]
+        assert (
+            result["latest_readback"]["native_sha256"] == result["intent"]["native_payload_sha256"]
+        )
+        assert (
+            result["latest_readback"]["diagnostic_execution"]["network_inputs"]["status"]
+            == "present"
+        )
+    else:
+        assert result["pending"]
+    with pytest.raises(ValueError, match="pending installation"):
+        await checkpoint.review(service, query)
+    assert len(peer.counters) == 1
+
+
+@pytest.mark.parametrize("supported", [True, False])
+async def test_same_seconds_after_installing_a_retained_image(native_link, supported):
+    import struct
+
+    from .test_native_counter_readback import elapsed_peer
+    from .test_native_snapshot_restore import (
+        apply_request,
+        consume_historical_storage,
+        saved_request,
+    )
+
+    peer, _, _, service, target = native_link
+    peer.metadata.update(
+        {
+            "model-name": "FX-PCV1630-0",
+            "firmware-revision": "6.2.2.6" if supported else "6.2.0.1054",
+        }
+    )
+    from .test_moi_parameters import parameters_source
+
+    base = dict(zip((3, 11, 12), parameters_source(model="FX-PCV1630-0", modules=1), strict=True))
+    historical = with_counter(object_type=5, pid=33, label="Timer input", base=base)
+    peer.files = copy.deepcopy(historical)
+    cap = await service.capture(**target, operation_id="capture-counter-program")
+    old, _ = service.storage.load(cap["id"])
+    real_slot(peer.files, 4, struct.pack(">f", 22.5))
+    consume_historical_storage(peer, historical)
+    elapsed_peer(peer, "match")
+    plan = await service.preview_snapshot_restore(
+        **target, **saved_request(old), operation_id="review-another-application"
+    )
+    result = await service.apply_snapshot_restore(**apply_request(plan))
+    assert result["pending"]
+    rid = result["intent"]["id"]
+    query = checkpoint.InstalledReview(
+        **target, receipt_id=rid, operation_id="review-stored-seconds"
+    )
+    attach(peer)
+    with pytest.raises(ValueError, match="pending installation"):
+        await checkpoint.review(service, query)
+    await service.reconcile(receipt_id=rid, operation_id="compare-saved-seconds")
+    if not supported:
+        with pytest.raises(ValueError, match="pending installation"):
+            await checkpoint.review(service, query)
+        assert not peer.counters
+        return
+    plan = await checkpoint.review(service, query)
+    await service.reconcile(receipt_id=rid, operation_id="later-saved-seconds")
+    with pytest.raises(ValueError, match="newer observation"):
+        await checkpoint.apply(service, confirm(plan), installed=True)
+    assert not peer.counters
+    observed = await checkpoint.apply(
+        service, confirm(await checkpoint.review(service, query)), installed=True
+    )
+    assert not observed["pending"] and observed["latest_readback"]["status"] == "verified"
+    assert observed["latest_readback"]["receipt_id"] == rid
+    assert observed["latest_readback"]["intent_sha256"] == observed["intent"]["evidence_sha256"]
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+
+
 async def test_stale_and_active_counters_never_write(native_link):
     service, peer, query = await setup(native_link)
     for value in ("active", "unhealthy", "priority"):
