@@ -41,10 +41,9 @@ jobs:
   qualification:
     name: native-order (${{ matrix.mode }}, ${{ matrix.browser }})
     runs-on: ubuntu-24.04
-    # Retained-image cases add real authored restores and recovery boundaries.
-    # Keep existing per-test deadlines and the 45-minute aggregate allocation.
-    # The expanded source/installed cohort declares 3,370 executions.
-    timeout-minutes: 45
+    # Both Chromium jobs also run the complete authored backend transfer group.
+    # Allow time for the additional round trips without changing test deadlines.
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
