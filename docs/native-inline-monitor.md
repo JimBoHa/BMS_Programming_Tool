@@ -50,6 +50,11 @@ second, including across the one-minute rollover. The report includes the
 elapsed countdown alongside sample count, airflow and the proposed valve
 command. These checks can be run on retained observations during qualification.
 
+At each sample the verifier compares the internal corroborated airflow with
+the measured supply airflow read from the selected controller. The corroborated
+value can be lower when the independent pickup calculation reads lower. A sample
+above the measured value by more than 0.5 CFM stops verification.
+
 ### Observing a retriggerable timer
 
 Select `sample_register: true` and `pulse_witness: true` in the existing
