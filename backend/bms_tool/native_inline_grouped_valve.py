@@ -1,0 +1,448 @@
+"""Connect an observed proportional inline drawing while preserving its current settings."""
+
+import copy
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+
+from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
+from pydantic import Field, StrictBool
+
+from . import native_inline_draft as draft
+from . import native_inline_grouped as grouped
+from . import native_inline_grouped_readback as readback
+from . import native_inline_monitor_transfer as monitor
+from . import native_inline_shadow as shadow
+from . import native_snapshot_restore as restore
+from .application_preservation import runtime_parameter_changes
+from .application_store import PROFILE as APPLICATION_PROFILE
+from .application_store import utc
+from .device_details import DeviceDetailsRequest
+from .models import StrictModel
+from .moi_application import _structs
+from .moi_identity import MoiIdentity, seal, sha
+from .moi_parameters import ParameterApplication
+from .native_inputs import archive
+from .property_evidence import PropertyEvidence
+
+PROFILE = "native-grouped-proportional-valve/1"
+KIND = "inline-grouped-valve"
+CONFIRMATION = "valve_connection_confirmed"
+scope = monitor.allocation_scope
+guard_network_commands = grouped.guard_network_commands
+
+
+class ValveReview(DeviceDetailsRequest):
+    operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+    capture_id: restore.Identifier
+    snapshot_sha256: restore.Hash
+    observation_receipt_id: restore.Identifier
+    observation_sha256: restore.Hash
+    control_draft_sha256: restore.Hash
+    scheduled_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
+    auto_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
+
+
+class ValveApply(StrictModel):
+    operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
+    review_sha256: restore.Hash
+    valve_connection_confirmed: StrictBool
+    application_transfer_confirmed: StrictBool
+
+
+def receipt_fields(options):
+    return {"valve_request": options.model_dump(exclude={"operation_id"})}
+
+
+def drawing_changes(observed, controlled, graph):
+    """Compare the independently compiled, parent-first observe and control drawings."""
+    before, after = restore.records(observed), restore.records(controlled)
+    new = after.keys() - before.keys()
+    changes = {
+        oid for oid in before.keys() & after.keys() if before[oid]["sha256"] != after[oid]["sha256"]
+    }
+    layout = graph["activity_layout"]
+    if (
+        graph["shadow"] is not False
+        or graph["old_wires_replaced"] != 2
+        or not graph["verified_native_structure"]
+        or not layout["flattened_schedule_verified"]
+        or layout["record_order"] != "parent-first"
+        or layout["root_members"] > 200
+        or layout["largest_activity_members"] > 200
+        or layout["record_count"] != len(after)
+        or len(after) > 2550
+        or graph["valve_wiring"]["output_type"] != "analog"
+        or graph["added_records"] > 1200
+        or len(new) != 1
+        or list(before) != [i for i in after if i not in new]
+        or Counter(before[key]["class_id"] for key in changes) != Counter({575: 1, 536: 2})
+    ):
+        raise ValueError("The two grouped drawings do not have the expected record delta.")
+    added = after[next(iter(new))]
+    extra = controlled.reader.scalar(added, 75)
+    if (
+        added["class_id"] != 527
+        or not extra
+        or not extra.startswith("analog-value,")
+        or controlled.reader.scalar(added, 2390) != "Inline protected valve command"
+        or extra not in graph["added_objects"]
+    ):
+        raise ValueError("The only additional record must be the protected output port.")
+    for k in changes:
+        a, b = before[k], after[k]
+        if a["properties"].keys() != b["properties"].keys():
+            raise ValueError("Activation cannot change the property inventory.")
+        changed = {
+            pid
+            for pid in a["properties"]
+            if restore.value_bytes(observed, a, pid) != restore.value_bytes(controlled, b, pid)
+        }
+        if a["class_id"] == 575:
+            if (
+                changed != {3118}
+                or a["offset"] != observed.reader.records[graph["root_ref"]]["offset"]
+            ):
+                raise ValueError("Only the two connections may change at the root.")
+
+            def wires(item):
+                return Counter(
+                    tuple(map(int, v))
+                    for v in _structs(item["properties"][3118]["tags"], (Unsigned,) * 4)
+                )
+
+            left, right = wires(a), wires(b)
+            removed, added_edges = list((left - right).elements()), list((right - left).elements())
+            existing = [tuple(item["before"]) for item in graph["control_edges"]]
+            if (
+                len(removed) != 2
+                or len(added_edges) != 2
+                or Counter(removed) != Counter(existing)
+                or len({item[2:] for item in removed}) != 2
+                or {item[2:] for item in removed} != {item[2:] for item in added_edges}
+                or any(
+                    sum(n for wire, n in side.items() if wire[2:] == old[2:]) != 1
+                    for side in (left, right)
+                    for old in removed
+                )
+            ):
+                raise ValueError(
+                    "The existing valve and permission destinations must be unchanged."
+                )
+        elif not changed or not changed.issubset({3117, 3118, 3184, 3375, 3383, 3384}):
+            raise ValueError("A calculation changed outside its native drawing properties.")
+    return (
+        changes | new,
+        extra,
+        [
+            {"before": list(a), "after": list(next(b for b in added_edges if b[2:] == a[2:]))}
+            for a in sorted(removed)
+        ],
+    )
+
+
+def connect(files, observation, control, graph):
+    """Use current saved values, never values copied back from the earlier drawing."""
+    old, expected = MoiIdentity(observation), MoiIdentity(control)
+    stored = MoiIdentity(files[3])
+    if old.data != stored.data:
+        raise ValueError("The running program differs from the reviewed observation.")
+    runtime = ParameterApplication(files[3], files[11], files[12])
+    _, counters, _ = runtime_parameter_changes(stored, runtime)
+    restore.qualify_restore_counters(files, counters)
+    _, current, _, _, qualification = restore.merged(files)
+    changed, extra, replacements = drawing_changes(old, expected, graph)
+    live, prior, revised = map(restore.records, (current, old, expected))
+    if any(live[k]["sha256"] != prior[k]["sha256"] for k in changed if k in live):
+        raise ValueError("A saved value overlaps a changed drawing record.")
+    desired = []
+    for key in revised:
+        app, record = (expected, revised[key]) if key in changed else (current, live[key])
+        desired.append(app.data[record["offset"] : record["end_offset"]])
+    image = archive(current, desired)
+    reread = MoiIdentity(image)
+    check = restore.records(reread)
+    if (
+        list(check) != list(revised)
+        or reread.data[:14] != expected.data[:14]
+        or any(
+            check[k]["sha256"] != (revised[k] if k in changed else live[k])["sha256"]
+            for k in revised
+        )
+        or reread.instance != current.instance
+        or reread.summary()["name"] != current.summary()["name"]
+    ):
+        raise ValueError("Connection changed an unrelated native record or its order.")
+    return image, {
+        "profile": PROFILE,
+        "added_objects": [extra],
+        "connections": replacements,
+        "original_record_count": len(live),
+        "expanded_increase": len(reread.data) - len(current.data),
+        "native_sha256": sha(reread.data),
+        "parameter_qualification": qualification,
+        "controls_outputs": True,
+        "field_execution_verified": False,
+    }
+
+
+def binding(native, options, identity, *, history=None):
+    read = readback.GroupedReadback(
+        **options.model_dump(include=set(DeviceDetailsRequest.model_fields)),
+        operation_id="bind-grouped-readback",
+        receipt_id=options.observation_receipt_id,
+    )
+    source, observation = readback.reviewed(native, read)
+    if source["identity"] != identity:
+        raise ValueError("This observation belongs to a different controller.")
+    if history is not None:
+        # Reconstruct even years later. A past receipt can never authorize a fresh application.
+        if history["evidence_sha256"] != options.observation_sha256:
+            raise ValueError("The grouped observation reference changed.")
+        return source, observation, history
+    station = next(
+        (
+            r["intent"]
+            for r in native.storage.receipts(include_events=False)
+            if r["intent"]["target"] == source["target"]
+        ),
+        None,
+    )
+    if station != source or source["connector_config"] != native.bacnet.config:
+        raise ValueError("Select the latest grouped observation on this connection.")
+    proof = readback.latest(native, source, observation)
+    if proof["evidence_sha256"] != options.observation_sha256:
+        raise ValueError("Review the latest matching grouped observation.")
+    return (
+        source,
+        observation,
+        {
+            key: proof[key]
+            for key in (
+                "receipt_id",
+                "evidence_sha256",
+                "last_restore_time",
+                "finished_at",
+                "comparison",
+            )
+        },
+    )
+
+
+def compile_valve(native, options, identity, files, *, history=None):
+    source, observation, proof = binding(native, options, identity, history=history)
+    req = source["grouped_request"]
+    control, report = draft.from_captures(
+        native,
+        draft.RetainedExport(
+            **{k: req[k] for k in monitor.MonitorReview.model_fields if k != "operation_id"},
+            operation_id="compare-grouped-control",
+            prototype_source="built-in",
+            purpose="control",
+            sampling="completed-second",
+            layout="ordered-activities",
+            include_identifier_counts=True,
+            review_sha256=options.control_draft_sha256,
+        ),
+    )
+    base, graph = source["compilation"], report["compilation"]
+    if (
+        report["identity"] != identity
+        or req["capture_id"] != source["review_capture_id"]
+        or any(
+            base[k] != graph[k]
+            for k in ("runtime", "new_avs", "points", "root_ref", "valve_wiring", "first_instance")
+        )
+    ):
+        raise ValueError(
+            "The reviewed control draft does not use the observed devices and signals."
+        )
+    payload, summary = connect(files, observation, control, graph)
+    identifiers = draft.compare_identifiers(observation, payload)
+    if (
+        identifiers["added"] != 1
+        or identifiers["removed"]
+        or identifiers["proposed"]["additional_declarations"]
+        != identifiers["original"]["additional_declarations"]
+    ):
+        raise ValueError("Activation must add exactly one port and preserve original identifiers.")
+    return payload, {
+        **summary,
+        "observation": proof,
+        "root": graph["root_ref"],
+        "target": source["target"],
+        "control_draft_sha256": options.control_draft_sha256,
+        "points": graph["points"],
+        "new_avs": graph["new_avs"],
+        "identifier_counts": identifiers,
+        "selectors": readback.selection(observation, base)["control"],
+    }
+
+
+async def guard(native, session, identity, compilation):
+    evidence = compilation["observation"]
+    source = native.storage.receipt(evidence["receipt_id"])["intent"]
+    if (
+        source["identity"] != identity
+        or source["target"] != compilation["target"]
+        or await readback.identity(native, session, source) != evidence["last_restore_time"]
+    ):
+        raise ValueError("The observed application has restarted or its identity changed.")
+    budget = await grouped.budget(native, session, identity, compilation)
+    await shadow.confirm_absence(native, session, compilation["added_objects"])
+    selection = compilation["selectors"]
+    rows = await readback.control_trace(native, session, selection)
+    confirmation = readback.compare_control(rows, selection)
+    if confirmation["status"] != "matched" or confirmation["unfilled_reads"]:
+        raise ValueError("Confirm a complete healthy operating window and matching valve response.")
+    current = await grouped.budget(native, session, identity, compilation)
+    if any(current[k] != budget[k] for k in ("allocator", "maximum", "allocated")):
+        raise ValueError("The live allocation changed during the controller review.")
+    if (
+        await readback.identity(native, session, source) != evidence["last_restore_time"]
+        or readback.latest(native, source, grouped.reconstruct(native, source))["evidence_sha256"]
+        != evidence["evidence_sha256"]
+    ):
+        raise ValueError("The grouped observation or startup changed during the live check.")
+    native.path._guard(session)
+    return {
+        "capacity": current,
+        "response": confirmation,
+        "confirmed_absent": 1,
+        "last_restore_time": evidence["last_restore_time"],
+    }
+
+
+async def review(native, options):
+    from .native_applications import PLAN_SECONDS, backup_effects
+
+    async with native.operation(options.operation_id, "review-grouped-valve"):
+        native.available(options)
+        capture, files = native.check_capture(options)
+        if capture["evidence_sha256"] != options.snapshot_sha256:
+            raise ValueError(
+                "Capture and select the installed observation before connecting the valve."
+            )
+        _, source = native.restore_source(
+            {
+                "restore_capture_id": options.capture_id,
+                "restore_snapshot_sha256": options.snapshot_sha256,
+            }
+        )
+        restore.require_restore_source(source)
+        identity = capture["identity"]
+        image, graph = compile_valve(native, options, identity, files)
+        config, app = copy.deepcopy(native.bacnet.config), native.bacnet.require()
+        async with native.path._path(options) as session:
+            PropertyEvidence.pin(session, options.router)
+            live = await guard(native, session, identity, graph)
+            await guard_network_commands(native, session, identity, files, graph["root"], options)
+        device = int(ObjectIdentifier(options.device)[1])
+        body = dict(
+            profile=APPLICATION_PROFILE,
+            operation_profile=PROFILE,
+            change_kind=KIND,
+            target=native.target(options),
+            identity=identity,
+            old_instance=device,
+            new_instance=device,
+            old_name=identity["object-name"],
+            new_name=identity["object-name"],
+            capture_id=options.capture_id,
+            snapshot_sha256=options.snapshot_sha256,
+            application_sha256=sha(files[3]),
+            static_parameters_sha256=sha(files[11]),
+            compilation=graph,
+            live_review=live,
+            payload_sha256=sha(image),
+            collision_check=scope(),
+            recovery_source_sha256=source["evidence_sha256"],
+            backup_effects=backup_effects(),
+            can_apply=True,
+            scope=(
+                "Connect the observed airflow interlock and discharge temperature limit to the "
+                "existing proportional output. This transfer restarts control and may clear "
+                "supervisory commands. Check operating conditions and command ownership before "
+                "applying. Verify the running valve, discharge temperature and airflow separately."
+            ),
+            connector_config=config,
+            created_at=utc(),
+            expires_at=(datetime.now(UTC) + timedelta(seconds=PLAN_SECONDS)).isoformat(),
+            **receipt_fields(options),
+        )
+        return native.retain_plan(body, options, app, config)
+
+
+def validate_review(plan):
+    body = plan["body"]
+    if (
+        not isinstance(plan["options"], ValveReview)
+        or body.get("operation_profile") != PROFILE
+        or body.get("change_kind") != KIND
+        or not body.get("can_apply")
+        or body.get("valve_request") != receipt_fields(plan["options"])["valve_request"]
+        or seal(body) != plan["digest"]
+    ):
+        raise ValueError("The grouped valve review is stale or inconsistent.")
+
+
+def fresh_compile(native, body, files):
+    options = ValveReview(**body["valve_request"], operation_id="fresh-grouped-control")
+    original, previous = native.storage.load(options.capture_id)
+    if original["evidence_sha256"] != body["snapshot_sha256"]:
+        raise ValueError("The grouped observation backup has changed.")
+    restore.fresh_current(previous, files)
+    output, graph = compile_valve(native, options, body["identity"], files)
+    if graph != body["compilation"] or sha(output) != body["payload_sha256"]:
+        raise ValueError("The grouped valve drawing changed. Capture and review again.")
+    return output, graph
+
+
+def reconstruct(native, intent):
+    if (
+        intent.get("operation_profile") != PROFILE
+        or intent.get("change_kind") != KIND
+        or intent.get(CONFIRMATION) is not True
+        or intent.get("application_transfer_confirmed") is not True
+    ):
+        raise ValueError("The receipt has no confirmed grouped valve transfer.")
+    options = ValveReview(**intent["valve_request"], operation_id="reopen-grouped-control")
+    original, files = native.storage.load(intent["backup_id"])
+    if (
+        original["identity"] != intent["identity"]
+        or original["target"] != intent["target"]
+        or options.capture_id != intent["review_capture_id"]
+        or native.target(options) != intent["target"]
+        or options.device != intent["identity"]["device"]
+        or not original["source_identity_matches"]
+    ):
+        raise ValueError("The grouped valve target or capture differs from its receipt.")
+    result, summary = compile_valve(
+        native, options, intent["identity"], files, history=intent["compilation"]["observation"]
+    )
+    if (
+        summary != intent["compilation"]
+        or sha(result) != intent["payload_sha256"]
+        or summary["native_sha256"] != intent["native_payload_sha256"]
+    ):
+        raise ValueError("The grouped valve image differs from its confirmed receipt.")
+    return result
+
+
+def verify(native, intent, files):
+    image = reconstruct(native, intent)
+    actual = MoiIdentity(files[3])
+    if actual.data != MoiIdentity(image).data:
+        raise ValueError("The live application differs from the reviewed valve drawing.")
+    matched, counters, calculated = runtime_parameter_changes(
+        actual, ParameterApplication(files[3], files[11], files[12])
+    )
+    restore.qualify_restore_counters(files, counters)
+    return {
+        "native_graph_verified": True,
+        "controls_outputs": True,
+        "saved_parameters_verified": matched["matched_parameters"],
+        "runtime_counter_changes": counters,
+        "device_calculated_changes": calculated,
+        "runtime_valve_response_verified": False,
+    }

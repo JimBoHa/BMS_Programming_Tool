@@ -478,6 +478,11 @@ The [grouped readback](docs/native-inline-monitor.md#checking-the-proposed-valve
 checks the actual drawing, 30 retained samples, protective limits and proposed
 valve independently of the existing command. Its report distinguishes observed
 conditions from tests that still require a change of load or sensor state.
+The [grouped connection review](docs/native-inline-monitor.md#connecting-the-observed-proportional-valve)
+can route those two signals to a proportional program after checking the
+live observation again. It checks the extra port, saved parameters, original
+destinations and command owners. The transfer receipt documents application
+preservation. Operating response still requires a separate field check.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.

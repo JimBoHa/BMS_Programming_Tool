@@ -48,6 +48,7 @@ BACKEND = [
     "native_inline_activity_drawing",
     "native_inline_grouped",
     "native_inline_grouped_readback",
+    "native_inline_grouped_valve",
     "native_inline_paired",
     "native_root_layout_62",
     "distribution_resources",

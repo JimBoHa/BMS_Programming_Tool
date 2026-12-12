@@ -117,7 +117,7 @@ def test_invalid_signals_never_verify():
             run.compare_control(rows, limits(0))
 
 
-async def check_receipt(peer, service, target, monkeypatch, result):
+async def check_receipt(peer, service, target, monkeypatch, result, *, after_proof=None):
     intent = result["intent"]
     original = peer.files.copy()
     keys = run.selection(original[3], intent["compilation"])
@@ -138,6 +138,10 @@ async def check_receipt(peer, service, target, monkeypatch, result):
         async def multiple(self, request):
             nonlocal control_begin
             items = request.listOfReadAccessSpecs
+            if int(items[0].listOfPropertyReferences[0].propertyIdentifier) == 75:
+                from .test_native_inline_grouped import absent
+
+                return await absent(self, request)
             is_control = str(items[1].objectIdentifier) == keys["control"]["count"][0]
             if is_control:
                 if control_begin is None:
@@ -197,6 +201,8 @@ async def check_receipt(peer, service, target, monkeypatch, result):
         )
         assert peer.files == original and run.latest(service, intent, original[3]) == proof
         assert service.storage.receipt(intent["id"])["result"] == result["result"]
+        if after_proof is not None:
+            await after_proof(proof, tick)
         log.begin(service.storage, intent["id"])
         with pytest.raises(ValueError, match="latest"):
             run.latest(service, intent, original[3])

@@ -353,14 +353,47 @@ threshold alone cannot establish mechanical airflow. Repeat the observation
 after an interruption or inconclusive result. This operation cannot command
 the valve or authorize a transfer.
 
+### Connecting the observed proportional valve
+
+This separate native API operation can change heating. Use the current
+controller's working observation. Verify the airflow pickup with the serving
+fan running and the damper in known positions. Review the actual output type,
+polarity, response and control of the coil. Keep both the pretrial backup
+and a fresh backup of the running observation.
+
+1. Review a second local draft from the original grouped source with the same
+   starting identifier and settings. Choose `purpose=control`, built-in blocks,
+   completed-second sampling, ordered activities and identifier counts. Retain
+   the draft's `review_sha256` and the latest matched observation's
+   `evidence_sha256`.
+2. POST to `inline-sequence/grouped/valve/review` with the same target, a new
+   operation ID, the running observation's new `capture_id` and
+   `snapshot_sha256`, its `observation_receipt_id`, the `observation_sha256`
+   and the `control_draft_sha256`. Identify any coordinated schedule and Auto
+   inputs as in the grouped review. Inspect the two existing destinations,
+   the additional output port and the fresh response trace. A later grouped
+   observation, restart, modified tuning or changed source requires review.
+3. POST the one-use token, review digest and new operation ID to
+   `inline-sequence/grouped/valve/apply` with both `valve_connection_confirmed`
+   and `application_transfer_confirmed`. Studio repeats the checks, backs up
+   current files, reconstructs the drawing with the current saved data and
+   transfers that image. The restart can clear supervisory commands.
+4. Check the receipt before taking further action. On an uncertain result,
+   use readback and retain the existing receipt. After verified startup,
+   compare the new backup, all supervisory priorities and the running inputs.
+   Test low flow, recovery, the temperature taper and the actual valve. The
+   receipt keeps `runtime_valve_response_verified` false because file integrity
+   and an operating controller do not prove actuator movement.
+
 ## Reviewing the inline reheat sequence offline
 
 The full reheat program is an engineering draft for matching 6.2 applications.
 During commissioning, one version's elapsed clock advanced while its sample
 count stayed at zero. A subsequent version received a complete transfer
 acknowledgement and the controller restarted with no application. Operators
-recovered the original from its verified pre-transfer backup. New observation
-downloads and valve activations for this sequence are disabled on the server.
+recovered the original from its verified pre-transfer backup. The older flat
+sequence's transfer and valve activation remain disabled. The grouped procedure
+above uses a different drawing and requires two independent sampling trials.
 Existing diagnostic receipts can still be reconstructed, read back and used
 for recovery.
 

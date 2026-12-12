@@ -61,12 +61,13 @@ def serve_inputs(peer):
 
     async def inputs(self, request):
         obj, pid = str(request.objectIdentifier), int(request.propertyIdentifier)
-        if obj not in names or pid not in (77, 87):
+        settings = getattr(self, "grouped_settings", {})
+        if obj not in names and obj not in settings or pid not in (77, 87):
             return await direct(request)
         slots = [PriorityValue(null=()) for _ in range(16)]
         if getattr(self, "changed_priority", False):
             slots[9] = PriorityValue(real=63)
-        value = CharacterString(names[obj]) if pid == 77 else PriorityArray(slots)
+        value = CharacterString({**names, **settings}[obj]) if pid == 77 else PriorityArray(slots)
         await self.response(
             ReadPropertyACK(
                 context=request,
@@ -180,9 +181,7 @@ async def trial(service, peer, target, mode, monkeypatch):
     return rid
 
 
-async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_controls(
-    native_link, monkeypatch
-):
+async def installed(native_link, monkeypatch):
     peer, _, _, service, target = native_link
     observation_peer(peer, "", first_instance=FIRST, allocated_count=1200)
     serve_inputs(peer)
@@ -250,7 +249,16 @@ async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_co
     assert grouped.reconstruct(service, result["intent"]) == expected
     with pytest.raises(ValueError, match="differs"):
         grouped.reconstruct(service, {**result["intent"], "payload_sha256": "0" * 64})
+    return result, source, baseline
+
+
+async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_controls(
+    native_link, monkeypatch
+):
     from .test_native_inline_grouped_readback import check_receipt
+
+    peer, _, _, service, target = native_link
+    result, source, baseline = await installed(native_link, monkeypatch)
 
     await check_receipt(peer, service, target, monkeypatch, result)
     await original(service, peer, target, "grouped", source, baseline)
