@@ -2183,6 +2183,10 @@ class NativeApplications(
                             "Compiled application exceeds the controller-reported application capacity."
                         )
                     if inline_operation:
+                        if inline_operation.KIND == "inline-monitor":
+                            await inline_operation.guard_network_commands(
+                                self, session, actual, files, compilation["root"]
+                            )
                         await inline_operation.guard(self, session, actual, compilation)
                     if input_edit:
                         await self.input_live_guard(session, options, compilation, files)

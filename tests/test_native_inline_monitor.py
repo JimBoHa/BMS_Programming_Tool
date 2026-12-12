@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from bacpypes3.pdu import PDUData
 from bacpypes3.primitivedata import (
+    Boolean,
     CharacterString,
     Enumerated,
     ObjectIdentifier,
@@ -42,6 +43,7 @@ def fixture(
     fan=False,
     fan_port=4,
     direct=False,
+    network_input=False,
 ):
     source, directory, parameters = parameters_source(model=model, cid=194, modules=0)
     editor = MoiIdentity(source)
@@ -102,6 +104,19 @@ def fixture(
     )
     if duplicate:
         add(536, 19, 536, ROOT + ".536_44", "Second declaration", {}, public_instance=18)
+    if network_input:
+        add(
+            528,
+            40,
+            19,
+            ROOT + ".19_40",
+            "Schedule input",
+            {
+                3807: Boolean(True),
+                2567: Boolean(True),
+                3365: Enumerated(7000),
+            },
+        )
     sensor_ref = "controller/duct" if wrong_pickup else "controller/integral"
     add(
         556,
@@ -283,7 +298,16 @@ def test_readback_requires_original_lineage_and_verifies_effective_settings():
         reconstruct(native, {**intent, "first_instance": 700})
 
 
-def observation_peer(peer, fault, *, floating=None, first_instance=100, allocated_count=26):
+def observation_peer(
+    peer,
+    fault,
+    *,
+    floating=None,
+    first_instance=100,
+    allocated_count=26,
+    model="FX-PCV1630-0",
+    firmware="6.2.0.1054",
+):
     import time
     from types import MethodType
 
@@ -293,8 +317,10 @@ def observation_peer(peer, fault, *, floating=None, first_instance=100, allocate
     from bacpypes3.errors import ExecutionError
     from bacpypes3.primitivedata import Boolean
 
-    peer.files = fixture()
-    peer.metadata.update({"model-name": "FX-PCV1630-0", "firmware-revision": "6.2.0.1054"})
+    has_input = firmware == "6.2.2.6"
+    peer.files = fixture(model=model, network_input=has_input)
+    peer.schedule_priority = None
+    peer.metadata.update({"model-name": model, "firmware-revision": firmware})
     direct = peer.do_ReadPropertyRequest
     peer.clearance_reads = []
     peer.clock_started = None
@@ -312,6 +338,13 @@ def observation_peer(peer, fault, *, floating=None, first_instance=100, allocate
         pid = int(req.propertyIdentifier)
         if key == (8, self.instance) and pid == 787:
             value = Unsigned(90)
+        elif has_input and key == (19, 40) and pid == 77:
+            value = CharacterString("Schedule input")
+        elif has_input and key == (19, 40) and pid == 87:
+            slots = [PriorityValue(null=()) for _ in range(16)]
+            if peer.schedule_priority is not None:
+                slots[peer.schedule_priority - 1] = PriorityValue(unsigned=2)
+            value = PriorityArray(slots)
         elif key in physical:
             name, unit = physical[key]
             if key == (1, 16) and floating is not None and pid in floating:
@@ -389,6 +422,27 @@ from .test_native_applications import native_link as native_link  # noqa: E402, 
 
 
 @pytest.mark.parametrize(
+    "firmware,clock,compiled",
+    [
+        ("6.2.2.6", False, {}),
+        ("6.2.2.6", True, {"floating_valve": {}}),
+        ("6.2.2.6", True, {"sampling_register": {}}),
+        ("6.2.2.6", True, {"profile": "different-operation"}),
+        ("6.2.2.7", True, {}),
+    ],
+)
+async def test_new_release_is_scoped_to_the_basic_proportional_clock(firmware, clock, compiled):
+    from bms_tool.native_inline_monitor import PROFILE
+    from bms_tool.native_inline_monitor_transfer import operating_state
+
+    identity = {"device": "device,1", "model-name": "MS-VMA1630-0", "firmware-revision": firmware}
+    with pytest.raises(ValueError, match="no matching monitor profile"):
+        await operating_state(
+            None, None, identity, {"profile": PROFILE, **compiled}, clock_monitor=clock
+        )
+
+
+@pytest.mark.parametrize(
     "fault,reason",
     [
         ("override", "command"),
@@ -416,6 +470,39 @@ async def test_real_datagrams_refuse_unproven_operating_conditions(native_link, 
     assert ("state", "start-restore") not in peer.events
 
 
+async def test_second_release_checks_network_owners_at_review_and_again_before_write(native_link):
+    from bms_tool.native_inline_monitor_transfer import MonitorApply, review
+
+    peer, _, _, service, target = native_link
+    observation_peer(peer, "", firmware="6.2.2.6")
+    cap = await service.capture(**target, operation_id="capture-network-owner")
+    options = MonitorReview(
+        **target,
+        operation_id="review-network-owner",
+        capture_id=cap["id"],
+        snapshot_sha256=cap["snapshot_evidence_sha256"],
+        first_instance=100,
+    )
+    peer.schedule_priority = 15
+    with pytest.raises(ValueError, match="Schedule input .*priority 15"):
+        await review(service, options)
+    peer.schedule_priority = None
+    plan = await review(service, options.model_copy(update={"operation_id": "review-empty-input"}))
+    peer.schedule_priority = 16
+    req = MonitorApply(
+        operation_id="apply-network-owner",
+        token=plan["token"],
+        review_sha256=plan["review_sha256"],
+        monitor_confirmed=True,
+        application_transfer_confirmed=True,
+    )
+    result = await service.apply_reviewed(req, default_edit=False, inline_kind="inline-monitor")
+    assert result["result"]["status"] == "not_sent" and not result["pending"]
+    assert any("Schedule input (priority 16)" in detail for detail in result["result"]["errors"])
+    assert not result["result"]["may_have_applied"]
+    assert ("state", "start-restore") not in peer.events
+
+
 async def test_lost_allocation_read_requires_a_new_attributed_absence(native_link):
     from bms_tool.native_inline_monitor_transfer import review
 
@@ -437,12 +524,24 @@ async def test_lost_allocation_read_requires_a_new_attributed_absence(native_lin
     assert ("state", "start-restore") not in peer.events
 
 
-@pytest.mark.parametrize("clock", ["advancing", "stationary"])
-async def test_real_datagrams_apply_reconcile_and_recover_reviewed_original(native_link, clock):
+@pytest.mark.parametrize(
+    "model,firmware,clock",
+    [
+        ("FX-PCV1630-0", "6.2.0.1054", "advancing"),
+        ("FX-PCV1630-0", "6.2.0.1054", "stationary"),
+        ("MS-VMA1630-0", "6.2.2.6", "advancing"),
+        ("FX-PCV1630-0", "6.2.2.6", "advancing"),
+    ],
+)
+async def test_real_datagrams_apply_reconcile_and_recover_reviewed_original(
+    native_link, model, firmware, clock
+):
     from bms_tool.native_inline_monitor_transfer import MonitorApply, review
 
     peer, _, _, service, target = native_link
-    observation_peer(peer, "clock-stalled" if clock == "stationary" else "")
+    observation_peer(
+        peer, "clock-stalled" if clock == "stationary" else "", model=model, firmware=firmware
+    )
     cap = await service.capture(**target, operation_id="capture-original")
     options = MonitorReview(
         **target,
@@ -482,5 +581,6 @@ async def test_real_datagrams_apply_reconcile_and_recover_reviewed_original(nati
         application_transfer_confirmed=True,
     )
     assert r["result"]["status"] == "verified", r["result"]
-    assert len(MoiIdentity(peer.files[3]).records) == len(MoiIdentity(fixture()[3]).records)
+    original = fixture(model=model, network_input=firmware == "6.2.2.6")
+    assert len(MoiIdentity(peer.files[3]).records) == len(MoiIdentity(original[3]).records)
     assert peer.events.count(("state", "start-restore")) == 2

@@ -66,9 +66,19 @@ def allocation_scope():
     }
 
 
-async def operating_state(native, session, identity, compilation):
+async def operating_state(native, session, identity, compilation, *, clock_monitor=False):
     device = identity["device"]
-    if identity["model-name"] not in MODELS or identity["firmware-revision"] != FIRMWARE:
+    firmware = identity["firmware-revision"]
+    # The full shadow and valve workflows share this I/O check. Only the
+    # small diagnostic has a release-6.2.2.6 commissioning path.
+    basic_clock = (
+        clock_monitor
+        and firmware == "6.2.2.6"
+        and compilation.get("profile") == PROFILE
+        and "floating_valve" not in compilation
+        and "sampling_register" not in compilation
+    )
+    if identity["model-name"] not in MODELS or (firmware != FIRMWARE and not basic_clock):
         raise ValueError("This controller model and firmware have no matching monitor profile.")
     if int(await native.path._read(session, device, "system-status")) != 0:
         raise ValueError("The selected controller must be operational.")
@@ -143,7 +153,7 @@ async def confirm_individual_absence(native, session, points):
 
 
 async def check_allocations(native, session, identity, compilation):
-    readings = await operating_state(native, session, identity, compilation)
+    readings = await operating_state(native, session, identity, compilation, clock_monitor=True)
     floor = int(await native.input_atomic(session, identity["device"], 787, Unsigned))
     points = compilation["added_objects"]
     if len(set(points)) != len(points):
@@ -154,6 +164,53 @@ async def check_allocations(native, session, identity, compilation):
         )
     await confirm_individual_absence(native, session, points)
     return {"allocator": floor, "confirmed_absent": len(points), "values": readings}
+
+
+async def guard_network_commands(native, session, identity, files, root):
+    """A program restart can clear a supervisory command even when its fallback matches."""
+    if identity["firmware-revision"] != "6.2.2.6":
+        return
+    app = MoiIdentity(files[3])
+    read = app.reader.scalar
+    types = {526: 2, 528: 19, 530: 5}
+    seen = set()
+    active = []
+    for record in app.records:
+        kind = record["class_id"]
+        if kind not in types:
+            continue
+        ref = read(record, 32527)
+        if not isinstance(ref, str):
+            raise ValueError("A network input has an unreadable native reference.")
+        if ref.rpartition(".")[0] != root:
+            continue
+        flags = (read(record, 3807), read(record, 2567))
+        if any(flag is False for flag in flags):
+            continue
+        oid, name = read(record, 75), read(record, 2390)
+        if (
+            any(flag is not True for flag in flags)
+            or not oid
+            or not name
+            or oid in seen
+            or int(ObjectIdentifier(oid)[0]) != types[kind]
+        ):
+            raise ValueError("A root network input could not be identified for the restart.")
+        seen.add(oid)
+        if str(await native.path._read(session, oid, "object-name")) != name:
+            raise ValueError("A live network input differs from the captured program.")
+        slots = list(await native.path._read(session, oid, "priority-array"))
+        if len(slots) != 16 or any(getattr(s, "_choice", None) is None for s in slots):
+            raise ValueError(f"Cannot verify all command priorities on {name}.")
+        occupied = [str(i) for i, slot in enumerate(slots, 1) if slot._choice != "null"]
+        if occupied:
+            active.append(f"{name} (priority {', '.join(occupied)})")
+    if active:
+        raise ValueError(
+            "A restart could clear active network input commands: "
+            + "; ".join(active)
+            + ". Coordinate release and reissue with their original owners before commissioning."
+        )
 
 
 async def review(native, options):
@@ -193,6 +250,7 @@ async def review(native, options):
                 raise ValueError(
                     "The current controller differs from the selected original backup."
                 )
+            await guard_network_commands(native, session, identity, files, compilation["root"])
             guard = await check_allocations(native, session, identity, compilation)
         instance = int(ObjectIdentifier(options.device)[1])
         body = dict(
