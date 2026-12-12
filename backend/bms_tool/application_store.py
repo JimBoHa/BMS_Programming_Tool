@@ -265,7 +265,12 @@ class ApplicationStore:
                 "SELECT pending FROM application_transfers WHERE id=?", (receipt_id,)
             ).fetchone():
                 raise ValueError("Native transfer has no durable intent.")
-            if stage in {"monitor-return-intent", "interrupted-recovery-intent"}:
+            if stage in {
+                "monitor-return-intent",
+                "interrupted-recovery-intent",
+                "interrupted-trial-return-intent",
+                "failed-start-return-intent",
+            }:
                 # Reserve one attempt on the existing pending receipt. Do not
                 # release its station lock or replace the original result.
                 pending = db.execute(
@@ -281,7 +286,7 @@ class ApplicationStore:
                         raise ValueError("This receipt already has an original return attempt.")
                 previous = (
                     "dispatch-application-block"
-                    if stage == "interrupted-recovery-intent"
+                    if stage in {"interrupted-recovery-intent", "interrupted-trial-return-intent"}
                     else "readback"
                 )
                 if (

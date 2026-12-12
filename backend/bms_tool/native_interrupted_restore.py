@@ -53,7 +53,20 @@ def interrupted(native, options):
         or result.get("status") != "unknown"
         or result.get("protocol_accepted") is not False
         or result.get("may_have_applied") is not True
-        or len(events) < 5
+    ):
+        raise ValueError("Only a pending historical restore interrupted during File 3 qualifies.")
+    native.instances._available(intent["target"], returning_monitor=rid)
+    native.instances._endpoint(options, native.bacnet.require())
+    payload = snapshot.reconstruct_intent(native.storage, intent)
+    chunk, sizes = prefix_layout(native, intent, events, payload)
+    return intent, seal(events[-1]), payload, chunk, sizes
+
+
+def prefix_layout(native, intent, events, payload):
+    """Reconstruct the two possible final offsets from an interrupted serial journal."""
+    rid = intent["id"]
+    if (
+        len(events) < 5
         or any(e["receipt_id"] != rid for e in events)
         or [e["stage"] for e in events[:4]]
         != [
@@ -64,10 +77,7 @@ def interrupted(native, options):
         ]
         or any(e["stage"] != "dispatch-application-block" for e in events[4:])
     ):
-        raise ValueError("Only a pending historical restore interrupted during File 3 qualifies.")
-    native.instances._available(intent["target"], returning_monitor=rid)
-    native.instances._endpoint(options, native.bacnet.require())
-    payload = snapshot.reconstruct_intent(native.storage, intent)
+        raise ValueError("Only a transfer interrupted during a File 3 block qualifies.")
     retained = native.storage.capture_folder(intent["backup_id"]) / "reviewed-application.bin"
     if sha(payload) != intent["payload_sha256"] or read_private(retained, len(payload)) != payload:
         raise ValueError("The exact retained payload changed.")
@@ -92,12 +102,10 @@ def interrupted(native, options):
     sizes = {sent, events[-1]["detail"]["offset"]} - {0, len(payload)}
     if not sizes:
         raise ValueError("No provable nonempty partial prefix.")
-    return intent, seal(events[-1]), payload, chunk, sizes
+    return chunk, sizes
 
 
-async def bind(native, options, session):
-    intent, tip, payload, chunk, sizes = interrupted(native, options)
-
+async def read_prefix(native, options, session, intent, payload, chunk, sizes):
     async def check():
         actual = await native.instances._identity(session, "device,4194303")
         if actual != intent["identity"]:
@@ -114,6 +122,12 @@ async def bind(native, options, session):
     observed = await native.files.read(session, 3, chunk=chunk)
     if len(observed) != size or observed != payload[:size] or await check() != size:
         raise ValueError("Live File 3 must exactly match the interrupted prefix throughout.")
+    return observed
+
+
+async def bind(native, options, session):
+    intent, tip, payload, chunk, sizes = interrupted(native, options)
+    observed = await read_prefix(native, options, session, intent, payload, chunk, sizes)
     if interrupted(native, options)[1] != tip:
         raise ValueError("The interruption changed during inspection.")
     native.path._guard(session)
@@ -126,7 +140,7 @@ async def bind(native, options, session):
         "identity": intent["identity"],
         "backup_id": intent["backup_id"],
         "source_id": intent["restore_source"]["request"]["restore_capture_id"],
-        "partial_bytes": size,
+        "partial_bytes": len(observed),
         "partial_sha256": sha(observed),
         "payload_bytes": len(payload),
         "payload_sha256": sha(payload),
