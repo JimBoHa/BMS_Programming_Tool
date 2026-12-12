@@ -18,6 +18,7 @@ from . import native_inline_activation as inline_activation
 from . import native_inline_heat_transfer as inline_heat
 from . import native_inline_monitor_transfer as inline_monitor
 from . import native_inline_shadow as inline_shadow
+from . import native_window_observation as window_observation
 from .application_files import ApplicationFiles
 from .application_preservation import verify_preservation
 from .application_store import (
@@ -2590,6 +2591,10 @@ def native_application_router(service):
     @router.post("/inline-monitor/review")
     async def review_inline_monitor(body: inline_monitor.ClockMonitorReview):
         return await inline_monitor.review(service, body)
+
+    @router.post("/inline-monitor/observe")
+    async def observe_inline_window(body: window_observation.ObserveWindow):
+        return await window_observation.observe(service, body)
 
     @router.post("/inline-monitor/apply")
     async def apply_inline_monitor(body: inline_monitor.MonitorApply):

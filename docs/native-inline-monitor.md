@@ -203,6 +203,37 @@ before considering another transfer. The diagnostic does not drive any
 previously connected logic or qualify a valve control change. In particular,
 its unfilled or stale register bank must never be used as an airflow permissive.
 
+### Checking the running window
+
+After a verified revision 2 monitor transfer, POST to
+`inline-monitor/observe` in the native application API. Supply the original
+address, router, network and Device, the transfer's `receipt_id`, and a
+fresh `operation_id`. The request uses the confirmed source and reads the
+running file directly. It sends no point commands or backup or restore
+requests. It cannot resolve a pending transfer or authorize a control change.
+
+The returned comparison includes individual readings, request and reply
+times and a count of excluded readings. A read crossing a countdown
+transition cannot establish a stable sample. A missed second clears the
+independent history. Repeated readings in one second check that the completed
+sample holds its value. Only the final input reading in each second belongs
+in the controller's next sample.
+
+- `matched` requires all 60 clock positions, a rollover, a repeated reading,
+  changing samples and input agreement. The countdown trial checks the exact
+  value and mean expected at each clock position. The airflow window checks
+  a mean only after observing 30 consecutive completed samples. Each full
+  window trial requires at least ten mean comparisons.
+- `inconclusive` includes insufficient time coverage or an unchanged supply
+  reading. Check the source and repeat the read-only observation.
+- `mismatch` reports disagreement in the timing, track selection, source,
+  sample or mean. Review the raw observations before making any further change.
+
+The check reads the station identity, restore timestamp, operating state and
+signal quality. It stops on a changed target, missing signal or unreliable
+reply. A successful check covers the diagnostic only. It cannot prove duct
+airflow or valve movement.
+
 ## Reviewing the inline reheat sequence offline
 
 The full reheat program is an engineering draft for matching 6.2 applications.

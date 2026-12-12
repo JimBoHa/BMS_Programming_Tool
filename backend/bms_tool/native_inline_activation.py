@@ -187,7 +187,11 @@ async def sample(native, session, compilation):
         value, quality = values
         if not isinstance(quality, Enumerated) or int(quality) != 0:
             raise ValueError(f"The running {name} signal is unreliable.")
-        if name in ("ready", "permit"):
+        if name == "odd":
+            if not isinstance(value, (Boolean, Enumerated)) or int(value) not in (0, 1):
+                raise ValueError("Invalid diagnostic odd-second flag.")
+            out[name] = bool(value)
+        elif name in ("ready", "permit"):
             if not isinstance(value, Boolean):
                 raise ValueError("Invalid Boolean observation.")
             out[name] = bool(value)
