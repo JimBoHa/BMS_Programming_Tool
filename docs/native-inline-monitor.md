@@ -234,6 +234,26 @@ signal quality. It stops on a changed target, missing signal or unreliable
 reply. A successful check covers the diagnostic only. It cannot prove duct
 airflow or valve movement.
 
+### Checking identifiers in pairs
+
+On routes that take a long time to confirm hundreds of identifiers, set
+`"paired_allocation_reads": true` when reviewing a full `clock-30` or
+`airflow-30` monitor or a grouped observation. The default method remains
+available when this option is absent. Use the default method for a direct
+serial connection.
+
+The service checks two identifiers at a time. It starts the second read
+120 milliseconds after the first and waits for the pair before moving on.
+Every single identifier requires its own attributed unknown-object response.
+An ambiguous reply, an in-use address or a cancelled read cannot count as a
+free address. The existing single retry for a lost read applies only to that
+identifier. If the route cannot handle overlapping transactions, repeat the
+review with the default method.
+
+The review records the choice. Applying a reviewed drawing repeats the
+complete check on the same route and rechecks capacity, identity and operating
+conditions. Neither the review lifetime nor any file-write behavior changes.
+
 ### Reading retained samples on a slower route
 
 The default observation uses direct reads. If network delays skip seconds,

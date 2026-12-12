@@ -2188,7 +2188,14 @@ class NativeApplications(
                             "Compiled application exceeds the controller-reported application capacity."
                         )
                     if inline_operation:
-                        await inline_operation.guard(self, session, actual, compilation)
+                        if inline_operation in (inline_monitor, inline_grouped) and getattr(
+                            options, "paired_allocation_reads", False
+                        ):
+                            await inline_operation.guard(
+                                self, session, actual, compilation, paired=True
+                            )
+                        else:
+                            await inline_operation.guard(self, session, actual, compilation)
                         if inline_operation in (inline_monitor, inline_grouped):
                             await inline_operation.guard_network_commands(
                                 self, session, actual, files, compilation["root"], options

@@ -28,6 +28,7 @@ scope = monitor.allocation_scope
 
 
 class GroupedReview(monitor.MonitorReview):
+    paired_allocation_reads: StrictBool = False
     clock_receipt: restore.Identifier
     flow_receipt: restore.Identifier
     draft_review_sha256: restore.Hash
@@ -44,7 +45,10 @@ class GroupedApply(StrictModel):
 
 
 def receipt_fields(options):
-    return {"grouped_request": options.model_dump(exclude={"operation_id"})}
+    exclude = {"operation_id"}
+    if not options.paired_allocation_reads:
+        exclude.add("paired_allocation_reads")
+    return {"grouped_request": options.model_dump(exclude=exclude)}
 
 
 def local_review(native, options):
@@ -150,11 +154,14 @@ async def budget(native, session, identity, graph):
     }
 
 
-async def guard(native, session, identity, compilation):
+async def guard(native, session, identity, compilation, *, paired=False):
     before = await budget(native, session, identity, compilation)
     await monitor.operating_state(native, session, identity, compilation, grouped_observation=True)
     points = compilation["added_objects"]
-    await shadow.confirm_absence(native, session, points)
+    if paired:
+        await monitor.confirm_paired_absence(native, session, points)
+    else:
+        await shadow.confirm_absence(native, session, points)
     if (await native.identity(session, identity["device"]))[0] != identity:
         raise ValueError("The controller changed during the grouped identifier review.")
     current = await budget(native, session, identity, compilation)
@@ -163,7 +170,10 @@ async def guard(native, session, identity, compilation):
     values = await monitor.operating_state(
         native, session, identity, compilation, grouped_observation=True
     )
-    return {"confirmed_absent": len(points), "capacity": current, "values": values}
+    report = {"confirmed_absent": len(points), "capacity": current, "values": values}
+    if paired:
+        report["paired_allocation_reads"] = True
+    return report
 
 
 async def guard_network_commands(native, session, identity, files, root, options):
@@ -198,7 +208,9 @@ async def review(native, options):
             PropertyEvidence.pin(session, options.router)
             if (await native.identity(session, options.device))[0] != identity:
                 raise ValueError("The controller identity differs from the grouped draft source.")
-            live = await guard(native, session, identity, compilation)
+            live = await guard(
+                native, session, identity, compilation, paired=options.paired_allocation_reads
+            )
             await guard_network_commands(
                 native, session, identity, files, compilation["root"], options
             )
@@ -245,6 +257,8 @@ def validate_review(plan):
         or body.get("change_kind") != KIND
         or not body.get("can_apply")
         or body.get("grouped_request") != receipt_fields(plan["options"])["grouped_request"]
+        or body.get("live_review", {}).get("paired_allocation_reads", False)
+        is not plan["options"].paired_allocation_reads
         or seal(body) != plan["digest"]
     ):
         raise ValueError("The grouped observation review is stale or inconsistent.")

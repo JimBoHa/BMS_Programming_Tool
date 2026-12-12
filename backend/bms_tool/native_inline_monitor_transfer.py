@@ -31,6 +31,7 @@ class MonitorReview(DeviceDetailsRequest):
 
 
 class ClockMonitorReview(MonitorReview):
+    paired_allocation_reads: StrictBool = False
     sample_register: StrictBool = False
     activity_input: StrictBool = False
     register_source: Literal["countdown", "supply-airflow"] = "countdown"
@@ -183,7 +184,44 @@ async def confirm_individual_absence(native, session, points):
             raise ValueError(f"The controller did not confirm that {point} is unused ({detail}).")
 
 
-async def check_allocations(native, session, identity, compilation):
+async def confirm_paired_absence(native, session, points):
+    """Stagger at most two individual reads. No command, capture or transfer runs here."""
+    if not points or len(set(points)) != len(points):
+        raise ValueError("Provide distinct identifiers for a paired verification.")
+    if getattr(session["app"], "mstp_link", None) is not None:
+        raise ValueError("Use individual allocation reads on a direct serial connection.")
+    for offset in range(0, len(points), 2):
+        # Each single-slot reader still requires an attributed unknown-object
+        # response. It can retry only its own lost read, inside this group.
+        tasks = []
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks.append(
+                    group.create_task(
+                        confirm_individual_absence(native, session, points[offset : offset + 1])
+                    )
+                )
+                if offset + 1 < len(points):
+                    await asyncio.sleep(0.12)
+                    tasks.append(
+                        group.create_task(
+                            confirm_individual_absence(
+                                native, session, points[offset + 1 : offset + 2]
+                            )
+                        )
+                    )
+        except ExceptionGroup as exc:
+            # TaskGroup has retired both requests and their UDP evidence hooks.
+            # A valid response to the sibling request cannot clear this slot.
+            raise ValueError(f"Paired identifier check failed. {exc.exceptions[0]}") from exc
+        # Independently cancelled children do not cause TaskGroup to raise.
+        for task in tasks:
+            if task.cancelled():
+                raise ValueError("An identifier read was cancelled before confirming absence.")
+            task.result()
+
+
+async def check_allocations(native, session, identity, compilation, *, paired=False):
     readings = await operating_state(native, session, identity, compilation, clock_monitor=True)
     floor = int(await native.input_atomic(session, identity["device"], 787, Unsigned))
     points = compilation["added_objects"]
@@ -198,7 +236,13 @@ async def check_allocations(native, session, identity, compilation):
         from .native_inline_window import check_capacity
 
         result["capacity"] = await check_capacity(native, session, identity, compilation)
-    await confirm_individual_absence(native, session, points)
+    if paired:
+        if reviewed_window(compilation) not in ("clock-30", "airflow-30"):
+            raise ValueError("Paired allocation checks require a full window diagnostic.")
+        await confirm_paired_absence(native, session, points)
+        result["paired_allocation_reads"] = True
+    else:
+        await confirm_individual_absence(native, session, points)
     if "window_probe" in compilation:
         # One read per object can take several minutes on a routed trunk.
         # The original quality and priority readings may no longer be current.
@@ -337,7 +381,13 @@ async def review(native, options):
                 raise ValueError(
                     "The current controller differs from the selected original backup."
                 )
-            guard = await check_allocations(native, session, identity, compilation)
+            guard = await check_allocations(
+                native,
+                session,
+                identity,
+                compilation,
+                paired=getattr(options, "paired_allocation_reads", False),
+            )
             await guard_network_commands(
                 native, session, identity, files, compilation["root"], options
             )
@@ -421,6 +471,10 @@ def validate_review(plan):
         or reviewed_window(body["compilation"]) != getattr(plan["options"], "window_probe", "off")
         or reviewed_compact(body["compilation"])
         != getattr(plan["options"], "compact_window", False)
+        or body.get("paired_allocation_reads", False)
+        is not getattr(plan["options"], "paired_allocation_reads", False)
+        or body.get("live_review", {}).get("paired_allocation_reads", False)
+        is not getattr(plan["options"], "paired_allocation_reads", False)
         or body.get("scheduled_reissue_object")
         != getattr(plan["options"], "scheduled_reissue_object", None)
         or body.get("auto_reissue_object") != getattr(plan["options"], "auto_reissue_object", None)
@@ -557,6 +611,8 @@ scope = allocation_scope
 
 def receipt_fields(options):
     result = {"first_instance": options.first_instance}
+    if getattr(options, "paired_allocation_reads", False):
+        result["paired_allocation_reads"] = True
     if getattr(options, "scheduled_reissue_object", None):
         result["scheduled_reissue_object"] = options.scheduled_reissue_object
     if getattr(options, "auto_reissue_object", None):
