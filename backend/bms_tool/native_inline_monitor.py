@@ -240,7 +240,13 @@ def compile_monitor(
     activity_input=False,
     register_source="countdown",
     pulse_witness=False,
+    window_probe="off",
+    window_revision=2,
 ):
+    from .native_inline_window import MODES
+
+    if window_probe not in MODES or (window_probe != "off" and sample_register):
+        raise ValueError("Choose a window probe or the older sampling register separately.")
     if type(first_instance) is not int or not 1 <= first_instance <= LIMIT:
         raise ValueError("Select a valid first native object instance.")
     if type(sample_register) is not bool:
@@ -384,6 +390,37 @@ def compile_monitor(
     added_wires = [(n + 5, 1081, n + 6, 513)]
     register = None
     activity = None
+    window = None
+    if window_probe != "off":
+        from .native_inline_window import append_window
+
+        supply = None
+        if window_probe != "clock-30":
+            source_ref = read(physical["calculation"], 32527)
+            source_block = single(
+                (b for b in g["blocks"] if b["ref"] == source_ref),
+                "The sampling window needs a unique airflow calculation.",
+            )
+            supply = (source_block["index"], read(physical["flow"], 3365))
+        links, window = append_window(
+            app,
+            ref,
+            add,
+            n + len(members),
+            (n + 5, 1081),
+            (n + 6, 85),
+            window_probe,
+            supply,
+            revision=window_revision,
+        )
+        if supply is not None:
+            window["airflow_source"] = {
+                "object": read(physical["flow"], 75),
+                "parent": source_ref,
+                "port": supply[1],
+                "units": read(physical["flow"], 117),
+            }
+        added_wires.extend(links)
     if sample_register:
         from .native_inline_register import append_clock_activity, append_clock_register
 
@@ -444,6 +481,18 @@ def compile_monitor(
     output = archive(app, ordered)
     actual = MoiIdentity(output)
     parsed = actual.reader.diagram(ref, retained_activity_refs=True)
+    if window is not None:
+        first_added = len(g["blocks"])
+        if any(link[2] < first_added for link in added_wires):
+            raise ValueError("A diagnostic wire would change existing control.")
+        actual_root = actual.reader.records[ref]
+        window["resources"] = {
+            "records": len(actual.records),
+            "root_members": len(parsed["blocks"]),
+            "root_bytes": actual_root["end_offset"] - actual_root["offset"],
+            "expanded_bytes": len(actual.data),
+            "file_bytes": len(output),
+        }
     verify_layout(app, actual, footer, parsed)
     if activity is not None:
         from .native_inline_register import verify_clock_activity
@@ -495,6 +544,7 @@ def compile_monitor(
         "original_wires": len(g["connections"]),
         "observations": observations,
         "clock_witness": clock_output,
+        **({"window_probe": window} if window is not None else {}),
         **({"sampling_register": register} if register is not None else {}),
         **({"register_input_activity": activity} if activity is not None else {}),
         "added_objects": identifiers,

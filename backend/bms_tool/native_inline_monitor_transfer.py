@@ -35,6 +35,14 @@ class ClockMonitorReview(MonitorReview):
     activity_input: StrictBool = False
     register_source: Literal["countdown", "supply-airflow"] = "countdown"
     pulse_witness: StrictBool = False
+    window_probe: Literal["off", "airflow-edge", "clock-30", "airflow-30"] = "off"
+    scheduled_reissue_object: str | None = Field(
+        default=None, pattern=r"^multi-state-value,(0|[1-9][0-9]{0,6})$"
+    )
+
+
+def reviewed_window(compilation):
+    return compilation.get("window_probe", {}).get("mode", "off")
 
 
 def reviewed_register_source(compilation):
@@ -77,6 +85,7 @@ async def operating_state(native, session, identity, compilation, *, clock_monit
         and compilation.get("profile") == PROFILE
         and "floating_valve" not in compilation
         and "sampling_register" not in compilation
+        and "window_probe" not in compilation
     )
     if identity["model-name"] not in MODELS or (firmware != FIRMWARE and not basic_clock):
         raise ValueError("This controller model and firmware have no matching monitor profile.")
@@ -162,13 +171,37 @@ async def check_allocations(native, session, identity, compilation):
         raise ValueError(
             f"The selected controller reserves lower instances. Choose a first instance of {floor} or higher."
         )
+    result = {"allocator": floor, "confirmed_absent": len(points), "values": readings}
+    if "window_probe" in compilation:
+        from .native_inline_window import check_capacity
+
+        result["capacity"] = await check_capacity(native, session, identity, compilation)
     await confirm_individual_absence(native, session, points)
-    return {"allocator": floor, "confirmed_absent": len(points), "values": readings}
+    if "window_probe" in compilation:
+        # One read per object can take several minutes on a routed trunk.
+        # The original quality and priority readings may no longer be current.
+        if (await native.identity(session, identity["device"]))[0] != identity:
+            raise ValueError("The controller changed during the window allocation check.")
+        current = await check_capacity(native, session, identity, compilation)
+        limit = int(await native.input_atomic(session, identity["device"], 787, Unsigned))
+        if limit != floor or any(
+            current[k] != result["capacity"][k] for k in ("allocated", "maximum")
+        ):
+            raise ValueError("The controller allocation changed during the window check.")
+        result["capacity"] = current
+        result["values"] = await operating_state(
+            native, session, identity, compilation, clock_monitor=True
+        )
+    return result
 
 
-async def guard_network_commands(native, session, identity, files, root):
+async def guard_network_commands(native, session, identity, files, root, options=None):
     """A program restart can clear a supervisory command even when its fallback matches."""
-    if identity["firmware-revision"] != "6.2.2.6":
+    window = getattr(options, "window_probe", "off") != "off"
+    reissue = getattr(options, "scheduled_reissue_object", None)
+    if reissue and (not window or identity["firmware-revision"] != FIRMWARE):
+        raise ValueError("Scheduled reissue requires the proportional window observation profile.")
+    if identity["firmware-revision"] != "6.2.2.6" and not window:
         return
     app = MoiIdentity(files[3])
     read = app.reader.scalar
@@ -203,8 +236,15 @@ async def guard_network_commands(native, session, identity, files, root):
         if len(slots) != 16 or any(getattr(s, "_choice", None) is None for s in slots):
             raise ValueError(f"Cannot verify all command priorities on {name}.")
         occupied = [str(i) for i, slot in enumerate(slots, 1) if slot._choice != "null"]
+        if oid == reissue:
+            from .native_inline_window import check_unoccupied
+
+            await check_unoccupied(native, session, oid, name, slots)
+            continue
         if occupied:
             active.append(f"{name} (priority {', '.join(occupied)})")
+    if reissue and reissue not in seen:
+        raise ValueError("The scheduled reissue point is absent from the captured network inputs.")
     if active:
         raise ValueError(
             "A restart could clear active network input commands: "
@@ -233,6 +273,7 @@ async def review(native, options):
         activity_input = isinstance(options, ClockMonitorReview) and options.activity_input
         register_source = getattr(options, "register_source", "countdown")
         pulse_witness = getattr(options, "pulse_witness", False)
+        window = getattr(options, "window_probe", "off")
         out, compilation = compile_monitor(
             files,
             options.first_instance,
@@ -241,6 +282,7 @@ async def review(native, options):
             activity_input=activity_input,
             register_source=register_source,
             pulse_witness=pulse_witness,
+            window_probe=window,
         )
         config, app = copy.deepcopy(native.bacnet.config), native.bacnet.require()
         async with native.path._path(options) as session:
@@ -250,8 +292,10 @@ async def review(native, options):
                 raise ValueError(
                     "The current controller differs from the selected original backup."
                 )
-            await guard_network_commands(native, session, identity, files, compilation["root"])
             guard = await check_allocations(native, session, identity, compilation)
+            await guard_network_commands(
+                native, session, identity, files, compilation["root"], options
+            )
         instance = int(ObjectIdentifier(options.device)[1])
         body = dict(
             profile=APPLICATION_PROFILE,
@@ -279,6 +323,18 @@ async def review(native, options):
                 + (" and a gated timing register" if with_register else "")
                 + (" with a Float activity input" if activity_input else "")
                 + (" and independent retriggerable timer observations" if pulse_witness else "")
+                + (
+                    " and the " + window + " diagnostic. Confirm clock samples separately"
+                    if window != "off"
+                    else ""
+                )
+                + (
+                    ". Coordinate priority 15 reissue on "
+                    + options.scheduled_reissue_object
+                    + " with the schedule owner and verify it after each restart"
+                    if getattr(options, "scheduled_reissue_object", None)
+                    else ""
+                )
                 + (
                     " sampling the captured supply airflow in CFM"
                     if register_source == "supply-airflow"
@@ -308,6 +364,9 @@ def validate_review(plan):
         or reviewed_register_source(body["compilation"])
         != getattr(plan["options"], "register_source", "countdown")
         or reviewed_pulse(body["compilation"]) != getattr(plan["options"], "pulse_witness", False)
+        or reviewed_window(body["compilation"]) != getattr(plan["options"], "window_probe", "off")
+        or body.get("scheduled_reissue_object")
+        != getattr(plan["options"], "scheduled_reissue_object", None)
     ):
         raise ValueError("The exact monitor review has changed. Review again.")
 
@@ -325,6 +384,7 @@ def fresh_compile(native, body, files):
         activity_input="register_input_activity" in body["compilation"],
         register_source=reviewed_register_source(body["compilation"]),
         pulse_witness=reviewed_pulse(body["compilation"]),
+        window_probe=reviewed_window(body["compilation"]),
     )
 
 
@@ -341,6 +401,8 @@ def reconstruct(native, intent):
         activity_input="register_input_activity" in intent["compilation"],
         register_source=reviewed_register_source(intent["compilation"]),
         pulse_witness=reviewed_pulse(intent["compilation"]),
+        window_probe=reviewed_window(intent["compilation"]),
+        window_revision=intent["compilation"].get("window_probe", {}).get("revision", 1),
     )
     if (
         report != intent["compilation"]
@@ -426,4 +488,7 @@ scope = allocation_scope
 
 
 def receipt_fields(options):
-    return {"first_instance": options.first_instance}
+    result = {"first_instance": options.first_instance}
+    if getattr(options, "scheduled_reissue_object", None):
+        result["scheduled_reissue_object"] = options.scheduled_reissue_object
+    return result

@@ -181,9 +181,12 @@ class NativePeer(Application):
         elif state == "end-restore":
             assert self.restore
             self.files[3] = bytes(self.stage)
-            self.instance = MoiIdentity(self.files[3]).instance
+            # Larger diagnostic drawings can spend a whole response interval
+            # decoding the same bytes twice on the peer's event loop.
+            restored = MoiIdentity(self.files[3])
+            self.instance = restored.instance
             if self.mode != "ignore-name":
-                self.metadata["object-name"] = MoiIdentity(self.files[3]).summary()["name"]
+                self.metadata["object-name"] = restored.summary()["name"]
             self.restore = False
             if self.mode == "not-operational":
                 self.metadata["system-status"] = 2
