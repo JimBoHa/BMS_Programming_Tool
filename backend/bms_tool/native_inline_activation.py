@@ -224,6 +224,18 @@ def validate_samples(rows):
             raise ValueError(
                 "The running sequence has not filled a 30-sample window with the reviewed tuning values."
             )
+        # The installed MIN block selects the lower of supply airflow and the
+        # independent pickup calculation. Its sample cannot exceed supply airflow.
+        flow = row.get("flow")
+        if (
+            type(flow) not in (int, float)
+            or not math.isfinite(flow)
+            or flow < 0
+            or not 0 <= row["sample"] <= flow + 0.5
+        ):
+            raise ValueError(
+                "The corroborated sample is inconsistent with measured supply airflow."
+            )
         cap = max(0, min(100, (row["limit"] - row["duct"]) * 10))
         if (
             not 0 <= row["proposed_valve"] <= cap + 0.05

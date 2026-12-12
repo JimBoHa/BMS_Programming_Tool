@@ -328,6 +328,7 @@ def observations():
         {
             "time": float(t),
             "clock_witness": float(59 - t % 60),
+            "flow": 60,
             "sample": 60,
             "mean": 60,
             "ready": True,
@@ -403,9 +404,28 @@ def test_observed_mean_must_match_the_window_after_an_airflow_step():
     rows = observations()
     values = [40.0 if i < 22 else 80.0 for i in range(len(rows))]
     for i, row in enumerate(rows):
+        row["flow"] = values[i]
         row["sample"] = values[i]
         row["mean"] = sum(values[max(0, i - 29) : i + 1]) / min(i + 1, 30)
     assert validate_samples(rows)["mean"] == pytest.approx(sum(values[-30:]) / 30)
     rows[-1]["mean"] = 79
     with pytest.raises(ValueError, match="mean"):
         validate_samples(rows)
+
+
+@pytest.mark.parametrize("supply", [0.0, -1.0, float("nan"), None])
+def test_stale_internal_sample_cannot_confirm_heat_at_unproved_airflow(supply):
+    from bms_tool.native_inline_activation import validate_samples
+
+    rows = observations()
+    for row in rows:
+        row["flow"] = supply
+    with pytest.raises(ValueError, match="measured supply airflow"):
+        validate_samples(rows)
+
+
+def test_lower_corroborated_pickup_remains_valid():
+    from bms_tool.native_inline_activation import validate_samples
+
+    rows = [{**r, "flow": 90} for r in observations()]
+    assert validate_samples(rows)["mean"] == 60
