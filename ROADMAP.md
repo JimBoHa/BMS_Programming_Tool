@@ -471,6 +471,9 @@ verified returns on the same program. It preserves existing valve connections.
 The optional retained-register read can verify individual completed samples
 when a slow network prevents observing every second directly. It requires
 the same controller, an exact running drawing and a complete observed window.
+Full-window and grouped observation reviews can overlap two independent
+identifier reads. Each identifier still needs its own verified response during
+review and again before transfer.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.
