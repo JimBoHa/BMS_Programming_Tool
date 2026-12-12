@@ -283,7 +283,16 @@ def test_readback_requires_original_lineage_and_verifies_effective_settings():
         reconstruct(native, {**intent, "first_instance": 700})
 
 
-def observation_peer(peer, fault, *, floating=None, first_instance=100, allocated_count=26):
+def observation_peer(
+    peer,
+    fault,
+    *,
+    floating=None,
+    first_instance=100,
+    allocated_count=26,
+    model="FX-PCV1630-0",
+    firmware="6.2.0.1054",
+):
     import time
     from types import MethodType
 
@@ -293,8 +302,8 @@ def observation_peer(peer, fault, *, floating=None, first_instance=100, allocate
     from bacpypes3.errors import ExecutionError
     from bacpypes3.primitivedata import Boolean
 
-    peer.files = fixture()
-    peer.metadata.update({"model-name": "FX-PCV1630-0", "firmware-revision": "6.2.0.1054"})
+    peer.files = fixture(model=model)
+    peer.metadata.update({"model-name": model, "firmware-revision": firmware})
     direct = peer.do_ReadPropertyRequest
     peer.clearance_reads = []
     peer.clock_started = None
@@ -389,6 +398,27 @@ from .test_native_applications import native_link as native_link  # noqa: E402, 
 
 
 @pytest.mark.parametrize(
+    "firmware,clock,compiled",
+    [
+        ("6.2.2.6", False, {}),
+        ("6.2.2.6", True, {"floating_valve": {}}),
+        ("6.2.2.6", True, {"sampling_register": {}}),
+        ("6.2.2.6", True, {"profile": "different-operation"}),
+        ("6.2.2.7", True, {}),
+    ],
+)
+async def test_new_release_is_scoped_to_the_basic_proportional_clock(firmware, clock, compiled):
+    from bms_tool.native_inline_monitor import PROFILE
+    from bms_tool.native_inline_monitor_transfer import operating_state
+
+    identity = {"device": "device,1", "model-name": "MS-VMA1630-0", "firmware-revision": firmware}
+    with pytest.raises(ValueError, match="no matching monitor profile"):
+        await operating_state(
+            None, None, identity, {"profile": PROFILE, **compiled}, clock_monitor=clock
+        )
+
+
+@pytest.mark.parametrize(
     "fault,reason",
     [
         ("override", "command"),
@@ -437,12 +467,24 @@ async def test_lost_allocation_read_requires_a_new_attributed_absence(native_lin
     assert ("state", "start-restore") not in peer.events
 
 
-@pytest.mark.parametrize("clock", ["advancing", "stationary"])
-async def test_real_datagrams_apply_reconcile_and_recover_reviewed_original(native_link, clock):
+@pytest.mark.parametrize(
+    "model,firmware,clock",
+    [
+        ("FX-PCV1630-0", "6.2.0.1054", "advancing"),
+        ("FX-PCV1630-0", "6.2.0.1054", "stationary"),
+        ("MS-VMA1630-0", "6.2.2.6", "advancing"),
+        ("FX-PCV1630-0", "6.2.2.6", "advancing"),
+    ],
+)
+async def test_real_datagrams_apply_reconcile_and_recover_reviewed_original(
+    native_link, model, firmware, clock
+):
     from bms_tool.native_inline_monitor_transfer import MonitorApply, review
 
     peer, _, _, service, target = native_link
-    observation_peer(peer, "clock-stalled" if clock == "stationary" else "")
+    observation_peer(
+        peer, "clock-stalled" if clock == "stationary" else "", model=model, firmware=firmware
+    )
     cap = await service.capture(**target, operation_id="capture-original")
     options = MonitorReview(
         **target,

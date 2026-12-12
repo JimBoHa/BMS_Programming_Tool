@@ -66,9 +66,19 @@ def allocation_scope():
     }
 
 
-async def operating_state(native, session, identity, compilation):
+async def operating_state(native, session, identity, compilation, *, clock_monitor=False):
     device = identity["device"]
-    if identity["model-name"] not in MODELS or identity["firmware-revision"] != FIRMWARE:
+    firmware = identity["firmware-revision"]
+    # The full shadow and valve workflows share this I/O check. Only the
+    # small diagnostic has a release-6.2.2.6 commissioning path.
+    basic_clock = (
+        clock_monitor
+        and firmware == "6.2.2.6"
+        and compilation.get("profile") == PROFILE
+        and "floating_valve" not in compilation
+        and "sampling_register" not in compilation
+    )
+    if identity["model-name"] not in MODELS or (firmware != FIRMWARE and not basic_clock):
         raise ValueError("This controller model and firmware have no matching monitor profile.")
     if int(await native.path._read(session, device, "system-status")) != 0:
         raise ValueError("The selected controller must be operational.")
@@ -143,7 +153,7 @@ async def confirm_individual_absence(native, session, points):
 
 
 async def check_allocations(native, session, identity, compilation):
-    readings = await operating_state(native, session, identity, compilation)
+    readings = await operating_state(native, session, identity, compilation, clock_monitor=True)
     floor = int(await native.input_atomic(session, identity["device"], 787, Unsigned))
     points = compilation["added_objects"]
     if len(set(points)) != len(points):

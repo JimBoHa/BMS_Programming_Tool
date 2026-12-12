@@ -23,6 +23,12 @@ closing terminals, their order in the device type, the full stroke time and the
 command priorities. These values must match the selected controller's capture.
 The floating valve and integral damper keep their existing control connections.
 
+For firmware 6.2.2.6 on either model, use the basic seven-block clock and input
+monitor on a proportional inline application. Leave the sample register off.
+The review verifies the original capture and live terminal assignments before
+offering a download. After restart, inspect the downstream clock and the
+original valve and damper control, then restore the retained application.
+
 A confirmed `inline-monitor/apply` uses the one-use review token and digest,
 `monitor_confirmed` and `application_transfer_confirmed`. Transfer temporarily
 interrupts control. The seven internal blocks add one connection between the
