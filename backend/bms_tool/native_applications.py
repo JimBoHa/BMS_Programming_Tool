@@ -239,6 +239,10 @@ def backup_effects():
     }
 
 
+class NativeReadback(InstanceReconcile):
+    recover_missing_file_reply: StrictBool = False
+
+
 class NativeCapture(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
 
@@ -558,7 +562,7 @@ class NativeApplications(
             raise ValueError("Native and standard controller identities disagree.")
         return identity, info
 
-    async def capture_session(self, options, session, *, identity=None):
+    async def capture_session(self, options, session, *, identity=None, file_recovery=None):
         self.storage.require_capture_capacity()
         self.phase("capturing original application and saved parameters")
         if identity is None:
@@ -581,7 +585,8 @@ class NativeApplications(
             started = True
             for file_id in (11, 12, 3):
                 self.phase(f"capturing backup File {file_id}")
-                files[file_id] = await self.files.read(session, file_id, chunk=chunk)
+                extra = {} if file_recovery is None else {"recovery": file_recovery}
+                files[file_id] = await self.files.read(session, file_id, chunk=chunk, **extra)
         except (ValueError, TimeoutError, OSError, sqlite3.Error, asyncio.CancelledError) as exc:
             capture_error = exc
             raise
@@ -1435,7 +1440,7 @@ class NativeApplications(
                 max(0, min(RESTORE_READINESS_INTERVAL, deadline - time.monotonic()))
             )
 
-    async def verify(self, session, intent):
+    async def verify(self, session, intent, *, recover_missing_file_reply=False):
         self.phase("reading back the physical station")
         change_kind = intent.get("change_kind", "instance")
         if change_kind not in (
@@ -1589,8 +1594,12 @@ class NativeApplications(
             return result
         options = DeviceDetailsRequest(**intent["target"], device=identity["device"])
         try:
+            extra = {}
+            if recover_missing_file_reply:
+                result["file_read_recovery"] = {"maximum_extra_reads": 1, "attempts": []}
+                extra["file_recovery"] = result["file_read_recovery"]["attempts"]
             backup, files, _ = await self.capture_session(
-                options, session, identity=observed["identity"]
+                options, session, identity=observed["identity"], **extra
             )
             digest = sha(MoiIdentity(files[3]).data)
             result.update(
@@ -2540,11 +2549,29 @@ class NativeApplications(
             return {"intent": intent, "result": result, "pending": True, "events": []}
 
     async def reconcile(self, **arguments):
-        request = InstanceReconcile(**arguments)
+        request = NativeReadback(**arguments)
         receipt = self.storage.receipt(request.receipt_id)
         intent = receipt["intent"]
         options = DeviceDetailsRequest(**intent["target"], device=intent["identity"]["device"])
         async with self.operation(request.operation_id, "readback"):
+            extra = {}
+            if request.recover_missing_file_reply:
+                active = self.storage.receipt(request.receipt_id)
+                stages = [event["stage"] for event in active["events"]]
+                outcome = active["result"] or {}
+                if (
+                    active != receipt
+                    or not active["pending"]
+                    or outcome.get("protocol_accepted") is not True
+                    or outcome.get("receipt_id") != intent["id"]
+                    or outcome.get("intent_sha256") != intent["evidence_sha256"]
+                    or stages.count("ack-end-restore") != 1
+                    or stages.count("application-file-acknowledged") != 1
+                    or stages.index("application-file-acknowledged")
+                    > stages.index("ack-end-restore")
+                ):
+                    raise ValueError("Select a pending application with a confirmed transfer.")
+                extra["recover_missing_file_reply"] = True
             self.instances._endpoint(options, self.bacnet.require())
             if self.bacnet.config.get("local_address") != intent["connector_config"].get(
                 "local_address"
@@ -2553,7 +2580,7 @@ class NativeApplications(
             self.storage.require_capture_capacity()
             async with self.path._path(options) as session:
                 PropertyEvidence.pin(session, options.router)
-                result = await self.verify(session, intent)
+                result = await self.verify(session, intent, **extra)
             return self.storage.resolve(request.receipt_id, result)
 
 
@@ -2943,7 +2970,7 @@ def native_application_router(service):
         return service.cancel(body.operation_id)
 
     @router.post("/readback")
-    async def readback(body: InstanceReconcile):
+    async def readback(body: NativeReadback):
         return await service.reconcile(**body.model_dump())
 
     @router.get("/receipts/{identifier}")
