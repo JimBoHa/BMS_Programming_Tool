@@ -117,7 +117,7 @@ def test_invalid_order_and_nonfinite_readings():
             compare_trace("clock-30", changed)
 
 
-def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge"):
+def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge", registers=()):
     before = peer.do_ReadPropertyRequest
     tick = SimpleNamespace(now=0.0, restarted=False, quality=0, invalid_parity=False, polls=0)
     # Cover the good trace and the independent trace interrupted by a restart.
@@ -142,11 +142,24 @@ def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge"):
         )
 
     async def multiple(self, request):
-        row = values[2 * int(tick.now)]
+        second = int(tick.now)
+        row = dict(values[2 * second])
         tick.polls += 1
         results = []
+        selected = dict(selectors)
+        if registers:
+            last = selected.pop("closing_clock")
+            for access in request.listOfReadAccessSpecs[len(selected) : -1]:
+                key = str(access.objectIdentifier)
+                index = registers.index(key)
+                # Derive the active sample by clock time, independently of the
+                # client's selection algorithm and previous request.
+                when = second - (index + second) % 30 - 1
+                row[key] = (-when) % 60 if mode == "clock-30" else 2 + (when * 19) % 157
+                selected[key] = [key, 85]
+            selected["closing_clock"] = last
         for (key, (oid, _)), access in zip(
-            selectors.items(), request.listOfReadAccessSpecs, strict=True
+            selected.items(), request.listOfReadAccessSpecs, strict=True
         ):
             assert str(access.objectIdentifier) == oid
             assert [int(p.propertyIdentifier) for p in access.listOfPropertyReferences] == [85, 103]

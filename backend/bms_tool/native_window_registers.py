@@ -1,0 +1,201 @@
+"""Inspect the monitor's retained samples when one network round trip can cost a second."""
+
+import math
+from collections import Counter
+
+PROFILE = "native-register-readback/1"
+MAX_REQUESTS = 480
+MAX_SECONDS = 420
+LOOKBACK = 4
+
+
+def slots(graph):
+    """Resolve the exact drawing at the service, never accept object addresses from a caller."""
+    probe = graph["window_probe"]
+    if probe["mode"] == "airflow-edge":
+        return []
+    registers = probe.get("samples", [])
+    if (
+        len(registers) != 30
+        or len(set(registers)) != 30
+        or not set(registers).issubset(graph["added_objects"])
+        or set(registers).intersection(
+            {
+                graph["clock_witness"],
+                *(probe[k] for k in ("phase", "mean", "even_track", "odd_track", "sample", "odd")),
+            }
+        )
+    ):
+        raise ValueError("The reviewed drawing lacks thirty distinct sample registers.")
+    return registers
+
+
+def request(selectors, registers, previous):
+    """Ask for the previous address and its next three successors in countdown order."""
+    result = dict(selectors)
+    witness = result.pop("closing_clock")
+    if registers and previous is not None:
+        for offset in range(LOOKBACK):
+            position = (int(previous) - offset) % 30
+            result[f"slot_{position}"] = [registers[position], 85]
+    result["closing_clock"] = witness
+    return result
+
+
+def countdown(value):
+    if not math.isfinite(value) or not 0 <= value <= 60 or int(value) != value:
+        raise ValueError("Invalid sampling countdown.")
+    return int(value) % 60
+
+
+def compare(mode, rows, selectors, registers):
+    """Require a consistent time origin and direct observations for every term in each mean.
+
+    Every sample is keyed by a unique elapsed second, never just its register
+    number. Only sub-second bracketed observations contribute measurements.
+    Slower packets still witness clock progression and can disprove timing.
+    """
+    if mode not in ("airflow-edge", "clock-30", "airflow-30") or len(registers) != (
+        0 if mode == "airflow-edge" else 30
+    ):
+        raise ValueError("Incorrect diagnostic register selection.")
+    if len(rows) > MAX_REQUESTS:
+        raise ValueError("Too many observations.")
+    measured, direct = {}, set()
+    phases, observed, inputs, matching, addresses, checks = set(), set(), set(), set(), set(), set()
+    stable = advance = rollovers = repeats = pairs = equal = recovered = 0
+    repeated_registers = register_reads = 0
+    mistakes = Counter()
+    lower, upper = -math.inf, math.inf
+    last = last_end = prior = hint = None
+    max_delta = 0.0
+    for row in rows:
+        start, stop = row["requested"], row["received"]
+        expected_keys = set(request(selectors, registers, hint)) | {"requested", "received"}
+        if (
+            set(row) != expected_keys
+            or any(not math.isfinite(value) for value in row.values())
+            or not 0 <= start <= stop
+            or start >= MAX_SECONDS
+            or (last_end is not None and start < last_end)
+        ):
+            raise ValueError("Invalid sampling observations, timestamps or addressed registers.")
+        if (last_end is not None and start - last_end > 2.5) or stop - start > 2.5:
+            mistakes["observation_interruption"] += 1
+        last_end = stop
+        phase = countdown(row["clock"])
+        hint = countdown(row["closing_clock"])
+        # A phase is somewhere in a one-second bin within [start, stop].
+        # Intersect every bracket, including pooled reads that took >= 1 s.
+        for position in (phase, hint):
+            if last is not None:
+                advance += (last - position) % 60
+            last = position
+            lower = max(lower, start - advance - 1)
+            upper = min(upper, stop - advance)
+        if lower >= upper:
+            mistakes["inconsistent_time_origin"] += 1
+        if row["clock"] != row["closing_clock"] or stop - start >= 1:
+            continue
+        stable += 1
+        phases.add(phase)
+        odd = bool(phase % 2)
+        if row["phase"] != phase or row["odd"] is not odd:
+            mistakes["phase_or_parity"] += 1
+        signal = phase if mode == "clock-30" else row["flow"]
+        sample = row["sample"]
+        observed.add(sample)
+        inputs.add(signal)
+        active, held = ("odd_track", "even_track") if odd else ("even_track", "odd_track")
+        if row[active] != signal:
+            mistakes["input_track"] += 1
+        if row[held] != sample:
+            mistakes["held_track"] += 1
+        if prior is not None:
+            tick, prior_input = prior
+            if advance == tick:
+                repeats += 1
+            if advance == tick + 1:
+                rollovers += phase == 59
+                if mode != "clock-30":
+                    pairs += 1
+                    if sample == prior_input:
+                        equal += 1
+                        matching.add(sample)
+        prior = advance, signal
+        if advance in measured and measured[advance] != sample:
+            mistakes["moving_held_sample"] += 1
+        measured[advance] = sample
+        direct.add(advance)
+        if mode == "airflow-edge":
+            continue
+        for name, value in row.items():
+            if not name.startswith("slot_"):
+                continue
+            address = int(name[5:])
+            age = (address - phase) % 30
+            when = advance - age
+            if when < 0:
+                continue
+            register_reads += 1
+            addresses.add(address)
+            if mode == "clock-30" and value != (phase + age + 1) % 60:
+                mistakes["clock_register"] += 1
+            if when in measured:
+                repeated_registers += 1
+                if value != measured[when]:
+                    mistakes["register_changed"] += 1
+            else:
+                recovered += 1
+                measured[when] = value
+        if mode == "clock-30":
+            if sample != (phase + 1) % 60:
+                mistakes["completed_second"] += 1
+            expected = math.fsum((phase + i) % 60 for i in range(1, 31)) / 30
+        else:
+            if any(advance - i not in measured for i in range(30)):
+                continue
+            expected = math.fsum(measured[advance - i] for i in range(30)) / 30
+        checks.add(advance)
+        delta = abs(row["mean"] - expected)
+        max_delta = max(max_delta, delta)
+        if not math.isclose(row["mean"], expected, rel_tol=2e-6, abs_tol=1e-4):
+            mistakes["mean"] += 1
+    enough = (
+        len(phases) == 60
+        and advance >= 60
+        and rollovers > 0
+        and repeats > 0
+        and len(observed) > 1
+        and len(inputs) > 1
+        and (mode == "clock-30" or len(matching) > 1)
+        and (
+            mode == "airflow-edge"
+            or (len(checks) >= 10 and len(addresses) == 30 and repeated_registers >= 30)
+        )
+    )
+    return {
+        "mode": mode,
+        "status": "mismatch" if mistakes else "matched" if enough else "inconclusive",
+        "errors": dict(mistakes),
+        "stable_reads": stable,
+        "excluded_reads": len(rows) - stable,
+        "observed_seconds": len(direct),
+        "clock_positions": len(phases),
+        "countdown_advance": advance,
+        "rollovers": rollovers,
+        "same_second_pairs": repeats,
+        "distinct_samples": len(observed),
+        "distinct_inputs": len(inputs),
+        "compared_means": len(checks),
+        "maximum_mean_error": max_delta if checks else None,
+        "adjacent_airflow_pairs": pairs,
+        "equal_last_observed_flow": equal,
+        "distinct_matching_flows": len(matching),
+        "register_reads": register_reads,
+        "register_positions": len(addresses),
+        "cross_checks": repeated_registers,
+        "additional_retained_seconds": recovered,
+        "controls_outputs": False,
+        "physical_operation_verified": False,
+    }

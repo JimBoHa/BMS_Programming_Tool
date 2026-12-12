@@ -2,12 +2,14 @@
 
 import asyncio
 import time
+from typing import Literal
 
 from pydantic import Field
 
 from . import native_inline_activation as activation
 from . import native_inline_monitor_transfer as monitor
 from . import native_window_log as history
+from . import native_window_registers as retained
 from .application_store import utc
 from .device_details import DeviceDetailsRequest
 from .moi_identity import MoiIdentity, seal, sha
@@ -19,6 +21,7 @@ from .property_evidence import PropertyEvidence
 class ObserveWindow(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
+    method: Literal["direct", "registers"] = "direct"
 
 
 def selected(native, options):
@@ -98,12 +101,35 @@ async def trace(native, session, selectors):
     return observations
 
 
+async def trace_registers(native, session, mode, selectors, registers):
+    start = time.monotonic()
+    observations = []
+    hint = None
+    for i in range(retained.MAX_REQUESTS):
+        lookup = retained.request(selectors, registers, hint)
+        requested = time.monotonic() - start
+        if requested >= retained.MAX_SECONDS:
+            break
+        values = await activation.sample(native, session, {"selectors": lookup})
+        received = time.monotonic() - start
+        observations.append({"requested": requested, "received": received, **values})
+        hint = retained.countdown(values["closing_clock"])
+        if (i + 1) % 20 == 0 and received >= 65:
+            outcome = retained.compare(mode, observations, selectors, registers)
+            if outcome["status"] != "inconclusive":
+                break
+        await asyncio.sleep(max(0.15, 0.65 - (received - requested)))
+    return observations
+
+
 async def observe(native, options):
     async with native.operation(options.operation_id, "observe-sampling-window"):
         native.available(options)
         intent = selected(native, options)
         selectors = selection(intent["compilation"])
         mode = intent["compilation"]["window_probe"]["mode"]
+        extended = options.method == "registers"
+        registers = retained.slots(intent["compilation"]) if extended else None
         attempt = history.begin(native.storage, intent["id"])
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
@@ -114,17 +140,22 @@ async def observe(native, options):
             )
             if not 128 <= limit <= 65535:
                 raise ValueError("Unsupported application read size.")
+            if extended and limit < 480:
+                raise ValueError("The extended read requires a full sampling response.")
             stored = await native.files.read(session, 3, chunk=min(limit - 64, 384))
             if sha(MoiIdentity(stored).data) != intent["native_payload_sha256"]:
                 raise ValueError("The installed monitor no longer matches this receipt.")
             native.phase("observe-sampling-window")
             started = utc()
-            rows = await trace(native, session, selectors)
+            if extended:
+                rows = await trace_registers(native, session, mode, selectors, registers)
+            else:
+                rows = await trace(native, session, selectors)
             if await identity(native, session, intent) != restart:
                 raise ValueError("The controller restarted during the sampling check.")
             native.phase("compare-elapsed-history")
             evidence = {
-                "profile": "native-completed-second-readback/1",
+                "profile": retained.PROFILE if extended else "native-completed-second-readback/1",
                 "receipt_id": options.receipt_id,
                 "target": intent["target"],
                 "identity": intent["identity"],
@@ -135,9 +166,15 @@ async def observe(native, options):
                 "read_only": True,
                 "selectors": selectors,
                 "observations": rows,
-                "comparison": compare_trace(mode, rows),
+                "comparison": (
+                    retained.compare(mode, rows, selectors, registers)
+                    if extended
+                    else compare_trace(mode, rows)
+                ),
                 "authorizes_transfer": False,
             }
+            if extended:
+                evidence["registers"] = registers
             proof = {**evidence, "evidence_sha256": seal(evidence)}
             history.finish(native.storage, attempt, proof)
             return proof

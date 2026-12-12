@@ -153,12 +153,29 @@ async def trial(service, peer, target, mode, monkeypatch):
     assert image == peer.files[3]
     rid = result["intent"]["id"]
     with monkeypatch.context() as local:
-        timed_peer(peer, check.selection(graph), local, mode=mode)
+        timed_peer(
+            peer,
+            check.selection(graph),
+            local,
+            mode=mode,
+            registers=graph["window_probe"]["samples"],
+        )
         gc.collect()
         evidence = await check.observe(
             service, check.ObserveWindow(**target, operation_id="observe-" + mode, receipt_id=rid)
         )
         assert evidence["comparison"]["status"] == "matched", evidence["comparison"]
+        extended = await check.observe(
+            service,
+            check.ObserveWindow(
+                **target, operation_id="registers-" + mode, receipt_id=rid, method="registers"
+            ),
+        )
+        assert extended["comparison"]["status"] == "matched", extended["comparison"]
+        assert extended["comparison"]["register_positions"] == 30
+        assert extended["comparison"]["cross_checks"] >= 30
+        assert extended["read_only"] and extended["authorizes_transfer"] is False
+        assert peer.files[3] == image
     await original(service, peer, target, mode, source, baseline)
     return rid
 
