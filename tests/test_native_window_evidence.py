@@ -15,6 +15,7 @@ from bacpypes3.basetypes import (
 )
 from bacpypes3.constructeddata import Any
 from bacpypes3.primitivedata import Date, Enumerated, Real, Time
+from bms_tool import native_window_log as history
 from bms_tool import native_window_observation as observe
 from bms_tool.moi_identity import seal
 from bms_tool.native_inline_monitor import compile_monitor
@@ -116,11 +117,11 @@ def test_invalid_order_and_nonfinite_readings():
             compare_trace("clock-30", changed)
 
 
-def timed_peer(peer, selectors, monkeypatch):
+def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge"):
     before = peer.do_ReadPropertyRequest
     tick = SimpleNamespace(now=0.0, restarted=False, quality=0, invalid_parity=False, polls=0)
     # Cover the good trace and the independent trace interrupted by a restart.
-    values = series("airflow-edge", 220)
+    values = series(mode, 220)
 
     async def read(self, request):
         if str(request.propertyIdentifier) != "last-restore-time":
@@ -171,8 +172,8 @@ def timed_peer(peer, selectors, monkeypatch):
     async def pause(seconds):
         tick.now += seconds
 
-    peer.do_ReadPropertyRequest = MethodType(read, peer)
-    peer.do_ReadPropertyMultipleRequest = MethodType(multiple, peer)
+    monkeypatch.setattr(peer, "do_ReadPropertyRequest", MethodType(read, peer))
+    monkeypatch.setattr(peer, "do_ReadPropertyMultipleRequest", MethodType(multiple, peer))
     monkeypatch.setattr(observe, "time", SimpleNamespace(monotonic=lambda: tick.now))
     monkeypatch.setattr(observe, "asyncio", SimpleNamespace(sleep=pause))
     return tick
@@ -220,6 +221,12 @@ async def test_verified_udp_receipt_traces_real_datagrams_and_preserves_original
     clock = timed_peer(peer, observe.selection(graph), monkeypatch)
     gc.collect()
     proof = await observe.observe(service, options)
+    expected = observe.selection(graph)
+    assert history.latest(service.storage, receipt["intent"], expected) == proof
+    with pytest.raises(ValueError, match="inconsistent"):
+        history.latest(service.storage, receipt["intent"], {**expected, "clock": ["wrong", 85]})
+    with pytest.raises(ValueError, match="inconsistent"):
+        history.latest(service.storage, {**receipt["intent"], "target": {}}, expected)
     assert proof.pop("evidence_sha256") == seal(proof)
     assert proof["comparison"]["status"] == "matched"
     assert proof["read_only"] and not proof["authorizes_transfer"]
@@ -229,6 +236,8 @@ async def test_verified_udp_receipt_traces_real_datagrams_and_preserves_original
     clock.quality = 1
     with pytest.raises(ValueError, match="unreliable"):
         await observe.observe(service, options)
+    with pytest.raises(ValueError, match="complete observation"):
+        history.latest(service.storage, receipt["intent"], expected)
     clock.quality, clock.invalid_parity = 0, True
     with pytest.raises(ValueError, match="odd-second"):
         await observe.observe(service, options)

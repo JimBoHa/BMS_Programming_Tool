@@ -7,6 +7,7 @@ from pydantic import Field
 
 from . import native_inline_activation as activation
 from . import native_inline_monitor_transfer as monitor
+from . import native_window_log as history
 from .application_store import utc
 from .device_details import DeviceDetailsRequest
 from .moi_identity import MoiIdentity, seal, sha
@@ -103,6 +104,7 @@ async def observe(native, options):
         intent = selected(native, options)
         selectors = selection(intent["compilation"])
         mode = intent["compilation"]["window_probe"]["mode"]
+        attempt = history.begin(native.storage, intent["id"])
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             restart = await identity(native, session, intent)
@@ -136,4 +138,6 @@ async def observe(native, options):
                 "comparison": compare_trace(mode, rows),
                 "authorizes_transfer": False,
             }
-            return {**evidence, "evidence_sha256": seal(evidence)}
+            proof = {**evidence, "evidence_sha256": seal(evidence)}
+            history.finish(native.storage, attempt, proof)
+            return proof

@@ -82,7 +82,9 @@ def allocation_scope():
     }
 
 
-async def operating_state(native, session, identity, compilation, *, clock_monitor=False):
+async def operating_state(
+    native, session, identity, compilation, *, clock_monitor=False, grouped_observation=False
+):
     device = identity["device"]
     firmware = identity["firmware-revision"]
     from .native_inline_window import compact_diagnostic
@@ -97,7 +99,17 @@ async def operating_state(native, session, identity, compilation, *, clock_monit
         and "sampling_register" not in compilation
         and ("window_probe" not in compilation or compact_diagnostic(compilation))
     )
-    if identity["model-name"] not in MODELS or (firmware != FIRMWARE and not observed_clock):
+    grouped = (
+        grouped_observation
+        and firmware == "6.2.2.6"
+        and compilation.get("shadow") is True
+        and compilation.get("old_wires_replaced") == 0
+        and "floating_valve" not in compilation
+        and compilation.get("activity_layout", {}).get("record_order") == "parent-first"
+    )
+    if identity["model-name"] not in MODELS or (
+        firmware != FIRMWARE and not (observed_clock or grouped)
+    ):
         raise ValueError("This controller model and firmware have no matching monitor profile.")
     if int(await native.path._read(session, device, "system-status")) != 0:
         raise ValueError("The selected controller must be operational.")
@@ -205,9 +217,11 @@ async def check_allocations(native, session, identity, compilation):
     return result
 
 
-async def guard_network_commands(native, session, identity, files, root, options=None):
+async def guard_network_commands(
+    native, session, identity, files, root, options=None, *, grouped_observation=False
+):
     """A program restart can clear a supervisory command even when its fallback matches."""
-    window = getattr(options, "window_probe", "off") != "off"
+    window = grouped_observation or getattr(options, "window_probe", "off") != "off"
     reissue = getattr(options, "scheduled_reissue_object", None)
     auto = getattr(options, "auto_reissue_object", None)
     compact = getattr(options, "compact_window", False) and getattr(
@@ -215,7 +229,7 @@ async def guard_network_commands(native, session, identity, files, root, options
     ) in ("clock-30", "airflow-30")
     second_clock = (
         identity["firmware-revision"] == "6.2.2.6"
-        and (not window or compact)
+        and (not window or compact or grouped_observation)
         and not getattr(options, "sample_register", False)
     )
     if auto and (not second_clock or not reissue or auto == reissue):

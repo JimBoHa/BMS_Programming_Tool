@@ -1,0 +1,316 @@
+"""A new, output-independent trial of the qualified completed-second drawing."""
+
+import copy
+from datetime import UTC, datetime, timedelta
+
+from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
+from pydantic import Field, StrictBool
+
+from . import native_inline_draft as draft
+from . import native_inline_monitor_transfer as monitor
+from . import native_inline_primitives as primitives
+from . import native_inline_sampling_proof as proof
+from . import native_inline_shadow as shadow
+from . import native_snapshot_restore as restore
+from .application_preservation import runtime_parameter_changes
+from .application_store import PROFILE as APPLICATION_PROFILE
+from .application_store import utc
+from .models import StrictModel
+from .moi_identity import MoiIdentity, seal, sha
+from .moi_parameters import ParameterApplication
+from .property_evidence import PropertyEvidence
+
+PROFILE = "native-inline-completed-observation/1"
+KIND = "inline-grouped-observation"
+CONFIRMATION = "grouped_observation_confirmed"
+INPUT = r"^multi-state-value,(0|[1-9][0-9]{0,6})$"
+scope = monitor.allocation_scope
+
+
+class GroupedReview(monitor.MonitorReview):
+    clock_receipt: restore.Identifier
+    flow_receipt: restore.Identifier
+    draft_review_sha256: restore.Hash
+    scheduled_reissue_object: str | None = Field(default=None, pattern=INPUT)
+    auto_reissue_object: str | None = Field(default=None, pattern=INPUT)
+
+
+class GroupedApply(StrictModel):
+    operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
+    review_sha256: restore.Hash
+    grouped_observation_confirmed: StrictBool
+    application_transfer_confirmed: StrictBool
+
+
+def receipt_fields(options):
+    return {"grouped_request": options.model_dump(exclude={"operation_id"})}
+
+
+def local_review(native, options):
+    expected = draft.RetainedExport(
+        **options.model_dump(include=set(monitor.MonitorReview.model_fields)),
+        prototype_source="built-in",
+        purpose="observe",
+        sampling="completed-second",
+        layout="ordered-activities",
+        include_identifier_counts=True,
+        review_sha256=options.draft_review_sha256,
+    )
+    return draft.from_captures(native, expected)[0]
+
+
+def compile_grouped(identity, files, options, trials):
+    if not primitives.supports(identity):
+        raise ValueError("No matching completed-second drawing profile for this controller.")
+    payload, report = draft.compile_draft(
+        files, None, options.first_instance, "observe", "ordered-activities", "completed-second"
+    )
+    graph = report["compilation"]
+    original, expanded = MoiIdentity(files[3]), MoiIdentity(payload)
+    activity = graph["activity_layout"]
+    points = graph["added_objects"]
+    count = len(points)
+    identifiers = draft.compare_identifiers(files[3], payload)
+    if (
+        graph["shadow"] is not True
+        or graph["old_wires_replaced"] != 0
+        or graph["verified_native_structure"] is not True
+        or graph["valve_wiring"]["output_type"] != "analog"
+        or graph["device"] != int(ObjectIdentifier(identity["device"])[1])
+        or activity["record_order"] != "parent-first"
+        or activity["flattened_schedule_verified"] is not True
+        or activity["record_count"] != len(expanded.records)
+        or count != len(set(points))
+        or count != graph["added_records"]
+        or count != len(expanded.records) - len(original.records)
+        or identifiers["added"] != count
+        or identifiers["removed"] != 0
+        or identifiers["proposed"]["additional_declarations"]
+        != identifiers["original"]["additional_declarations"]
+        or not 0 < count <= 1200
+        or activity["root_members"] > 200
+        or activity["largest_activity_members"] > 200
+        or len(expanded.records) > 2550
+        or len(expanded.data) <= len(original.data)
+        or set(points).intersection(graph["points"].values())
+    ):
+        raise ValueError("The grouped program falls outside the reviewed observation layout.")
+    if (
+        trials["airflow"]["monitor_receipt"] != options.flow_receipt
+        or trials["clock"]["monitor_receipt"] != options.clock_receipt
+        or trials["original_shape"] != proof.application_shape(restore.merged(files)[1])
+    ):
+        raise ValueError("The observed sampling trials do not match this program.")
+    return payload, {
+        **graph,
+        "profile": PROFILE,
+        "original_record_count": len(original.records),
+        "expanded_increase": len(expanded.data) - len(original.data),
+        "root": graph["root_ref"],
+        "primitive_catalogue": report["primitive_catalogue"],
+        "parameter_qualification": report["parameter_qualification"],
+        "sampling_proof": trials,
+        "draft_review_sha256": options.draft_review_sha256,
+        "identifier_counts": identifiers,
+        "controls_outputs": False,
+    }
+
+
+async def budget(native, session, identity, graph):
+    device = identity["device"]
+
+    async def read(pid):
+        return int(await native.input_atomic(session, device, pid, Unsigned))
+
+    floor, used, maximum, free = (
+        await read(787),
+        await read(1292),
+        await read(1291),
+        await read(863),
+    )
+    points = graph["added_objects"]
+    if not 1 <= floor <= min(int(ObjectIdentifier(point)[1]) for point in points):
+        raise ValueError("The live identifier allocator overlaps the observation drawing.")
+    projected = max(used, graph["original_record_count"]) + len(points)
+    if (
+        not 0 < used < maximum
+        or used < graph["original_record_count"] - 1
+        or projected * 100 > maximum * 85
+        or free <= graph["expanded_increase"]
+    ):
+        raise ValueError("The live allocation or memory budget does not fit this drawing.")
+    return {
+        "allocator": floor,
+        "allocated": used,
+        "maximum": maximum,
+        "projected": projected,
+        "free_object_memory_before": free,
+        "runtime_fit_proven": False,
+    }
+
+
+async def guard(native, session, identity, compilation):
+    before = await budget(native, session, identity, compilation)
+    await monitor.operating_state(native, session, identity, compilation, grouped_observation=True)
+    points = compilation["added_objects"]
+    await shadow.confirm_absence(native, session, points)
+    if (await native.identity(session, identity["device"]))[0] != identity:
+        raise ValueError("The controller changed during the grouped identifier review.")
+    current = await budget(native, session, identity, compilation)
+    if any(current[k] != before[k] for k in ("allocator", "maximum", "allocated")):
+        raise ValueError("The live allocation changed during the grouped review.")
+    values = await monitor.operating_state(
+        native, session, identity, compilation, grouped_observation=True
+    )
+    return {"confirmed_absent": len(points), "capacity": current, "values": values}
+
+
+async def guard_network_commands(native, session, identity, files, root, options):
+    await monitor.guard_network_commands(
+        native, session, identity, files, root, options, grouped_observation=True
+    )
+
+
+async def review(native, options):
+    from .native_applications import PLAN_SECONDS, backup_effects
+
+    async with native.operation(options.operation_id, "review-grouped-inline-observation"):
+        native.available(options)
+        capture, files = native.check_capture(options)
+        if capture["evidence_sha256"] != options.snapshot_sha256:
+            raise ValueError("The source backup changed before the grouped review.")
+        original = local_review(native, options)
+        _, source = native.restore_source(
+            {
+                "restore_capture_id": options.capture_id,
+                "restore_snapshot_sha256": options.snapshot_sha256,
+            }
+        )
+        restore.require_restore_source(source)
+        identity = capture["identity"]
+        trials = proof.history(native, options, identity, files)
+        output, compilation = compile_grouped(identity, files, options, trials)
+        if original != output:
+            raise ValueError("The reviewed observation is no longer the selected draft.")
+        config, app = copy.deepcopy(native.bacnet.config), native.bacnet.require()
+        async with native.path._path(options) as session:
+            PropertyEvidence.pin(session, options.router)
+            if (await native.identity(session, options.device))[0] != identity:
+                raise ValueError("The controller identity differs from the grouped draft source.")
+            live = await guard(native, session, identity, compilation)
+            await guard_network_commands(
+                native, session, identity, files, compilation["root"], options
+            )
+        instance = int(ObjectIdentifier(options.device)[1])
+        body = dict(
+            profile=APPLICATION_PROFILE,
+            operation_profile=PROFILE,
+            change_kind=KIND,
+            target=native.target(options),
+            identity=identity,
+            old_instance=instance,
+            new_instance=instance,
+            old_name=identity["object-name"],
+            new_name=identity["object-name"],
+            capture_id=options.capture_id,
+            snapshot_sha256=options.snapshot_sha256,
+            application_sha256=sha(files[3]),
+            static_parameters_sha256=sha(files[11]),
+            compilation=compilation,
+            live_review=live,
+            payload_sha256=sha(output),
+            collision_check=scope(),
+            recovery_source_sha256=source["evidence_sha256"],
+            backup_effects=backup_effects(),
+            can_apply=True,
+            scope=(
+                "Install the grouped inline observation with the existing control connections. "
+                "The application transfer temporarily interrupts control. Verify all coordinated "
+                "schedule and mode commands after the restart. Verify the running calculation "
+                "separately. This action cannot activate a valve command."
+            ),
+            connector_config=config,
+            created_at=utc(),
+            expires_at=(datetime.now(UTC) + timedelta(seconds=PLAN_SECONDS)).isoformat(),
+            **receipt_fields(options),
+        )
+        return native.retain_plan(body, options, app, config)
+
+
+def validate_review(plan):
+    body = plan["body"]
+    if (
+        body.get("operation_profile") != PROFILE
+        or body.get("change_kind") != KIND
+        or not body.get("can_apply")
+        or body.get("grouped_request") != receipt_fields(plan["options"])["grouped_request"]
+        or seal(body) != plan["digest"]
+    ):
+        raise ValueError("The grouped observation review is stale or inconsistent.")
+
+
+def fresh_compile(native, body, files):
+    options = GroupedReview(**body["grouped_request"], operation_id="recheck-grouped-review")
+    source, original = native.storage.load(options.capture_id)
+    if source["evidence_sha256"] != body["snapshot_sha256"]:
+        raise ValueError("The grouped original has changed.")
+    restore.fresh_current(original, files)
+    trials = proof.history(native, options, body["identity"], files)
+    output, compiled = compile_grouped(body["identity"], files, options, trials)
+    if (
+        output != local_review(native, options)
+        or sha(output) != body["payload_sha256"]
+        or compiled != body["compilation"]
+    ):
+        raise ValueError("The grouped observation or its evidence changed after review.")
+    return output, compiled
+
+
+def reconstruct(native, intent):
+    if (
+        intent.get("operation_profile") != PROFILE
+        or intent.get("change_kind") != KIND
+        or intent.get(CONFIRMATION) is not True
+    ):
+        raise ValueError("The receipt has no confirmed grouped observation.")
+    options = GroupedReview(**intent["grouped_request"], operation_id="reopen-grouped-observation")
+    before, files = native.storage.load(intent["backup_id"])
+    if (
+        before["identity"] != intent["identity"]
+        or before["target"] != intent["target"]
+        or native.target(options) != intent["target"]
+        or options.device != intent["identity"]["device"]
+        or not before["source_identity_matches"]
+    ):
+        raise ValueError("The observation receipt does not identify its original backup.")
+    output, graph = compile_grouped(
+        intent["identity"], files, options, intent["compilation"]["sampling_proof"]
+    )
+    if (
+        graph != intent["compilation"]
+        or sha(output) != intent["payload_sha256"]
+        or sha(MoiIdentity(output).data) != intent["native_payload_sha256"]
+    ):
+        raise ValueError("The grouped observation differs from its confirmed source.")
+    return output
+
+
+def verify(native, intent, files):
+    image = reconstruct(native, intent)
+    actual = MoiIdentity(files[3])
+    if actual.data != MoiIdentity(image).data:
+        raise ValueError("The installed grouped observation differs from its reviewed program.")
+    matched, counters, calculated = runtime_parameter_changes(
+        actual, ParameterApplication(files[3], files[11], files[12])
+    )
+    restore.qualify_restore_counters(files, counters)
+    return {
+        "native_graph_verified": True,
+        "existing_control_connections_preserved": True,
+        "saved_parameters_verified": matched["matched_parameters"],
+        "runtime_counter_changes": counters,
+        "device_calculated_changes": calculated,
+        "runtime_sampling_verified": False,
+        "controls_outputs": False,
+    }

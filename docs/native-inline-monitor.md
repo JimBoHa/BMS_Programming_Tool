@@ -234,6 +234,49 @@ signal quality. It stops on a changed target, missing signal or unreliable
 reply. A successful check covers the diagnostic only. It cannot prove duct
 airflow or valve movement.
 
+## Testing a grouped observation
+
+Use the native application API for this separate commissioning step. The
+original application continues to drive the equipment after startup.
+Transferring the observation interrupts controller operation and can clear
+supervisory commands. Preserve the original backup and arrange for the
+existing owners to restore any cleared schedule or mode priorities.
+
+1. Review, apply and verify a full `clock-30` diagnostic. Call
+   `inline-monitor/observe` and inspect the comparison. Return the controller
+   to that diagnostic's original capture and verify the return. Repeat these
+   steps with `airflow-30` on the same effective program.
+2. Capture the original again. Use `inline-sequence/draft/review` with
+   `prototype_source=built-in`, `purpose=observe`, `layout=ordered-activities`,
+   `sampling=completed-second` and `include_identifier_counts=true`. Inspect the
+   drawing, limits, original control connections and proposed identifiers.
+3. POST the target, operation ID, capture ID, snapshot hash, first instance,
+   `draft_review_sha256`, `clock_receipt` and `flow_receipt` to
+   `inline-sequence/grouped/review`. Include any explicitly coordinated
+   schedule and Auto input identifiers. Inspect projected memory use and
+   live values before proceeding.
+4. POST the one-use token, review hash, a new operation ID and explicit
+   `grouped_observation_confirmed` and `application_transfer_confirmed`
+   flags to `inline-sequence/grouped/apply`. Check the receipt, running
+   application, saved settings and command priorities. Resolve an uncertain
+   outcome through readback before any further transfer.
+
+Studio records each attempted observation in its private local database.
+A failed or incomplete check leaves the previous result in the history and
+prevents it from qualifying a new transfer. Both latest results must match
+within 24 hours. Studio independently recomputes the comparisons. This API
+does not accept a client-supplied trace. The two trials and their recoveries
+must be the most recent four transfers for the target.
+
+The historical comparison allows the flow module's calculated autocalibration
+offset to vary. Every new review and its fresh backup must still agree.
+The controller must have room for the entire drawing, including each port.
+The review rejects projected identifier use above 85% and an increase in
+expanded file bytes that equals or exceeds reported free object memory.
+These are screening checks. Verify startup and the running calculations
+separately on each supported controller. This operation cannot connect a
+new heat command to an output.
+
 ## Reviewing the inline reheat sequence offline
 
 The full reheat program is an engineering draft for matching 6.2 applications.

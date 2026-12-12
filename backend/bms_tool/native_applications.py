@@ -16,6 +16,7 @@ from pydantic import Field, SecretStr, StrictBool, field_validator
 
 from . import native_inline_activation as inline_activation
 from . import native_inline_draft as inline_draft
+from . import native_inline_grouped as inline_grouped
 from . import native_inline_heat_transfer as inline_heat
 from . import native_inline_monitor_transfer as inline_monitor
 from . import native_inline_shadow as inline_shadow
@@ -209,7 +210,9 @@ from .property_evidence import PropertyEvidence
 # Allow a fresh backup to finish inside the review window on slower trunks, and
 # reserve a separate operation budget for backup + transfer + verified readback.
 # Per-request deadlines, single dispatch and the pre-restore expiry guard remain.
-INLINE_OPERATIONS = {op.KIND: op for op in (inline_monitor, inline_shadow, inline_activation)}
+INLINE_OPERATIONS = {
+    op.KIND: op for op in (inline_monitor, inline_shadow, inline_activation, inline_grouped)
+}
 
 PLAN_SECONDS = 15 * 60
 OPERATION_SECONDS = 30 * 60
@@ -1549,7 +1552,7 @@ class NativeApplications(
         identity = observed.get("identity")
         if program_edit and identity is not None and identity != intent["identity"]:
             result["error"] = "Controller identity changed during the native application transfer."
-            if inline_operation is inline_shadow:
+            if inline_operation in (inline_shadow, inline_grouped):
                 from .native_application_start_failure import inspect_failed_start
 
                 failure = await inspect_failed_start(self, session, intent, identity, inline_image)
@@ -2186,7 +2189,7 @@ class NativeApplications(
                         )
                     if inline_operation:
                         await inline_operation.guard(self, session, actual, compilation)
-                        if inline_operation.KIND == "inline-monitor":
+                        if inline_operation in (inline_monitor, inline_grouped):
                             await inline_operation.guard_network_commands(
                                 self, session, actual, files, compilation["root"], options
                             )
@@ -2590,6 +2593,16 @@ def native_application_router(service):
             payload,
             media_type="application/octet-stream",
             headers={"Content-Disposition": 'attachment; filename="inline-reheat-draft.moi"'},
+        )
+
+    @router.post("/inline-sequence/grouped/review")
+    async def review_grouped_inline_observation(body: inline_grouped.GroupedReview):
+        return await inline_grouped.review(service, body)
+
+    @router.post("/inline-sequence/grouped/apply")
+    async def apply_grouped_inline_observation(body: inline_grouped.GroupedApply):
+        return await service.apply_reviewed(
+            body, default_edit=False, inline_kind=inline_grouped.KIND
         )
 
     @router.post("/inline-sequence/observe/review")

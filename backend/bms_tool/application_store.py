@@ -116,6 +116,11 @@ class ApplicationStore:
                 "sequence INTEGER PRIMARY KEY,receipt_id TEXT NOT NULL,body BLOB NOT NULL)"
             )
             db.execute(
+                "CREATE TABLE IF NOT EXISTS application_window_observations("
+                "sequence INTEGER PRIMARY KEY,receipt_id TEXT NOT NULL,started TEXT NOT NULL,"
+                "body BLOB)"
+            )
+            db.execute(
                 "CREATE TABLE IF NOT EXISTS application_capture_lifecycle("
                 "capture_id TEXT NOT NULL,revision INTEGER NOT NULL,body BLOB NOT NULL,"
                 "PRIMARY KEY(capture_id,revision))"

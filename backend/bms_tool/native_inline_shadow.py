@@ -106,6 +106,16 @@ async def check_allocations(native, session, identity, compilation):
         raise ValueError(
             "The projected application exceeds the controller family's BACnet object count."
         )
+    await confirm_absence(native, session, points)
+    return {
+        "allocator": floor,
+        "confirmed_absent": len(points),
+        "object_list_length": count,
+        "values": readings,
+    }
+
+
+async def confirm_absence(native, session, points):
     for offset in range(0, len(points), 12):
         batch = points[offset : offset + 12]
         request = ReadPropertyMultipleRequest(
@@ -147,12 +157,6 @@ async def check_allocations(native, session, identity, compilation):
                 raise ValueError(
                     f"The station did not confirm that {row.objectIdentifier} is unused."
                 )
-    return {
-        "allocator": floor,
-        "confirmed_absent": len(points),
-        "object_list_length": count,
-        "values": readings,
-    }
 
 
 async def review(native, options):

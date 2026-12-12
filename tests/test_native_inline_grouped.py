@@ -1,0 +1,321 @@
+"""Exercise two distinct diagnostic applications, return, and a separate output-free trial."""
+
+import gc
+from types import MethodType, SimpleNamespace
+
+import pytest
+from bacpypes3.apdu import ReadPropertyACK, ReadPropertyMultipleACK
+from bacpypes3.basetypes import (
+    ErrorType,
+    PriorityArray,
+    PriorityValue,
+    ReadAccessResult,
+    ReadAccessResultElement,
+    ReadAccessResultElementChoice,
+)
+from bacpypes3.constructeddata import Any
+from bacpypes3.primitivedata import Boolean, CharacterString, Real
+from bms_tool import native_inline_draft as draft
+from bms_tool import native_inline_grouped as grouped
+from bms_tool import native_inline_monitor_transfer as monitor
+from bms_tool import native_inline_sampling_proof as proof
+from bms_tool import native_snapshot_restore as restore
+from bms_tool import native_window_observation as check
+from bms_tool.moi_identity import MoiIdentity
+from bms_tool.native_inline_monitor import compile_monitor
+from bms_tool.native_inputs import archive, encoded, replace_properties
+
+from .test_native_applications import native_link as native_link  # noqa: F401
+from .test_native_inline_activity_drawing import drawing_source
+from .test_native_inline_monitor import observation_peer
+from .test_native_inline_register import station
+from .test_native_window_evidence import timed_peer
+from .test_native_window_observation import collect_before_restore, install_budget_peer
+
+FIRST = 20200
+
+
+def joined(model="FX-PCV1630-0"):
+    base = drawing_source(model)
+    original = MoiIdentity(base[3])
+    library = MoiIdentity(station(model, wide=True)[3])
+    rows = [
+        replace_properties(
+            original, r, {3807: encoded(Boolean(True)), 2567: encoded(Boolean(True))}
+        )
+        if original.reader.scalar(r, 2390) == "HTG-EN"
+        else original.data[r["offset"] : r["end_offset"]]
+        for r in original.records
+    ]
+    rows += [
+        library.data[r["offset"] : r["end_offset"]]
+        for r in library.records
+        if str(library.reader.scalar(r, 32527)).startswith("controller/library_")
+    ]
+    return {**base, 3: archive(original, rows)}
+
+
+def serve_inputs(peer):
+    direct = peer.do_ReadPropertyRequest
+    names = {"binary-value,21": "HTG-EN", "analog-value,22": "ZNT-SP"}
+
+    async def inputs(self, request):
+        obj, pid = str(request.objectIdentifier), int(request.propertyIdentifier)
+        if obj not in names or pid not in (77, 87):
+            return await direct(request)
+        slots = [PriorityValue(null=()) for _ in range(16)]
+        if getattr(self, "changed_priority", False):
+            slots[9] = PriorityValue(real=63)
+        value = CharacterString(names[obj]) if pid == 77 else PriorityArray(slots)
+        await self.response(
+            ReadPropertyACK(
+                context=request,
+                objectIdentifier=request.objectIdentifier,
+                propertyIdentifier=request.propertyIdentifier,
+                propertyValue=Any(value),
+            )
+        )
+
+    peer.do_ReadPropertyRequest = MethodType(inputs, peer)
+
+
+async def absent(self, request):
+    results = []
+    for access in request.listOfReadAccessSpecs:
+        assert [int(p.propertyIdentifier) for p in access.listOfPropertyReferences] == [75]
+        assert FIRST <= int(access.objectIdentifier[1]) < FIRST + 1200
+        self.clearance_reads.append(access.objectIdentifier)
+        value = ReadAccessResultElement(
+            propertyIdentifier=75,
+            readResult=ReadAccessResultElementChoice(
+                propertyAccessError=ErrorType(errorClass="object", errorCode="unknown-object")
+            ),
+        )
+        results.append(
+            ReadAccessResult(objectIdentifier=access.objectIdentifier, listOfResults=[value])
+        )
+    await self.response(ReadPropertyMultipleACK(context=request, listOfReadAccessResults=results))
+
+
+async def original(service, peer, target, mode, source, image):
+    peer.decode_image(image)
+    plan = await service.preview_snapshot_restore(
+        **target,
+        operation_id="review-original-" + mode,
+        restore_capture_id=source["capture_id"],
+        restore_snapshot_sha256=source["snapshot_sha256"],
+    )
+    returned = await service.apply_snapshot_restore(
+        operation_id="return-original-" + mode,
+        token=plan["token"],
+        review_sha256=plan["review_sha256"],
+        historical_application_confirmed=True,
+        application_transfer_confirmed=True,
+    )
+    assert returned["result"]["status"] == "verified", returned["result"]
+    assert peer.files[3] == image
+
+
+async def capture(service, target, mode):
+    cap = await service.capture(**target, operation_id="take-backup-" + mode)
+    return {
+        "capture_id": cap["id"],
+        "snapshot_sha256": cap["snapshot_evidence_sha256"],
+    }
+
+
+async def trial(service, peer, target, mode, monkeypatch):
+    source = await capture(service, target, mode)
+    baseline = restore.merged(peer.files)[0]
+    image, graph = compile_monitor(peer.files, FIRST, window_probe=mode, compact_window=True)
+    peer.decode_image(image)
+    options = monitor.ClockMonitorReview(
+        **target,
+        **source,
+        first_instance=FIRST,
+        window_probe=mode,
+        compact_window=True,
+        operation_id="review-trial-" + mode,
+    )
+    plan = await monitor.review(service, options)
+    result = await service.apply_reviewed(
+        monitor.MonitorApply(
+            operation_id="apply-trial-" + mode,
+            token=plan["token"],
+            review_sha256=plan["review_sha256"],
+            monitor_confirmed=True,
+            application_transfer_confirmed=True,
+        ),
+        default_edit=False,
+        inline_kind=monitor.KIND,
+    )
+    assert result["result"]["status"] == "verified", result["result"]
+    assert image == peer.files[3]
+    rid = result["intent"]["id"]
+    with monkeypatch.context() as local:
+        timed_peer(peer, check.selection(graph), local, mode=mode)
+        gc.collect()
+        evidence = await check.observe(
+            service, check.ObserveWindow(**target, operation_id="observe-" + mode, receipt_id=rid)
+        )
+        assert evidence["comparison"]["status"] == "matched", evidence["comparison"]
+    await original(service, peer, target, mode, source, baseline)
+    return rid
+
+
+async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_controls(
+    native_link, monkeypatch
+):
+    peer, _, _, service, target = native_link
+    observation_peer(peer, "", first_instance=FIRST, allocated_count=1200)
+    serve_inputs(peer)
+    install_budget_peer(peer)
+    peer.budget[863] = 210000
+    peer.files = joined()
+    collect_before_restore(service, monkeypatch)
+    clock = await trial(service, peer, target, "clock-30", monkeypatch)
+    flow = await trial(service, peer, target, "airflow-30", monkeypatch)
+    baseline = restore.merged(peer.files)[0]
+    source = await capture(service, target, "grouped")
+    options = draft.RetainedDraft(
+        **target,
+        **source,
+        first_instance=FIRST,
+        operation_id="review-local-grouped-program",
+        prototype_source="built-in",
+        layout="ordered-activities",
+        sampling="completed-second",
+        purpose="observe",
+        include_identifier_counts=True,
+    )
+    expected, report = draft.from_captures(service, options)
+    peer.decode_image(expected)
+    command = grouped.GroupedReview(
+        **target,
+        **source,
+        first_instance=FIRST,
+        operation_id="review-grouped-observation",
+        draft_review_sha256=report["review_sha256"],
+        clock_receipt=clock,
+        flow_receipt=flow,
+    )
+    mark = len(peer.events)
+    with pytest.raises(ValueError, match="most recent"):
+        await grouped.review(service, command.model_copy(update={"flow_receipt": clock}))
+    with pytest.raises(ValueError, match="reviewed local draft"):
+        await grouped.review(service, command.model_copy(update={"draft_review_sha256": "0" * 64}))
+    monkeypatch.setattr(peer, "do_ReadPropertyMultipleRequest", MethodType(absent, peer))
+    peer.changed_priority = True
+    with pytest.raises(ValueError, match="clear active network input commands"):
+        await grouped.review(service, command)
+    peer.changed_priority = False
+    previous = len(peer.clearance_reads)
+    plan = await grouped.review(service, command)
+    assert plan["can_apply"] and not plan["compilation"]["controls_outputs"]
+    added = report["compilation"]["added_records"]
+    assert len(peer.clearance_reads) == previous + added
+    assert plan["live_review"]["confirmed_absent"] == added
+    assert ("state", "start-restore") not in peer.events[mark:]
+    req = grouped.GroupedApply(
+        operation_id="transfer-observation-drawing",
+        token=plan["token"],
+        review_sha256=plan["review_sha256"],
+        application_transfer_confirmed=True,
+        grouped_observation_confirmed=True,
+    )
+    result = await service.apply_reviewed(req, default_edit=False, inline_kind=grouped.KIND)
+    assert result["result"]["status"] == "verified", result["result"]
+    assert peer.files[3] == expected
+    assert result["result"]["preservation"]["existing_control_connections_preserved"]
+    assert not result["result"]["preservation"]["runtime_sampling_verified"]
+    assert not result["pending"]
+    assert len(peer.clearance_reads) == previous + added * 2
+    assert grouped.reconstruct(service, result["intent"]) == expected
+    with pytest.raises(ValueError, match="differs"):
+        grouped.reconstruct(service, {**result["intent"], "payload_sha256": "0" * 64})
+    await original(service, peer, target, "grouped", source, baseline)
+
+
+@pytest.mark.parametrize("model", ["MS-VMA1630-0", "FX-PCV1630-0"])
+@pytest.mark.parametrize("firmware", ["6.2.2.6", "6.2.0.1054"])
+def test_output_independent_layout_on_both_releases(model, firmware):
+    files = joined(model)
+    app = restore.merged(files)[1]
+    options = SimpleNamespace(
+        first_instance=FIRST,
+        flow_receipt="f" * 32,
+        clock_receipt="c" * 32,
+        draft_review_sha256="a" * 64,
+    )
+    trials = {
+        "original_shape": proof.application_shape(app),
+        "clock": {"monitor_receipt": options.clock_receipt},
+        "airflow": {"monitor_receipt": options.flow_receipt},
+    }
+    identity = {
+        "device": f"device,{app.instance}",
+        "vendor-identifier": 5,
+        "model-name": model,
+        "firmware-revision": firmware,
+    }
+    image, graph = grouped.compile_grouped(identity, files, options, trials)
+    assert graph["activity_layout"]["record_order"] == "parent-first"
+    assert graph["shadow"] and not graph["controls_outputs"]
+    assert not graph["old_wires_replaced"] and not graph["field_execution_verified"]
+    assert graph["identifier_counts"]["added"] == graph["added_records"]
+    assert len(MoiIdentity(image).records) == len(app.records) + graph["added_records"]
+    with pytest.raises(ValueError, match="No matching"):
+        grouped.compile_grouped(
+            {**identity, "firmware-revision": "unknown"}, files, options, trials
+        )
+
+
+def test_original_identity_ignores_only_the_calculated_offset_in_prior_history():
+    initial = MoiIdentity(joined()[3])
+
+    def updated(offset, factor):
+        rows = [
+            replace_properties(
+                initial, record, {3506: encoded(Real(offset)), 3656: encoded(Real(factor))}
+            )
+            if record["class_id"] == 570
+            else initial.data[record["offset"] : record["end_offset"]]
+            for record in initial.records
+        ]
+        return proof.application_shape(MoiIdentity(archive(initial, rows)))
+
+    shape = updated(0.00001, 400.0)
+    assert shape == updated(-0.0002, 400.0)
+    assert shape != updated(0.00001, 405.0)
+    assert shape != proof.application_shape(initial)
+
+
+@pytest.mark.parametrize("fault", ["allocator", "allocation", "memory", "underreported"])
+async def test_live_allocation_and_memory_limits(fault):
+    props = {787: 50, 1292: 1200, 1291: 3000, 863: 200000}
+
+    async def read(session, device, pid, datatype):
+        return props[pid]
+
+    graph = {
+        "added_objects": ["analog-value,51", "binary-value,52"],
+        "original_record_count": 1200,
+        "expanded_increase": 143000,
+    }
+
+    async def evaluate():
+        return await grouped.budget(
+            SimpleNamespace(input_atomic=read), None, {"device": "device,41"}, graph
+        )
+
+    assert (await evaluate())["projected"] == 1202
+    props.update(
+        {
+            "allocator": {787: 52},
+            "allocation": {1292: 2549},
+            "memory": {863: 143000},
+            "underreported": {1292: 980},
+        }[fault]
+    )
+    with pytest.raises(ValueError, match="allocator|memory budget"):
+        await evaluate()
