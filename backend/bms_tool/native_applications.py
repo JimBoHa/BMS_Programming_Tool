@@ -2553,6 +2553,7 @@ class NativeApplications(
 
 def native_application_router(service):
     from . import native_elapsed_checkpoint as checkpoint
+    from . import native_interrupted_restore as interrupted
     from .native_backup_integrity import (
         BackupIntegrityCheck,
         BackupStorageQuery,
@@ -2566,6 +2567,14 @@ def native_application_router(service):
     from .native_monitor_return import ReturnApply, ReturnReview, apply_return, review_return
 
     router = APIRouter(prefix="/api/bacnet/controller/native-application")
+
+    @router.post("/restore/interrupted/review")
+    async def review_interrupted_restore(body: interrupted.Review):
+        return await interrupted.review(service, body)
+
+    @router.post("/restore/interrupted/apply")
+    async def apply_interrupted_restore(body: interrupted.Apply):
+        return await interrupted.apply(service, body)
 
     @router.post("/inline-monitor/return/review")
     async def review_monitor_return(body: ReturnReview):

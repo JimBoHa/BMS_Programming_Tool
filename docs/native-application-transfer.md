@@ -41,6 +41,40 @@ unresolved durable receipt. Use **Read back application and instance**; do not
 resend the operation or assume an automatic rollback. The app retains the
 original bytes and transfer evidence across restarts.
 
+### Recover an interrupted retained application
+
+If a historical restore stops during a File 3 write, retain the pending
+receipt. Check the controller status first. Download In Progress indicates
+an active restore. Wait for it to end. For an operational controller use
+ordinary readback. Never commit an incomplete application.
+
+This service workflow covers Download Required with the original identity
+and a nonempty, incomplete File 3. The receipt must end at a dispatched
+application block. The last block might have arrived even when its reply
+was lost. Both permitted lengths require an exact match to every live byte.
+
+1. Under `/api/bacnet/controller/native-application/restore/interrupted`,
+   POST the original target, `receipt_id` and a new `operation_id` to
+   `/review`. Compare the returned identity, route, source ID, backup ID,
+   prefix length and digest, full payload length and digest. The service
+   reconstructs the historical application and compares it to the retained
+   dispatch file. Keep the original backups and journal available.
+2. Confirm the interruption window and any incoming commands that may need
+   attention after a restart. Within five minutes POST the unused `token`,
+   `review_sha256`, new `operation_id`, `identical_restart_confirmed` and
+   `application_transfer_confirmed` to `/apply`. Both confirmations must be
+   true. The service rechecks live evidence, reserves one attempt on the
+   same locked receipt, then sends the identical application from byte zero.
+3. Inspect the receipt events and `latest_readback`. The original result
+   stays unknown. Confirm a verified readback, operational state and fresh
+   verification backup. Compare incoming priorities and independent field
+   behavior with the pre-transfer record. A missing acknowledgment leaves
+   the operation pending for reconciliation. Never replay a failed recovery.
+
+This path accepts no replacement file, firmware, arbitrary address change,
+empty application or automatic retries. Installations and edited-program
+trials need their own evidence and recovery workflows.
+
 ### When a saved elapsed-time counter goes backwards
 
 During an inline trial or a retained-image restore, a lower saved elapsed time

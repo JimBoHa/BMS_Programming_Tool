@@ -371,6 +371,12 @@ Bluetooth physical acceptance remains deferred until the adapter is available.
 
 ## Johnson Controls FX and Metasys: configure first
 
+The [interrupted restore workflow](docs/native-application-transfer.md#recover-an-interrupted-retained-application)
+permits a single reviewed restart of a retained application transfer from
+byte zero after an interrupted File 3 write. It requires Download Required,
+the original identity, intact backups, an exact live prefix and the original
+unresolved receipt. Verify the application and incoming commands separately.
+
 The [elapsed time recovery check](docs/native-application-transfer.md#save-the-existing-elapsed-time-after-a-clock-return)
 adds a service operation for one pending original return on FX-PCV1630-0
 6.2.2.6. Acceptance requires an unchanged inactive binary point, matching
