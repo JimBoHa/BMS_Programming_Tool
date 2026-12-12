@@ -23,7 +23,7 @@ closing terminals, their order in the device type, the full stroke time and the
 command priorities. These values must match the selected controller's capture.
 The floating valve and integral damper keep their existing control connections.
 
-For firmware 6.2.2.6 on either model, use the basic seven-block clock and input
+For firmware 6.2.2.6 on either model, start with the basic seven-block clock and input
 monitor on a proportional inline application. Leave the sample register off.
 The review verifies the original capture and live terminal assignments before
 offering a download. After restart, inspect the downstream clock and the
@@ -34,7 +34,7 @@ its fallback. Coordinate release and reissue with the supervisory owner.
 
 ### Coordinated clock tests on 6.2.2.6
 
-The basic clock review normally stops if any exposed commandable input has
+The basic clock and compact window reviews stop if any exposed commandable input has
 an occupied priority. An operator who has verified the source and arranged
 reissue can identify the following inputs in the clock review.
 
@@ -140,15 +140,25 @@ types and execution order. Existing receipts replay their recorded layout.
 
 Use the same backup, review, apply and readback endpoints with the optional
 `window_probe` field. Omit it to reproduce the original clock and register
-receipts. Window tests require a proportional inline application on the
-6.2.0.1054 profile. They cannot be combined with `sample_register`. The basic
-6.2.2.6 check keeps its existing restrictions.
+receipts. Window tests require a proportional inline application. The default
+two-input calculation supports firmware 6.2.0.1054. The compact sum supports
+6.2.0.1054 and 6.2.2.6. Neither can be combined with `sample_register`.
 
 | Selection | Calculation added to the existing controller program | Independent check |
 | --- | --- | --- |
 | `airflow-edge` | Track airflow during one second and hold the preceding second's final reading. | Compare both tracks with the source through a change in flow. |
 | `clock-30` | Feed a known, repeating countdown into 30 addressed registers and a balanced sum. | After a full minute, compare the mean to the last 30 integer phases. |
 | `airflow-30` | Feed the captured airflow into the same register bank. | Compare the mean to 30 consecutive, independently timed CFM readings. |
+
+Select `compact_window: true` with `clock-30` or `airflow-30` to use a three-input
+layout from the controller's own application. The compiler checks each arithmetic
+block and its typed ports. If no compatible layout exists, the review stops.
+This version sums the same 30 registers with 14 three-input additions and one
+two-input addition. It saves 14 blocks and 42 native records. Existing binary
+sum receipts retain their original calculation and record order. Start with
+the known countdown before trying to interpret a measured airflow signal.
+Firmware 6.2.2.6 requires the compact layout for both windows and does not
+offer the separate `airflow-edge` probe.
 
 The clock rolls from 1 to 0 to 59. A reload value of 60 represents phase 0.
 Revision 2 uses alternating even and odd tracks. The open track follows
@@ -178,7 +188,9 @@ Check network commands before each interruption. The default window review
 refuses active inputs. For a coordinated restart, the optional
 `scheduled_reissue_object` must be the exact captured `OCC-SCHEDULE` input
 with Unoccupied at priority 15, the same current and fallback value, and no
-other active inputs. Arrange to restore that command with its owner first.
+other active inputs. On firmware 6.2.2.6 the coordinated test can additionally
+include the distinct `auto_reissue_object` described above. Arrange to restore
+each command with its owner first.
 Changing the default or entering the identifier cannot create a schedule.
 This diagnostic never writes to the schedule or any priority. Compare all
 slots after both installation and restoration, including when the effective

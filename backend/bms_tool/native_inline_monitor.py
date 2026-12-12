@@ -242,9 +242,12 @@ def compile_monitor(
     pulse_witness=False,
     window_probe="off",
     window_revision=2,
+    compact_window=False,
 ):
     from .native_inline_window import MODES
 
+    if not isinstance(compact_window, bool) or (compact_window and window_probe == "off"):
+        raise ValueError("Select a complete window before choosing a three-input sum.")
     if window_probe not in MODES or (window_probe != "off" and sample_register):
         raise ValueError("Choose a window probe or the older sampling register separately.")
     if type(first_instance) is not int or not 1 <= first_instance <= LIMIT:
@@ -412,6 +415,7 @@ def compile_monitor(
             window_probe,
             supply,
             revision=window_revision,
+            compact=compact_window,
         )
         if supply is not None:
             window["airflow_source"] = {

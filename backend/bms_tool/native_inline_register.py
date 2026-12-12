@@ -92,8 +92,34 @@ def verify_clock_activity(app, expected):
         raise ValueError("The serialized timing activity does not connect its input to its output.")
 
 
+def _three_input_layout(app, children):
+    """Borrow the complete layout of an associative float operation on this controller."""
+    read = app.reader.scalar
+    for record in app.records:
+        if record["class_id"] != 561 or set(record["properties"]) != {75, 518, 3184, 3670, 32527}:
+            continue
+        if (read(record, 3670), read(record, 518)) not in ((40, 15), (41, 14), (58, 17), (59, 18)):
+            continue
+        pins = [int(x) for x in _list(record["properties"][3184]["tags"], Enumerated)]
+        if sorted(pins) != [85, 7000, 7001, 7002]:
+            continue
+        kids = children[read(record, 32527)]
+        ports = {read(p, 3365): p for p in kids}
+        if len(kids) != 4 or set(ports) != set(pins):
+            continue
+        if all(
+            port["class_id"] == (527 if pin == 85 else 526)
+            and {75, 32527, 3365} <= set(port["properties"]) <= {75, 32527, 3365, 3113, 3670}
+            and read(port, 3670) in (None, 0)
+            and ObjectIdentifier(read(port, 75))[0] == 2
+            for pin, port in ports.items()
+        ):
+            return record, ports
+    raise ValueError("The source lacks a complete typed three-input arithmetic block.")
+
+
 def primitive_factory(app, root, add):
-    """Replicate only exact two-input layouts and their declared, typed ports."""
+    """Replicate only exact layouts and their declared, typed ports."""
     children = defaultdict(list)
     read = app.reader.scalar
     for item in app.records:
@@ -113,7 +139,10 @@ def primitive_factory(app, root, add):
         # The two-operand addition and subtraction layouts are identical on 62/62.
         # Derive the sum from a subtraction even if the source contains only N-way adds.
         layout = {"equal": "ge", "add": "sub"}.get(kind, kind)
-        _, record, ports = released_prototype(layout, [(app, children)])
+        if kind == "add3":
+            record, ports = _three_input_layout(app, children)
+        else:
+            _, record, ports = released_prototype(layout, [(app, children)])
         cid = record["class_id"]
         if 3184 not in record["properties"]:
             raise ValueError("The sampling register requires a declared connection port list.")
@@ -126,7 +155,7 @@ def primitive_factory(app, root, add):
             # Both comparisons use the same release-62 block class and typed pins.
             fields[3670] = encoded(Enumerated(30))
             fields[518] = encoded(Enumerated(5))
-        elif kind == "add":
+        elif kind in ("add", "add3"):
             fields[3670] = encoded(Enumerated(41))
             fields[518] = encoded(Enumerated(14))
         parent, _ = add(cid, cid, root, fields, member=True)

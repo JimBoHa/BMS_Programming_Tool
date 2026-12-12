@@ -27,8 +27,8 @@ MODE = "multi-state-value,41"
 OPTIONS = dict(scheduled_reissue_object=SCHEDULE, auto_reissue_object=MODE)
 
 
-def original():
-    files = fixture()
+def original(files=None):
+    files = fixture() if files is None else files
     image = MoiIdentity(files[3])
     rows = [image.data[x["offset"] : x["end_offset"]] for x in image.records]
     for num, label in [(40, "OCC-SCHEDULE"), (41, "SYSTEM-MODE")]:
@@ -144,9 +144,15 @@ async def test_report_requires_identity_and_does_not_equate_a_default_with_a_com
     assert (await observe_coordinated_inputs(native, None, intent))["status"] == "unconfirmed"
 
 
-def peer_sources(peer):
-    observation_peer(peer, "", firmware="6.2.2.6")
-    peer.files = original()
+def peer_sources(peer, *, files=None, first_instance=100, allocated_count=26):
+    observation_peer(
+        peer,
+        "",
+        firmware="6.2.2.6",
+        first_instance=first_instance,
+        allocated_count=allocated_count,
+    )
+    peer.files = original(files)
     delegate = peer.do_ReadPropertyRequest
     peer.extra_command = False
 

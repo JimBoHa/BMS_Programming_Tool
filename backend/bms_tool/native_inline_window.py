@@ -27,10 +27,28 @@ async def check_unoccupied(native, session, oid, name, slots):
         raise ValueError("The selected schedule does not identify state 2 as Unoccupied.")
 
 
+def compact_diagnostic(compilation):
+    probe = compilation.get("window_probe", {})
+    return (
+        probe.get("revision") == 2
+        and probe.get("mode") in ("clock-30", "airflow-30")
+        and probe.get("sum_inputs") == 3
+        and probe.get("controls_outputs") is False
+        and probe.get("window_seconds") == 30
+        and len(probe.get("samples", ())) == 30
+        and len(set(probe["samples"])) == 30
+        and probe.get("sample_period_seconds") == 1
+    )
+
+
 async def check_capacity(native, session, identity, compilation):
     """Count existing allocations as well as every new block and pin."""
     if (
-        identity["firmware-revision"] != "6.2.0.1054"
+        not (
+            identity["firmware-revision"] == "6.2.0.1054"
+            or identity["firmware-revision"] == "6.2.2.6"
+            and compact_diagnostic(compilation)
+        )
         or "floating_valve" in compilation
         or "sampling_register" in compilation
     ):
@@ -62,7 +80,9 @@ async def check_capacity(native, session, identity, compilation):
     }
 
 
-def append_window(app, root, add, first, clock, previous, mode, airflow, *, revision=2):
+def append_window(
+    app, root, add, first, clock, previous, mode, airflow, *, revision=2, compact=False
+):
     """Keep the last reading of each completed countdown second.
 
     Logic is event driven. The one-minute timer already in the clock diagnostic
@@ -72,6 +92,8 @@ def append_window(app, root, add, first, clock, previous, mode, airflow, *, revi
     """
     if revision not in (1, 2) or mode not in MODES[1:] or (airflow is None) != (mode == "clock-30"):
         raise ValueError("Select the captured source for this window observation.")
+    if compact and (revision != 2 or mode not in ("clock-30", "airflow-30")):
+        raise ValueError("The three-input sum requires a completed-second window.")
     create = primitive_factory(app, root, add)
     ports, wires = {}, []
 
@@ -158,16 +180,23 @@ def append_window(app, root, add, first, clock, previous, mode, airflow, *, revi
         gate = block("equal", f"Select {i:02}", p50083=address, p50084=float(i), p637=0.0)
         slots.append(hold(f"Slot {i:02}", gate, sampled))
 
-    # A balanced sum avoids both feedback drift and an undocumented N-input layout.
+    # Keep all thirty registers. A 30 -> 10 -> 4 -> 2 -> 1 reduction needs
+    # fourteen ternary blocks and one binary block. Old receipts remain binary.
     level, serial = slots, 0
+    width = 3 if compact else 2
+    if compact:
+        trial["sum_inputs"] = width
     while len(level) > 1:
         layer = []
-        for i in range(0, len(level) - 1, 2):
-            term = block("add", f"Sum {serial:02}", p7000=level[i], p7001=level[i + 1])
+        for i in range(0, len(level), width):
+            chunk = level[i : i + width]
+            if len(chunk) == 1:
+                layer.extend(chunk)
+                continue
+            inputs = {f"p{7000 + pin}": signal for pin, signal in enumerate(chunk)}
+            term = block("add3" if len(chunk) == 3 else "add", f"Sum {serial:02}", **inputs)
             layer.append(term)
             serial += 1
-        if len(level) % 2:
-            layer.append(level[-1])
         level = layer
     mean = block("div", "30 second mean", p7000=level[0], p7001=30.0)
     trial.update(

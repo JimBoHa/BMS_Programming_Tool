@@ -36,6 +36,7 @@ class ClockMonitorReview(MonitorReview):
     register_source: Literal["countdown", "supply-airflow"] = "countdown"
     pulse_witness: StrictBool = False
     window_probe: Literal["off", "airflow-edge", "clock-30", "airflow-30"] = "off"
+    compact_window: StrictBool = False
     scheduled_reissue_object: str | None = Field(
         default=None, pattern=r"^multi-state-value,(0|[1-9][0-9]{0,6})$"
     )
@@ -46,6 +47,10 @@ class ClockMonitorReview(MonitorReview):
 
 def reviewed_window(compilation):
     return compilation.get("window_probe", {}).get("mode", "off")
+
+
+def reviewed_compact(compilation):
+    return compilation.get("window_probe", {}).get("sum_inputs") == 3
 
 
 def reviewed_register_source(compilation):
@@ -80,17 +85,19 @@ def allocation_scope():
 async def operating_state(native, session, identity, compilation, *, clock_monitor=False):
     device = identity["device"]
     firmware = identity["firmware-revision"]
-    # The full shadow and valve workflows share this I/O check. Only the
-    # small diagnostic has a release-6.2.2.6 commissioning path.
-    basic_clock = (
+    from .native_inline_window import compact_diagnostic
+
+    # The full shadow and valve workflows share this I/O check. Keep them
+    # outside both of the output-independent release-6.2.2.6 profiles.
+    observed_clock = (
         clock_monitor
         and firmware == "6.2.2.6"
         and compilation.get("profile") == PROFILE
         and "floating_valve" not in compilation
         and "sampling_register" not in compilation
-        and "window_probe" not in compilation
+        and ("window_probe" not in compilation or compact_diagnostic(compilation))
     )
-    if identity["model-name"] not in MODELS or (firmware != FIRMWARE and not basic_clock):
+    if identity["model-name"] not in MODELS or (firmware != FIRMWARE and not observed_clock):
         raise ValueError("This controller model and firmware have no matching monitor profile.")
     if int(await native.path._read(session, device, "system-status")) != 0:
         raise ValueError("The selected controller must be operational.")
@@ -203,14 +210,17 @@ async def guard_network_commands(native, session, identity, files, root, options
     window = getattr(options, "window_probe", "off") != "off"
     reissue = getattr(options, "scheduled_reissue_object", None)
     auto = getattr(options, "auto_reissue_object", None)
+    compact = getattr(options, "compact_window", False) and getattr(
+        options, "window_probe", "off"
+    ) in ("clock-30", "airflow-30")
     second_clock = (
         identity["firmware-revision"] == "6.2.2.6"
-        and not window
+        and (not window or compact)
         and not getattr(options, "sample_register", False)
     )
     if auto and (not second_clock or not reissue or auto == reissue):
         raise ValueError(
-            "Select separate schedule and Auto inputs on the second release basic clock."
+            "Select separate schedule and Auto inputs on a supported second release clock."
         )
     if reissue and not (second_clock or window and identity["firmware-revision"] == FIRMWARE):
         raise ValueError("Scheduled reissue requires the proportional window observation profile.")
@@ -303,6 +313,7 @@ async def review(native, options):
             register_source=register_source,
             pulse_witness=pulse_witness,
             window_probe=window,
+            compact_window=getattr(options, "compact_window", False),
         )
         config, app = copy.deepcopy(native.bacnet.config), native.bacnet.require()
         async with native.path._path(options) as session:
@@ -343,11 +354,13 @@ async def review(native, options):
                 + (" and a gated timing register" if with_register else "")
                 + (" with a Float activity input" if activity_input else "")
                 + (" and independent retriggerable timer observations" if pulse_witness else "")
+                + (" and the " + window + " diagnostic" if window != "off" else "")
                 + (
-                    " and the " + window + " diagnostic. Confirm clock samples separately"
-                    if window != "off"
+                    " using all 30 slots and three-input sums"
+                    if reviewed_compact(compilation)
                     else ""
                 )
+                + (". Confirm clock samples separately" if window != "off" else "")
                 + (
                     ". Coordinate priority 15 reissue on "
                     + options.scheduled_reissue_object
@@ -392,6 +405,8 @@ def validate_review(plan):
         != getattr(plan["options"], "register_source", "countdown")
         or reviewed_pulse(body["compilation"]) != getattr(plan["options"], "pulse_witness", False)
         or reviewed_window(body["compilation"]) != getattr(plan["options"], "window_probe", "off")
+        or reviewed_compact(body["compilation"])
+        != getattr(plan["options"], "compact_window", False)
         or body.get("scheduled_reissue_object")
         != getattr(plan["options"], "scheduled_reissue_object", None)
         or body.get("auto_reissue_object") != getattr(plan["options"], "auto_reissue_object", None)
@@ -413,6 +428,7 @@ def fresh_compile(native, body, files):
         register_source=reviewed_register_source(body["compilation"]),
         pulse_witness=reviewed_pulse(body["compilation"]),
         window_probe=reviewed_window(body["compilation"]),
+        compact_window=reviewed_compact(body["compilation"]),
     )
 
 
@@ -430,6 +446,7 @@ def reconstruct(native, intent):
         register_source=reviewed_register_source(intent["compilation"]),
         pulse_witness=reviewed_pulse(intent["compilation"]),
         window_probe=reviewed_window(intent["compilation"]),
+        compact_window=reviewed_compact(intent["compilation"]),
         window_revision=intent["compilation"].get("window_probe", {}).get("revision", 1),
     )
     if (

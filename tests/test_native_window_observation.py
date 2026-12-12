@@ -88,6 +88,8 @@ class Diagram:
                         value = bool(get(7000)) != bool(get(7001))
                     case (41, 14):
                         value = get(7000) + get(7001)
+                        if (idx, 7002) in self.inputs:
+                            value += get(7002)
                     case (43, 13):
                         value = get(7000) - get(7001)
                     case (42, 12):

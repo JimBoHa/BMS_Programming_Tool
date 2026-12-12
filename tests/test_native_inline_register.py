@@ -19,10 +19,10 @@ from .test_native_inline_monitor import ROOT, fixture, observation_peer
 from .test_native_inline_sequence import authored_source
 
 
-def station(model="FX-PCV1630-0"):
+def station(model="FX-PCV1630-0", *, wide=False):
     files = fixture(model=model)
     app = MoiIdentity(files[3])
-    library = MoiIdentity(authored_source(catalog=True, model=model)[3])
+    library = MoiIdentity(authored_source(catalog=True, model=model, wide=wide)[3])
     original = [app.data[r["offset"] : r["end_offset"]] for r in app.records]
     prototypes = [
         library.data[r["offset"] : r["end_offset"]]
