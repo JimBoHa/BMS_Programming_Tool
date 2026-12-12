@@ -1,5 +1,6 @@
 """Execute the serialized diagnostic and exercise transfer and recovery on an authored peer."""
 
+import gc
 from collections import deque
 from types import MethodType, SimpleNamespace
 
@@ -225,9 +226,26 @@ def install_budget_peer(peer):
     peer.do_ReadPropertyRequest = MethodType(reading, peer)
 
 
+def collect_before_restore(service, monkeypatch):
+    # The client and the authored controller share one event loop. On a full
+    # test run a generation-two collection took 109 ms inside a 100 ms UDP
+    # exchange. Reclaim the discarded review graphs before dispatch, keeping
+    # all request deadlines, journal writes and wire checks intact.
+    record = service.storage.intent
+
+    def after_compilation(body):
+        gc.collect()
+        return record(body)
+
+    monkeypatch.setattr(service.storage, "intent", after_compilation)
+
+
 @pytest.mark.parametrize("mode", ["airflow-edge", "clock-30", "airflow-30"])
-async def test_udp_window_round_trip_does_not_claim_sampling_from_file_success(native_link, mode):
+async def test_udp_window_round_trip_does_not_claim_sampling_from_file_success(
+    native_link, mode, monkeypatch
+):
     peer, _, _, service, target = native_link
+    collect_before_restore(service, monkeypatch)
     observation_peer(peer, "", first_instance=2020, allocated_count=642)
     install_budget_peer(peer)
     files = station()

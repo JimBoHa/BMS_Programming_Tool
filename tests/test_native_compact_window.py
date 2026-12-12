@@ -18,7 +18,7 @@ from bms_tool.native_inline_window import check_capacity, compact_diagnostic
 from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_inline_handoff import OPTIONS, peer_sources
 from .test_native_inline_register import station
-from .test_native_window_observation import Diagram, install_budget_peer
+from .test_native_window_observation import Diagram, collect_before_restore, install_budget_peer
 
 
 @pytest.mark.parametrize("model", ["MS-VMA1630-0", "FX-PCV1630-0"])
@@ -92,8 +92,11 @@ async def test_compact_budget_does_not_expand_limits_or_permit_an_incomplete_pro
 @pytest.mark.parametrize(
     "mode,changed", [("clock-30", False), ("airflow-30", False), ("clock-30", True)]
 )
-async def test_second_release_signed_window_and_original_recovery(native_link, mode, changed):
+async def test_second_release_signed_window_and_original_recovery(
+    native_link, mode, changed, monkeypatch
+):
     peer, _, _, service, target = native_link
+    collect_before_restore(service, monkeypatch)
     peer_sources(peer, files=station(wide=True), first_instance=2020, allocated_count=600)
     install_budget_peer(peer)
     files = peer.files.copy()
