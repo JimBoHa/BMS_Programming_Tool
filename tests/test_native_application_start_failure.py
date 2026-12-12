@@ -32,6 +32,13 @@ async def test_acknowledged_archive_and_original_are_bound_without_field_writes(
     native_link, scenario
 ):
     peer, _, _, service, target = native_link
+    parent, original, failed, old_events = await failed_station(native_link, scenario, target)
+    result = await service.reconcile(receipt_id=parent["id"], operation_id="inspect-failed-start")
+    verify_failed_evidence(peer, service, scenario, result, failed, original, old_events)
+
+
+async def failed_station(native_link, scenario, target):
+    peer, _, _, service, _ = native_link
     observation_peer(peer, "")
     peer.files = authored_source(catalog=True)
     donor = await service.capture(**target, operation_id="capture-library")
@@ -58,6 +65,7 @@ async def test_acknowledged_archive_and_original_are_bound_without_field_writes(
             "change_kind": shadow.KIND,
             "operation_profile": shadow.PROFILE,
             "sequence_observation_confirmed": True,
+            "application_transfer_confirmed": True,
             "backup_id": cap["id"],
             "compilation": compilation,
             "sequence_selection": selection,
@@ -134,8 +142,10 @@ async def test_acknowledged_archive_and_original_are_bound_without_field_writes(
         )
 
     peer.do_ReadPropertyRequest = MethodType(read, peer)
-    old_events = list(peer.events)
-    result = await service.reconcile(receipt_id=parent["id"], operation_id="inspect-failed-start")
+    return parent, original, failed, list(peer.events)
+
+
+def verify_failed_evidence(peer, service, scenario, result, failed, original, old_events):
     assert result["pending"] and result["result"]["status"] == "unknown"
     actual = result["latest_readback"]
     assert actual["status"] == "unknown"

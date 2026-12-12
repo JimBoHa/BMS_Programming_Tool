@@ -1554,7 +1554,7 @@ class NativeApplications(
         identity = observed.get("identity")
         if program_edit and identity is not None and identity != intent["identity"]:
             result["error"] = "Controller identity changed during the native application transfer."
-            if inline_operation is inline_shadow:
+            if inline_operation is not None:
                 from .native_application_start_failure import inspect_failed_start
 
                 failure = await inspect_failed_start(self, session, intent, identity, inline_image)
@@ -2553,6 +2553,7 @@ class NativeApplications(
 
 def native_application_router(service):
     from . import native_elapsed_checkpoint as checkpoint
+    from . import native_failed_start_return as failed_start
     from . import native_interrupted_restore as interrupted
     from .native_backup_integrity import (
         BackupIntegrityCheck,
@@ -2567,6 +2568,14 @@ def native_application_router(service):
     from .native_monitor_return import ReturnApply, ReturnReview, apply_return, review_return
 
     router = APIRouter(prefix="/api/bacnet/controller/native-application")
+
+    @router.post("/inline-sequence/failed-start/review")
+    async def review_failed_start(body: failed_start.Review):
+        return await failed_start.review(service, body)
+
+    @router.post("/inline-sequence/failed-start/apply")
+    async def return_failed_start(body: failed_start.Apply):
+        return await failed_start.apply(service, body)
 
     @router.post("/restore/interrupted/review")
     async def review_interrupted_restore(body: interrupted.Review):

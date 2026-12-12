@@ -41,6 +41,39 @@ unresolved durable receipt. Use **Read back application and instance**; do not
 resend the operation or assume an automatic rollback. The app retains the
 original bytes and transfer evidence across restarts.
 
+### Return a failed inline trial to its original program
+
+The recovery service uses the backup taken immediately before that trial.
+It cannot load an operator-selected file. The original transfer remains in
+the history and the receipt stays locked until the readback is conclusive.
+Use the exact same station and connection. Review current site conditions
+and the priority arrays that may need to be restored after a restart.
+
+| Failure seen | Required evidence |
+| --- | --- |
+| Trial interrupted during a File 3 write | The journal must end at the interrupted block. The station must retain its identity, have exited download mode and report Download Required. The entire live file must be an exact nonempty prefix at a possible dispatch boundary. |
+| Trial acknowledged but unable to start | First read back the pending receipt. It must identify a complete acknowledged application image, a specific restore time and the original backup. The same controller model, firmware, route and vendor must still report No Application and Download Required. |
+
+1. Under `/api/bacnet/controller/native-application/inline-sequence/failed-start`,
+   POST the target, `receipt_id` and a new `operation_id` to `/review`.
+   Compare the identity, failed image digest, length of data checked and
+   the original payload against the original transfer record. Resolve
+   any unrelated network activity first.
+2. To return the original, POST the unused review `token`, `review_sha256`,
+   a fresh `operation_id`, `original_return_confirmed` and
+   `application_transfer_confirmed` to `/apply`. Both flags must be true.
+   The service repeats the live byte comparison, reserves one attempt and
+   uses a new restore from byte zero. The controller will restart.
+3. Confirm the latest readback is `recovered_original` and `operational`
+   with matching application and stored settings. The proposed changes
+   remain unverified. Confirm the original command owners, point values and
+   physical response separately. A second interruption requires investigation
+   and readback. This workflow will not dispatch again.
+
+An empty archive, wrong firmware, ambiguous identity, unknown source,
+partial commit or change since review cannot authorize this operation.
+Existing restrictions on trial transfers and activation still apply.
+
 ### Recover an interrupted retained application
 
 If a historical restore stops during a File 3 write, retain the pending

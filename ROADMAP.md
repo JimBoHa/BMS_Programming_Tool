@@ -371,6 +371,12 @@ Bluetooth physical acceptance remains deferred until the adapter is available.
 
 ## Johnson Controls FX and Metasys: configure first
 
+The [failed inline transfer return](docs/native-application-transfer.md#return-a-failed-inline-trial-to-its-original-program)
+uses the pending operation’s pre-transfer image for two failure cases.
+Verify the exact interrupted prefix or the complete acknowledged program
+on a station that failed to start. Both require a fresh review and a
+separate recovered-original result after startup.
+
 The [interrupted restore workflow](docs/native-application-transfer.md#recover-an-interrupted-retained-application)
 permits a single reviewed restart of a retained application transfer from
 byte zero after an interrupted File 3 write. It requires Download Required,
