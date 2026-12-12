@@ -5,8 +5,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal
 
-from pydantic import StrictBool
+from pydantic import StrictBool, model_validator
 
+from . import native_inline_primitives as primitives
 from .file_access import sync_directory
 from .moi_application import MAX_SOURCE
 from .moi_identity import MoiIdentity, seal, sha
@@ -57,6 +58,9 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
     }
     if sampling not in compilers:
         raise ValueError("Unknown inline sampling method.")
+    built_in = prototype is None
+    if built_in:
+        prototype = primitives.catalogue(files[3])
     compiler = compilers[sampling](files, prototype, first_instance)
     qualification = qualify_parameter_additions(compiler.application.source, compiler.merge)
     compiler.body()
@@ -80,18 +84,33 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
     # Preserve the exact bytes and review digest for existing paired-clock drafts.
     if sampling == "clock-edge":
         review["sampling"] = sampling
+    if built_in:
+        review["primitive_catalogue"] = primitives.VERSION
     return candidate, review
 
 
 class RetainedDraft(MonitorReview):
-    prototype_capture_id: Identifier
-    prototype_sha256: Hash
+    prototype_source: Literal["capture", "built-in"] = "capture"
+    prototype_capture_id: Identifier | None = None
+    prototype_sha256: Hash | None = None
     purpose: Literal["observe", "control"] = "observe"
     layout: Literal["activities", "positioned-activities", "ordered-activities", "flat"] = (
         "activities"
     )
     sampling: Literal["paired", "clock-edge"] = "paired"
     include_identifier_counts: StrictBool = False
+
+    @model_validator(mode="after")
+    def source_fields(self):
+        has_capture = self.prototype_source == "capture"
+        if any(
+            (value is not None) != has_capture
+            for value in (self.prototype_capture_id, self.prototype_sha256)
+        ):
+            raise ValueError(
+                "Select built-in blocks or specify both fields of a verified source capture."
+            )
+        return self
 
 
 class RetainedExport(RetainedDraft):
@@ -127,28 +146,43 @@ def compare_identifiers(source, candidate):
 
 def from_captures(native, options):
     source, files = native.storage.load(options.capture_id)
-    donor, library = native.storage.load(options.prototype_capture_id)
     if (
         source["target"] != native.target(options)
         or source["device"] != options.device
         or source["evidence_sha256"] != options.snapshot_sha256
-        or donor["evidence_sha256"] != options.prototype_sha256
         or not source.get("source_identity_matches")
-        or not donor.get("source_identity_matches")
     ):
         raise ValueError("Select the exact target and verified captures for the inline draft.")
     identity = source["identity"]
-    if any(
-        identity.get(key) in (None, "") or identity.get(key) != donor["identity"].get(key)
-        for key in ("model-name", "firmware-revision", "vendor-identifier")
-    ):
-        raise ValueError("The primitive source must have the same model, firmware and vendor.")
+    prototype = None
+    origin = {}
+    if options.prototype_source == "capture":
+        donor, library = native.storage.load(options.prototype_capture_id)
+        if (
+            not donor.get("source_identity_matches")
+            or donor["evidence_sha256"] != options.prototype_sha256
+        ):
+            raise ValueError("Select the exact target and verified captures for the inline draft.")
+        if any(
+            identity.get(key) in (None, "") or identity.get(key) != donor["identity"].get(key)
+            for key in ("model-name", "firmware-revision", "vendor-identifier")
+        ):
+            raise ValueError("The primitive source must have the same model, firmware and vendor.")
+        prototype = library[3]
+        origin = {
+            "prototype_capture_id": donor["id"],
+            "prototype_snapshot_sha256": donor["evidence_sha256"],
+        }
+    elif not primitives.supports(identity):
+        raise ValueError(
+            "Built-in logic blocks are unavailable for this captured model or firmware."
+        )
     _, recovery = native.restore_source(
         {"restore_capture_id": source["id"], "restore_snapshot_sha256": source["evidence_sha256"]}
     )
     require_restore_source(recovery)
     candidate, compiled = compile_draft(
-        files, library[3], options.first_instance, options.purpose, options.layout, options.sampling
+        files, prototype, options.first_instance, options.purpose, options.layout, options.sampling
     )
     report = {
         **compiled,
@@ -156,8 +190,7 @@ def from_captures(native, options):
         "identity": identity,
         "capture_id": source["id"],
         "snapshot_sha256": source["evidence_sha256"],
-        "prototype_capture_id": donor["id"],
-        "prototype_snapshot_sha256": donor["evidence_sha256"],
+        **origin,
     }
     if options.include_identifier_counts:
         report["identifier_counts"] = compare_identifiers(files[3], candidate)
@@ -169,10 +202,14 @@ def from_captures(native, options):
 
 def local_draft(options):
     paths = (options.application, options.static, options.dynamic)
-    if len({path.resolve() for path in paths}) != 3 or options.prototype.resolve() in {
-        options.static.resolve(),
-        options.dynamic.resolve(),
-    }:
+    if len({path.resolve() for path in paths}) != 3 or (
+        options.prototype
+        and options.prototype.resolve()
+        in {
+            options.static.resolve(),
+            options.dynamic.resolve(),
+        }
+    ):
         raise ValueError("Supply distinct application and saved-parameter files.")
     files = {
         n: _bounded(path, size)
@@ -180,7 +217,7 @@ def local_draft(options):
             (3, 11, 12), paths, (MAX_SOURCE, 128 * 1024, 128 * 1024), strict=True
         )
     }
-    prototype = _bounded(options.prototype, MAX_SOURCE)
+    prototype = _bounded(options.prototype, MAX_SOURCE) if options.prototype else None
 
     def compile_layout(layout):
         return compile_draft(

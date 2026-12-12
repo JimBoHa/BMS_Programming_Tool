@@ -186,6 +186,41 @@ test("review and save a grouped native control draft with the field connection c
     }),
   ).toHaveCount(0);
 });
+test("changing to built-in blocks invalidates the archive review and exports a local copy", async ({
+  page,
+  nativeScheduleWriteServer,
+}) => {
+  const { panel } = await openDraft(page, nativeScheduleWriteServer.directory);
+  const button = panel.getByRole("button", {
+    name: "Review local program",
+    exact: true,
+  });
+  await button.click();
+  await expect(
+    panel.getByRole("button", { name: /Save reviewed/ }),
+  ).toBeVisible();
+  const select = panel.getByLabel("Logic block source", { exact: true });
+  await select.selectOption("built-in");
+  await expect(button).toBeVisible();
+  const pending = page.waitForResponse((r) =>
+    r.url().endsWith("/inline-sequence/draft/review"),
+  );
+  await button.click();
+  const response = await pending;
+  expect(response.status()).toBe(200);
+  const review = await response.json();
+  expect(review.primitive_catalogue).toBe("inline-primitives-62/1");
+  expect(review.prototype_capture_id).toBeUndefined();
+  const copied = page.waitForEvent("download");
+  await panel.getByRole("button", { name: /Save reviewed/ }).click();
+  const file = await (await copied).path();
+  expect(
+    createHash("sha256")
+      .update(await readFile(file!))
+      .digest("hex"),
+  ).toBe(review.compilation.candidate_sha256);
+});
+
 test("a late draft review cannot save after editing the sample allocation", async ({
   page,
   nativeScheduleWriteServer,

@@ -340,6 +340,7 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
     assert archive["inline_positioned_activities"] is True
     assert archive["inline_ordered_activities"] is True
     assert archive["inline_identifier_counts"] is True
+    assert archive["inline_primitive_catalogue"] == "inline-primitives-62/1"
     options = {
         **target,
         **selector,
@@ -369,6 +370,25 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
             and report["production_transfer_qualified"] is False
         )
         export = {**options, "review_sha256": report["review_sha256"]}
+        built_in = {k: val for k, val in options.items() if not k.startswith("prototype_")}
+        built_in["prototype_source"] = "built-in"
+        local = (await client.post(base + "/review", json=built_in)).raise_for_status().json()
+        assert local["primitive_catalogue"] == "inline-primitives-62/1"
+        assert "prototype_capture_id" not in local and "prototype_snapshot_sha256" not in local
+        assert local["review_sha256"] != report["review_sha256"]
+        stale = await client.post(
+            base + "/export", json={**built_in, "review_sha256": report["review_sha256"]}
+        )
+        assert stale.status_code == 422
+        local_file = (
+            await client.post(
+                base + "/export", json={**built_in, "review_sha256": local["review_sha256"]}
+            )
+        ).raise_for_status()
+        assert sha(local_file.content) == local["compilation"]["candidate_sha256"]
+        assert (
+            await client.post(base + "/review", json={**options, **built_in})
+        ).status_code == 422
         assert "identifier_counts" not in report
         counted = {**options, "include_identifier_counts": True}
         measured = (await client.post(base + "/review", json=counted)).raise_for_status().json()

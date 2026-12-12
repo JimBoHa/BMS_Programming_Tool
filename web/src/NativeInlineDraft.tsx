@@ -33,12 +33,14 @@ export function NativeInlineDraft({
   source,
   sources,
   edgeSampling,
+  catalogue,
   identifierCounts = false,
   groupedLayout = "activities",
 }: {
   source: SnapshotRestoreArchive;
   sources: Row[];
   edgeSampling?: boolean;
+  catalogue?: string;
   identifierCounts?: boolean;
   groupedLayout?: "activities" | "positioned-activities" | "ordered-activities";
 }) {
@@ -50,7 +52,9 @@ export function NativeInlineDraft({
         (k) => row.identity[k] === source.identity[k],
       ),
   );
-  const [donorId, setDonor] = useState(source.capture_id);
+  const [donorId, setDonor] = useState(
+    catalogue ? "built-in" : source.capture_id,
+  );
   const [purpose, setPurpose] = useState("observe");
   const [layout, setLayout] = useState<string>(groupedLayout);
   const [sampling, setSampling] = useState(
@@ -65,10 +69,12 @@ export function NativeInlineDraft({
   const epoch = useRef(0);
   const alive = useRef(true);
   const donor = candidates.find((x) => x.id === donorId);
+  const builtIn = donorId === "built-in" && Boolean(catalogue);
   const current = useRef("");
   const selection = JSON.stringify([
     source.capture_id,
     source.snapshot_sha256,
+    builtIn ? catalogue : null,
     donor?.id,
     donor?.evidence_sha256,
     controllerKey(source.target),
@@ -95,7 +101,7 @@ export function NativeInlineDraft({
     /^\d+$/.test(first) &&
     Number(first) >= 1 &&
     Number(first) <= 4194302 &&
-    Boolean(donor);
+    (builtIn || Boolean(donor));
   function reset(change: () => void) {
     epoch.current++;
     setReview(null);
@@ -106,7 +112,7 @@ export function NativeInlineDraft({
     change();
   }
   async function run() {
-    if (pendingRef.current === selection || !valid || !donor) return;
+    if (pendingRef.current === selection || !valid) return;
     const ticket = ++epoch.current;
     const active = () =>
       alive.current &&
@@ -117,8 +123,12 @@ export function NativeInlineDraft({
       operation_id: randomUUID(),
       capture_id: source.capture_id,
       snapshot_sha256: source.snapshot_sha256,
-      prototype_capture_id: donor.id,
-      prototype_sha256: donor.evidence_sha256,
+      ...(builtIn
+        ? { prototype_source: "built-in" }
+        : {
+            prototype_capture_id: donor!.id,
+            prototype_sha256: donor!.evidence_sha256,
+          }),
       first_instance: Number(first),
       purpose,
       layout,
@@ -146,8 +156,14 @@ export function NativeInlineDraft({
           r.profile !== profile ||
           r.snapshot_sha256 !== source.snapshot_sha256 ||
           r.capture_id !== source.capture_id ||
-          r.prototype_capture_id !== donor.id ||
-          r.prototype_snapshot_sha256 !== donor.evidence_sha256 ||
+          (builtIn
+            ? r.primitive_catalogue !== catalogue ||
+              r.prototype_capture_id !== undefined ||
+              r.prototype_snapshot_sha256 !== undefined ||
+              !/^[0-9a-f]{64}$/.test(r.prototype_sha256)
+            : r.prototype_capture_id !== donor!.id ||
+              r.prototype_snapshot_sha256 !== donor!.evidence_sha256 ||
+              r.primitive_catalogue !== undefined) ||
           !r.target ||
           controllerKey(r.target) !== controllerKey(source.target) ||
           r.purpose !== purpose ||
@@ -186,7 +202,7 @@ export function NativeInlineDraft({
         is 30 seconds. The valve lockout starts at 30 CFM and the discharge
         limit starts at 125 °F.
       </p>
-      {!donor && (
+      {!builtIn && !donor && (
         <p role="status">
           Select a verified logic block source captured from the same model and
           firmware.
@@ -214,6 +230,9 @@ export function NativeInlineDraft({
             value={donorId}
             onChange={(e) => reset(() => setDonor(e.target.value))}
           >
+            {catalogue && (
+              <option value="built-in">BMS Tool built-in blocks</option>
+            )}
             {candidates.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.identity["object-name"]} ·{" "}
