@@ -48,7 +48,7 @@ def countdown(value):
     return int(value) % 60
 
 
-def compare(mode, rows, selectors, registers):
+def compare(mode, rows, selectors, registers, *, device_frames=None):
     """Require a consistent time origin and direct observations for every term in each mean.
 
     Every sample is keyed by a unique elapsed second, never just its register
@@ -61,6 +61,8 @@ def compare(mode, rows, selectors, registers):
         raise ValueError("Incorrect diagnostic register selection.")
     if len(rows) > MAX_REQUESTS:
         raise ValueError("Too many observations.")
+    if device_frames is not None and len(device_frames) != len(rows):
+        raise ValueError("Incomplete set of controller time brackets.")
     measured, direct = {}, set()
     phases, observed, inputs, matching, addresses, checks = set(), set(), set(), set(), set(), set()
     stable = advance = rollovers = repeats = pairs = equal = recovered = 0
@@ -69,7 +71,7 @@ def compare(mode, rows, selectors, registers):
     lower, upper = -math.inf, math.inf
     last = last_end = prior = hint = None
     max_delta = 0.0
-    for row in rows:
+    for index, row in enumerate(rows):
         start, stop = row["requested"], row["received"]
         expected_keys = set(request(selectors, registers, hint)) | {"requested", "received"}
         if (
@@ -95,7 +97,10 @@ def compare(mode, rows, selectors, registers):
             upper = min(upper, stop - advance)
         if lower >= upper:
             mistakes["inconsistent_time_origin"] += 1
-        if row["clock"] != row["closing_clock"] or stop - start >= 1:
+        # A device-timed read brackets the signals at their origin. Other
+        # methods have only the host round trip to establish a short read.
+        usable = stop - start < 1 if device_frames is None else device_frames[index]
+        if row["clock"] != row["closing_clock"] or not usable:
             continue
         stable += 1
         phases.add(phase)

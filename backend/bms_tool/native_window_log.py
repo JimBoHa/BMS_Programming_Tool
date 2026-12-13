@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from . import native_window_cadence as cadence
 from . import native_window_registers as retained
+from . import native_window_stamps as stamps
 from .application_store import PROFILE, checked, encoded, evidence, identifier, utc
 from .moi_identity import seal
 from .native_window_evidence import compare_trace
@@ -101,10 +102,23 @@ def latest(storage, intent, selectors):
         registers = retained.slots(intent["compilation"])
         if check.get("registers") != registers:
             raise ValueError("The retained register addresses have changed.")
-        if "clock_alignment" in check:
-            cadence.validate(check["clock_alignment"], check["observations"])
-        computed = retained.compare(mode, check["observations"], selectors, registers)
+        if "controller_time" in check:
+            computed = stamps.compare(
+                mode,
+                check["observations"],
+                selectors,
+                registers,
+                check.get("clock_alignment"),
+                check["controller_time"],
+                intent["identity"]["device"],
+            )
+        else:
+            if "clock_alignment" in check:
+                cadence.validate(check["clock_alignment"], check["observations"])
+            computed = retained.compare(mode, check["observations"], selectors, registers)
     else:
+        if "controller_time" in check:
+            raise ValueError("Device time requires retained-register observations.")
         computed = compare_trace(mode, check["observations"])
     if computed != check["comparison"]:
         raise ValueError("The latest sampling evidence is inconsistent with the measured values.")

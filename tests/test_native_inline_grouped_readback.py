@@ -17,7 +17,7 @@ from bms_tool import native_inline_grouped_readback as run
 from bms_tool import native_window_log as log
 from bms_tool import native_window_observation as sampler
 
-from .test_native_window_evidence import series, timed_peer
+from .test_native_window_evidence import series, timed_items, timed_peer
 from .test_native_window_registers import history
 
 
@@ -144,7 +144,9 @@ async def check_receipt(
                 from .test_native_inline_grouped import absent
 
                 return await absent(self, request)
+            items, stamp = timed_items(request, tick.now)
             is_control = str(items[1].objectIdentifier) == keys["control"]["count"][0]
+            assert (stamp is not None) == (method == "controller-time" and not is_control)
             if is_control:
                 if control_begin is None:
                     control_begin = tick.now
@@ -186,6 +188,8 @@ async def check_receipt(
                 results.append(
                     ReadAccessResult(objectIdentifier=item.objectIdentifier, listOfResults=attrs)
                 )
+            if stamp is not None:
+                results = [stamp, *results, stamp]
             tick.now += 0.11
             tick.polls += 1
             await self.response(
@@ -197,7 +201,8 @@ async def check_receipt(
         local.setattr(run, "asyncio", sampler.asyncio)
         gc.collect()
         proof = await run.observe(service, opts)
-        assert ("clock_alignment" in proof) is (method == "aligned")
+        assert ("clock_alignment" in proof) is (method in ("aligned", "controller-time"))
+        assert ("controller_time" in proof) is (method == "controller-time")
         assert proof["comparison"]["status"] == "matched", proof["comparison"]
         assert (
             proof["read_only"]

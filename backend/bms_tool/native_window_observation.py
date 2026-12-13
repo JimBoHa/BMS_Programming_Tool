@@ -11,6 +11,7 @@ from . import native_inline_monitor_transfer as monitor
 from . import native_window_cadence as cadence
 from . import native_window_log as history
 from . import native_window_registers as retained
+from . import native_window_stamps as stamps
 from .application_store import utc
 from .device_details import DeviceDetailsRequest
 from .moi_identity import MoiIdentity, seal, sha
@@ -22,7 +23,7 @@ from .property_evidence import PropertyEvidence
 class ObserveWindow(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
-    method: Literal["direct", "registers", "aligned"] = "direct"
+    method: Literal["direct", "registers", "aligned", "controller-time"] = "direct"
 
 
 def selected(native, options):
@@ -102,11 +103,16 @@ async def trace(native, session, selectors):
     return observations
 
 
-async def trace_registers(native, session, mode, selectors, registers, *, calibration=None):
+async def trace_registers(
+    native, session, mode, selectors, registers, *, calibration=None, timing=None
+):
     start = time.monotonic()
     observations = []
     hint = None
     plan = cadence.Cadence() if calibration is not None else None
+    clock = stamps.Clock() if timing is not None else None
+    if clock is not None and plan is None:
+        raise ValueError("Controller timing requires initial clock observations.")
     for i in range(retained.MAX_REQUESTS):
         aligning = plan is not None and i < cadence.CALIBRATION
         lookup = (
@@ -117,13 +123,22 @@ async def trace_registers(native, session, mode, selectors, registers, *, calibr
         requested = time.monotonic() - start
         if requested >= retained.MAX_SECONDS:
             break
-        values = await activation.sample(native, session, {"selectors": lookup})
+        if clock is not None:
+            values, bracket = await stamps.sample(native, session, timing["device"], lookup)
+            timing["bounds"].append(bracket)
+        else:
+            values = await activation.sample(native, session, {"selectors": lookup})
         received = time.monotonic() - start
         row = {"requested": requested, "received": received, **values}
         if plan is not None:
             plan.add(row, calibrating=aligning)
+        if clock is not None:
+            clock.add(row, bracket, calibration=aligning)
         if aligning:
             calibration.append(row)
+            if clock is not None:
+                await asyncio.sleep(clock.delay(calibrating=len(calibration) < cadence.CALIBRATION))
+                continue
             delay = (
                 plan.delay(allow_pair=False)
                 if len(calibration) == cadence.CALIBRATION
@@ -134,9 +149,18 @@ async def trace_registers(native, session, mode, selectors, registers, *, calibr
         observations.append(row)
         hint = retained.countdown(values["closing_clock"])
         if len(observations) % 20 == 0 and received >= 65:
-            outcome = retained.compare(mode, observations, selectors, registers)
+            outcome = (
+                retained.compare(mode, observations, selectors, registers)
+                if clock is None
+                else stamps.compare(
+                    mode, observations, selectors, registers, calibration, timing, timing["device"]
+                )
+            )
             if outcome["status"] != "inconclusive":
                 break
+        if clock is not None:
+            await asyncio.sleep(clock.delay())
+            continue
         await asyncio.sleep(
             plan.delay(allow_pair=True)
             if plan is not None
@@ -153,8 +177,9 @@ async def observe(native, options):
         intent = selected(native, options)
         selectors = selection(intent["compilation"])
         mode = intent["compilation"]["window_probe"]["mode"]
-        extended = options.method in ("registers", "aligned")
-        calibration = [] if options.method == "aligned" else None
+        extended = options.method in ("registers", "aligned", "controller-time")
+        timing = stamps.begin(options.device) if options.method == "controller-time" else None
+        calibration = [] if options.method in ("aligned", "controller-time") else None
         registers = retained.slots(intent["compilation"]) if extended else None
         attempt = history.begin(native.storage, intent["id"])
         async with native.path._path(options) as session:
@@ -175,7 +200,13 @@ async def observe(native, options):
             started = utc()
             if extended:
                 rows = await trace_registers(
-                    native, session, mode, selectors, registers, calibration=calibration
+                    native,
+                    session,
+                    mode,
+                    selectors,
+                    registers,
+                    calibration=calibration,
+                    timing=timing,
                 )
             else:
                 rows = await trace(native, session, selectors)
@@ -195,7 +226,11 @@ async def observe(native, options):
                 "selectors": selectors,
                 "observations": rows,
                 "comparison": (
-                    retained.compare(mode, rows, selectors, registers)
+                    stamps.compare(
+                        mode, rows, selectors, registers, calibration, timing, options.device
+                    )
+                    if timing is not None
+                    else retained.compare(mode, rows, selectors, registers)
                     if extended
                     else compare_trace(mode, rows)
                 ),
@@ -205,6 +240,8 @@ async def observe(native, options):
                 evidence["registers"] = registers
             if calibration is not None:
                 evidence["clock_alignment"] = calibration
+            if timing is not None:
+                evidence["controller_time"] = timing
             proof = {**evidence, "evidence_sha256": seal(evidence)}
             history.finish(native.storage, attempt, proof)
             return proof

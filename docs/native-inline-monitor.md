@@ -333,6 +333,37 @@ inconclusive. An inconsistent clock or an interruption invalidates the
 observation. Timing changes cannot establish physical airflow or correct
 an error in the controller logic.
 
+### Measuring time on the controller
+
+For a slow or variable route, select `"method": "controller-time"` on the
+sampling monitor or the window portion of a grouped observation. This
+requires a working BACnet Device Local Time property. The service does
+not set the clock. Its wall time can differ from the workstation's.
+
+Each request reads Local Time before and after the two countdown readings
+and the intervening signals. The first 18 requests read only the clocks.
+The service intersects the possible countdown transition times, using
+hundredths of a second from the device. It retains both time witnesses
+for every request in `controller_time.bounds` and checks them again when
+the observation is used.
+
+The device must bracket a read within 100 milliseconds. The service waits
+for evidence of at least 150 milliseconds since the latest possible tick
+before counting a frame. During this interval a new countdown may be
+visible while intermediate blocks still contain the previous result.
+The time test uses only clocks. Both included and excluded frames remain
+in the report. A clock change during a read still excludes that frame.
+Round trips of one second or longer can count when the device proves a
+short, settled read. The report gives the number of long round trips and
+the maximum span on the device. The host interruption, total time and
+request limits still apply.
+
+A missing timestamp, time reversal or clock disagreement stops the read.
+Normal midnight rollover is supported. Coarse clocks can make the result
+inconclusive. Choose another method explicitly in that case. Clock coverage,
+independent repeat reads, register checks and the mean tolerance are
+unchanged. This is read-only evidence and cannot activate outputs.
+
 ## Testing a grouped observation
 
 Use the native application API for this separate commissioning step. The

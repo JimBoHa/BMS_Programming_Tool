@@ -173,7 +173,8 @@ async def trial(service, peer, target, mode, monkeypatch, *, method="registers")
             ),
         )
         assert extended["comparison"]["status"] == "matched", extended["comparison"]
-        assert ("clock_alignment" in extended) is (method == "aligned")
+        assert ("clock_alignment" in extended) is (method in ("aligned", "controller-time"))
+        assert ("controller_time" in extended) is (method == "controller-time")
         assert extended["comparison"]["register_positions"] == 30
         assert extended["comparison"]["cross_checks"] >= 30
         assert extended["read_only"] and extended["authorizes_transfer"] is False
@@ -253,7 +254,7 @@ async def installed(native_link, monkeypatch, *, method="registers"):
     return result, source, baseline
 
 
-@pytest.mark.parametrize("method", ["registers", "aligned"])
+@pytest.mark.parametrize("method", ["registers", "aligned", "controller-time"])
 async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_controls(
     native_link, monkeypatch, method
 ):

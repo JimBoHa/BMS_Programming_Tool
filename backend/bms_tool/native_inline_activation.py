@@ -136,9 +136,8 @@ def prepare(native, identity, files, receipt_id, target):
     }
 
 
-async def sample(native, session, compilation):
-    selectors = compilation["selectors"]
-    requests = [
+def sample_requests(selectors):
+    return [
         ReadAccessSpecification(
             objectIdentifier=ObjectIdentifier(oid),
             listOfPropertyReferences=[
@@ -148,9 +147,17 @@ async def sample(native, session, compilation):
         )
         for oid, pid in selectors.values()
     ]
-    req = ReadPropertyMultipleRequest(listOfReadAccessSpecs=requests)
+
+
+async def sample(native, session, compilation):
+    selectors = compilation["selectors"]
+    req = ReadPropertyMultipleRequest(listOfReadAccessSpecs=sample_requests(selectors))
     ack = await native.files.exchange(session, req, ReadPropertyMultipleACK)
-    rows = [(str(r.objectIdentifier), r.listOfResults) for r in ack.listOfReadAccessResults]
+    return sample_values(selectors, ack.listOfReadAccessResults)
+
+
+def sample_values(selectors, results):
+    rows = [(str(r.objectIdentifier), r.listOfResults) for r in results]
     # Some responders group adjacent reads of the same object. Only split
     # two complete clock pairs. Both responses still need independent
     # attribute, array-index, type, framing and reliability checks below.
