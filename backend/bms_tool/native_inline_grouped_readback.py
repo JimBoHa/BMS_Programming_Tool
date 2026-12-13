@@ -33,6 +33,7 @@ class GroupedReadback(DeviceDetailsRequest):
     recover_missing_file_reply: StrictBool = False
     centered_registers: StrictBool = False
     late_samples: StrictBool = False
+    verify_timer_durations: StrictBool = False
 
 
 def reviewed(native, options):
@@ -122,6 +123,93 @@ def selection(image, graph):
     ):
         raise ValueError("Grouped signals must be distinct and preserve the actual valve.")
     return {"window": window, "registers": samples, "control": control}
+
+
+def duration_plan(image, intent):
+    """Select only timers in the receipt's reconstructed observation drawing."""
+    sampling = intent["grouped_request"].get("sampling", "completed-second")
+    if sampling not in ("completed-second", "guarded-second"):
+        raise ValueError("Unknown grouped sampling method for timer duration checks.")
+    definitions = {
+        "elapsed time clock": ("clock", 60.0),
+        "even freshness timer": ("even_pulse", 5.0),
+        "odd freshness timer": ("odd_pulse", 5.0),
+        "complete timed history": ("history", 30.0),
+    }
+    if sampling == "guarded-second":
+        definitions["even phase held"] = ("even_hold", 2.0)
+        definitions["odd phase held"] = ("odd_hold", 2.0)
+    graph = intent["compilation"]
+    added = set(graph["added_objects"])
+    app = MoiIdentity(image)
+    found = {}
+    for record in app.records:
+        if record["class_id"] != 558:
+            continue
+        oid = app.reader.scalar(record, 75)
+        if oid not in added:
+            continue
+        label = app.reader.scalar(record, 2390)
+        if (
+            not isinstance(label, str)
+            or not label.startswith("Inline ")
+            or label[7:] not in definitions
+        ):
+            raise ValueError("Unexpected timer in the grouped observation.")
+        name, seconds = definitions[label[7:]]
+        if name in found or app.reader.scalar(record, 3670) != 62:
+            raise ValueError("Ambiguous grouped observation timer.")
+        found[name] = {"object": oid, "seconds": seconds}
+    if (
+        len(found) != len(definitions)
+        or len({v["object"] for v in found.values()}) != len(found)
+        or found["clock"]["object"] != graph["runtime"]["timer"]
+        or found["history"]["object"] != graph["runtime"]["ready"]
+        or graph["controls_outputs"] is not False
+        or graph["shadow"] is not True
+    ):
+        raise ValueError("Missing or mismatched grouped observation timers.")
+    return found
+
+
+def duration_signals(plan):
+    # Separate the reads for each object. Some controllers combine adjacent
+    # requests for one object. Keep a reliability check beside every value.
+    return {
+        f"{key}_{kind}": [timer["object"], prop]
+        for kind, prop in (("configured", 1080), ("effective", 3631))
+        for key, timer in plan.items()
+    }
+
+
+def check_durations(plan, values):
+    if not isinstance(values, dict) or values.keys() != duration_signals(plan).keys():
+        raise ValueError("Incomplete grouped timer duration readings.")
+    for name, timer in plan.items():
+        for prop in ("configured", "effective"):
+            value = values[f"{name}_{prop}"]
+            if type(value) is not float or value != timer["seconds"]:
+                raise ValueError(
+                    f"Unexpected {prop} timer duration for {name}. Expected {timer['seconds']:g} seconds, received {value!r}."
+                )
+
+
+async def read_durations(native, session, plan):
+    values = await signals.sample(native, session, {"selectors": duration_signals(plan)})
+    check_durations(plan, values)
+    return values
+
+
+def replay_durations(image, intent, record):
+    plan = duration_plan(image, intent)
+    if (
+        not isinstance(record, dict)
+        or set(record) != {"plan", "before", "after"}
+        or record["plan"] != plan
+    ):
+        raise ValueError("Unexpected grouped timer duration evidence.")
+    for stage in ("before", "after"):
+        check_durations(plan, record[stage])
 
 
 def compare_control(rows, selectors):
@@ -294,6 +382,7 @@ async def observe(native, options):
         native.available(options)
         intent, image = reviewed(native, options)
         selectors = selection(image, intent["compilation"])
+        timers = duration_plan(image, intent) if options.verify_timer_durations else None
         timing = stamps.prepare(options, "airflow-30")
         attempt = log.begin(native.storage, intent["id"])
         async with native.path._path(options) as session:
@@ -311,6 +400,9 @@ async def observe(native, options):
             recovery = [] if options.recover_missing_file_reply else None
             await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
             started = utc()
+            if timers:
+                native.phase("check-timer-durations-before-sampling")
+                initial = await read_durations(native, session, timers)
             native.phase("observe-sampling-window")
             calibration = [] if options.method in ("aligned", "controller-time") else None
             window = await observation.trace_registers(
@@ -324,6 +416,9 @@ async def observe(native, options):
             )
             native.phase("observe-proposed-valve")
             control = await control_trace(native, session, selectors["control"])
+            if timers:
+                native.phase("check-timer-durations-after-sampling")
+                final = await read_durations(native, session, timers)
             finished = utc()
             native.phase("compare-grouped-after-sampling")
             await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
@@ -359,6 +454,8 @@ async def observe(native, options):
                 device=options.device,
             ),
         }
+        if timers:
+            evidence["timer_durations"] = {"plan": timers, "before": initial, "after": final}
         if calibration is not None:
             evidence["clock_alignment"] = calibration
         if timing is not None:
@@ -381,6 +478,8 @@ def latest(native, intent, image):
     finished = datetime.fromisoformat(proof["finished_at"])
     now = datetime.now(UTC)
     selectors = selection(image, intent["compilation"])
+    if "timer_durations" in proof:
+        replay_durations(image, intent, proof["timer_durations"])
     if (
         wrapper["sequence"] != row[0]
         or wrapper["receipt_id"] != intent["id"]

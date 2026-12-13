@@ -525,6 +525,27 @@ test. Studio checks the controller identity, operating conditions, restore
 time and complete running application before and after the observations.
 It reads no addresses supplied by the caller beyond the selected route.
 
+#### Checking the timer durations
+
+Add `"verify_timer_durations": true` to the grouped observation request
+to check every timing block before and after sampling. Studio reads both
+Duration and Effective Duration with their reliability from the controller.
+It derives the block addresses from the verified drawing and compares each
+reading with the expected number of seconds. A missing, unreliable or
+different value stops the observation. A successful result includes the
+timer addresses and both sets of readings in `timer_durations`. A later
+review reconstructs the addresses and checks the readings again.
+
+Use this check when commissioning **Last reading, stall check**. The
+[Timer documentation](https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/Controller-Tool-Help/16.0/Logic/Timing/Timer)
+lists five seconds as the minimum configured duration and one second as
+the minimum effective duration. Verify that both phase timers report
+two seconds on the selected firmware. A match confirms the settings.
+It cannot establish how the timer responds to an actual stalled clock.
+Earlier observations without `timer_durations` have no such readback.
+
+#### Reviewing the sampled values
+
 The first trace checks the elapsed clock, current and held readings, all
 30 sample registers and the independent rolling average. The next trace
 checks the history flag, limits, temperature, heat request, permission and

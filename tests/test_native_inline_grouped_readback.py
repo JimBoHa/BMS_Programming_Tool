@@ -2,6 +2,7 @@
 
 import gc
 import math
+from copy import deepcopy
 from types import MethodType
 
 import pytest
@@ -16,10 +17,28 @@ from bacpypes3.primitivedata import Boolean, Enumerated, Real
 from bms_tool import native_inline_grouped_readback as run
 from bms_tool import native_window_log as log
 from bms_tool import native_window_observation as sampler
+from bms_tool.moi_identity import MoiIdentity
 
 from .test_native_observation_file import lose_file_reply
 from .test_native_window_evidence import series, timed_items, timed_peer
 from .test_native_window_registers import history
+
+
+@pytest.mark.parametrize("bad", [5.0, 1.0, 2, True, float("nan"), None])
+def test_observation_rejects_an_ineffective_phase_timer(bad):
+    plan = {
+        "even_hold": {"object": "558,1", "seconds": 2.0},
+        "odd_hold": {"object": "558,2", "seconds": 2.0},
+    }
+    sample = {k: 2.0 for k in run.duration_signals(plan)}
+    run.check_durations(plan, sample)
+    for signal in sample:
+        with pytest.raises(ValueError, match="timer duration"):
+            run.check_durations(plan, {**sample, signal: bad})
+    with pytest.raises(ValueError, match="timer duration"):
+        run.check_durations(plan, {**sample, "unknown": 5.0})
+    with pytest.raises(ValueError, match="timer duration"):
+        run.check_durations(plan, {})
 
 
 def limits(tick):
@@ -132,6 +151,21 @@ async def check_receipt(
     intent = result["intent"]
     original = peer.files.copy()
     keys = run.selection(original[3], intent["compilation"])
+    guarded = intent["grouped_request"].get("sampling") == "guarded-second"
+    check_timers = guarded or centered
+    duration_requests = []
+    actual = MoiIdentity(original[3])
+    programmed = {}
+    for ref, record in actual.reader.records.items():
+        obj = actual.reader.scalar(record, 75)
+        if record["class_id"] == 558 and obj in intent["compilation"]["added_objects"]:
+            (duration,) = [
+                actual.reader.scalar(port, 3113)
+                for key, port in actual.reader.records.items()
+                if key.rpartition(".")[0] == ref and actual.reader.scalar(port, 3365) == 1080
+            ]
+            programmed[obj] = duration
+    assert sorted(programmed.values()) == ([2, 2] if guarded else []) + [5, 5, 30, 60]
     opts = run.GroupedReadback(
         **target,
         receipt_id=intent["id"],
@@ -139,6 +173,7 @@ async def check_receipt(
         method=method,
         recover_missing_file_reply=method == "controller-time",
         centered_registers=centered,
+        verify_timer_durations=check_timers,
     )
     with pytest.raises(ValueError, match="this station"):
         run.reviewed(service, opts.model_copy(update={"device": "device,303"}))
@@ -158,6 +193,35 @@ async def check_receipt(
                 from .test_native_inline_grouped import absent
 
                 return await absent(self, request)
+            if int(items[0].listOfPropertyReferences[0].propertyIdentifier) == 1080:
+                assert check_timers
+                results = []
+                pairs = []
+                for item in items:
+                    key = str(item.objectIdentifier)
+                    pid, quality = (
+                        int(p.propertyIdentifier) for p in item.listOfPropertyReferences
+                    )
+                    assert key in programmed and pid in (1080, 3631) and quality == 103
+                    pairs.append((key, pid))
+                    fields = [
+                        ReadAccessResultElement(
+                            propertyIdentifier=p,
+                            readResult=ReadAccessResultElementChoice(propertyValue=Any(v)),
+                        )
+                        for p, v in ((pid, Real(programmed[key])), (103, Enumerated(0)))
+                    ]
+                    results.append(
+                        ReadAccessResult(
+                            objectIdentifier=item.objectIdentifier, listOfResults=fields
+                        )
+                    )
+                assert len(pairs) == len(set(pairs)) == len(programmed) * 2
+                assert all(a[0] != b[0] for a, b in zip(pairs, pairs[1:], strict=False))
+                duration_requests.append(pairs)
+                return await self.response(
+                    ReadPropertyMultipleACK(context=request, listOfReadAccessResults=results)
+                )
             items, stamp = timed_items(request, tick.now)
             is_control = str(items[1].objectIdentifier) == keys["control"]["count"][0]
             assert (stamp is not None) == (method == "controller-time" and not is_control)
@@ -227,6 +291,21 @@ async def check_receipt(
             local.setattr(peer, "do_AtomicReadFileRequest", ignore_closing_read)
         gc.collect()
         proof = await run.observe(service, opts)
+        if check_timers:
+            assert len(duration_requests) == 2 and duration_requests[0] == duration_requests[1]
+            measured = proof["timer_durations"]
+            assert measured["before"] == measured["after"]
+            assert {x["object"]: x["seconds"] for x in measured["plan"].values()} == programmed
+            for change in ("before", "after", "plan"):
+                wrong = deepcopy(measured)
+                if change == "plan":
+                    wrong[change]["history"]["object"] = "558,4012345"
+                else:
+                    wrong[change]["history_effective"] = 31.0
+                with pytest.raises(ValueError, match="timer duration"):
+                    run.replay_durations(original[3], intent, wrong)
+        else:
+            assert not duration_requests and "timer_durations" not in proof
         if method == "controller-time":
             (event,) = proof["file_read_recovery"]
             assert not peer.asap.serverTransactions
