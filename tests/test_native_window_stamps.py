@@ -63,6 +63,10 @@ def test_centered_schedule_observes_both_sides_of_a_rollover_on_a_variable_route
         ((0.25, 1.0, 0.4, 0.85), 0.4),
         ((0.95, 1.1, 1.05, 0.35, 0.3), 0.45),
         ((0.4, 1.05, 0.75, 0.75, 0.65, 0.95), 0.65),
+        # An alternating pause can consistently miss the shortest reply.
+        ((0.85, 0.85, 1.35, 0.55, 1.05), 0.2),
+        ((0.7, 0.85, 0.55, 0.7), 0.1),
+        ((1.25, 0.55, 1.05, 1.05, 0.85), 0.2),
     ],
 )
 def test_repeating_route_supplies_two_distinct_reads_in_one_second(latency, origin):
