@@ -15,6 +15,7 @@ from bms_tool.moi_parameters import ParameterApplication
 from bms_tool.native_monitor_return import apply_return, review_return
 from pydantic import ValidationError
 
+from .test_application_preservation import add_saved_real
 from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_monitor_return import approval, pending_clock
 from .test_native_snapshot_restore import real_slot, with_counter
@@ -417,6 +418,98 @@ def test_saved_receipt_requires_exact_seconds_and_unchanged_image():
         checkpoint.confirm_saved(old, after, {**counter, "object": "binary-value,76"})
     with pytest.raises(ValueError, match="layout"):
         checkpoint.confirm_saved(old, {**after, 3: after[3] + bytes(1)}, counter)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "missing",
+        "incomplete",
+        "stale",
+        "other",
+        "wrong-object",
+        "missing-field",
+        "invalid-class",
+        "wrong-pid",
+        "corrupt",
+        "directory",
+        "old-dynamic",
+        "unrelated",
+        "wrong-offset",
+        "missing-counter",
+        "extra",
+        "not-finite",
+        "layout",
+        "non-real",
+    ],
+)
+def test_counter_with_new_calibrated_offset_needs_live_agreement(fault):
+    after = with_counter(object_type=5, pid=33, label="Timer input")
+    after[3] = ParameterApplication(after[3], after[11], after[12]).compile()[0]
+    old = after.copy()
+    real_slot(old, -5, bytes(4))
+    add_saved_real(after, 570, 3506, -0.125)
+    # This fixture does not declare a separate external object identifier.
+    offset = len(old[11])
+    directory = bytearray(after[11])
+    directory[offset + 2 : offset + 6] = ((570 << 22) | 73).to_bytes(4, "big")
+    old[3] = after[3]
+    counter = {"object": "binary-value,77", "seconds": 7}
+    (field,) = checkpoint.calibration.candidates(after[3])
+    sample = dict(field, live_value=-0.125, status="ok")
+    observed = dict(
+        profile=checkpoint.calibration.PROFILE,
+        complete=True,
+        total=1,
+        fields=[sample],
+        read_only=True,
+        field_writes=False,
+    )
+    if fault == "missing":
+        observed = None
+    elif fault == "incomplete":
+        observed["complete"] = False
+    elif fault == "stale":
+        sample["live_value"] = -0.124
+    elif fault == "other":
+        sample["record_ref"] = "other"
+    elif fault == "wrong-object":
+        directory[offset + 2 : offset + 6] = ((2 << 22) | 73).to_bytes(4, "big")
+    elif fault == "missing-field":
+        observed["fields"] = []
+    elif fault == "invalid-class":
+        directory[offset + 11] ^= 1
+    elif fault == "wrong-pid":
+        directory[offset + 7] ^= 1
+    elif fault == "corrupt":
+        after[12] = after[12][:-1] + bytes([after[12][-1] ^ 1])
+    elif fault == "directory":
+        directory[offset - 1] ^= 1
+    elif fault == "old-dynamic":
+        after[12] = bytes([after[12][0] ^ 1]) + after[12][1:]
+    elif fault == "unrelated":
+        real_slot(after, 4, bytes(4))
+    elif fault == "wrong-offset":
+        directory[offset + 13] ^= 1
+    elif fault == "missing-counter":
+        real_slot(after, -10, bytes(4))
+    elif fault == "extra":
+        directory.extend(directory[offset:])
+    elif fault == "not-finite":
+        sample["live_value"] = float("nan")
+    elif fault == "layout":
+        after[3] += bytes(1)
+    elif fault == "non-real":
+        directory[offset + 9] = 2
+    after[11] = bytes(directory)
+    frozen = copy.deepcopy((old, after))
+    if fault == "none":
+        checkpoint.confirm_saved(old, after, counter, live=observed)
+    else:
+        with pytest.raises(ValueError):
+            checkpoint.confirm_saved(old, after, counter, live=observed)
+    assert frozen == (old, after)
 
 
 def test_counter_and_value_are_never_chosen_by_caller():
