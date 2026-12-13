@@ -37,12 +37,29 @@ no automatic null write, retry after return, or restart recovery write occurs.
 Reconnect the same saved interface and explicitly inspect/relinquish the owned
 slot. A changed slot is not automatically overwritten or released.
 
+A mapped point can acknowledge a write before its priority array updates.
+After an acknowledgment, Studio reads the slot immediately. While the previous
+value persists, it checks again after pauses of 0.25, 0.5, 1, 2 and 3 seconds.
+Each observation window is limited to 15 seconds, including response time.
+These checks send no additional writes. A different occupied value ends the
+check immediately. An inconclusive read leaves the ownership record available
+for inspection, including after a restart.
+
+**Release** checks the original connection, point name and selected priority.
+If the slot is already empty, Studio observes it through the same window without
+sending a null command. If the slot still holds the owned value, Studio sends
+one null command and checks for propagation. A final read checks for a new
+occupant. The receipt reports whether Studio sent a write in `write_sent`.
+An empty slot describes the observations made during this interval. Later
+changes remain possible. Check the actual controller and its mapped point.
+
 If the controller rejects a command or another operator already released it,
 open that controller and select **Changes → Owned commands → Verify empty slot**.
 Studio checks the responding Device, original point name and priority slot
-twice, with a present-value read between the two checks. Two empty readings
-retire the local ownership record and retain the observation in History. The
-operation uses BACnet reads. An occupied slot, changed identity or incomplete
+before and after the observation window, with a present-value read before the
+last check. Consistent empty readings retire the local ownership record and
+retain the observation in History. This operation uses BACnet reads. An
+occupied slot, changed identity or incomplete
 read keeps the record available for investigation. The receipt describes the
 slot at verification time. The earlier command can still have an unknown outcome.
 
@@ -55,5 +72,6 @@ case and interface shutdown, with no later UDP packets. These checks do not
 operate building equipment or prove physical MS/TP timing.
 
 `tests/test_bacnet_command_scalars.py` checks actual UDP analog Real/Double
-round trips, restart ownership, multistate bounds, and refusal of numeric
-strings, booleans, nonfinite values and wire overflow before any write.
+round trips, delayed slot propagation, restart ownership, multistate bounds,
+and refusal of numeric strings, booleans, nonfinite values and wire overflow
+before any write.

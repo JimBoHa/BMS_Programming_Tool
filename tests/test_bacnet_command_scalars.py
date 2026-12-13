@@ -1,7 +1,9 @@
 """Scalar preflight against actual BACnet encoders and loopback devices."""
 
 import asyncio
+import ipaddress
 import json
+import socket
 
 import pytest
 from bacpypes3.apdu import APDU, ConfirmedRequestPDU, SimpleAckPDU
@@ -194,6 +196,210 @@ def track_write_packets(server):
 
     server.asap.confirmation = wire
     return packets
+
+
+def loopback(port):
+    return f"{ipaddress.IPv4Address(socket.INADDR_LOOPBACK)}:{port}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delayed", ["apply", "release", "both"])
+async def test_late_command_visibility_does_not_repeat_write(tmp_path, delayed):
+    port = free_udp()
+    server = application(port, 4190082)
+    obj = multistate("multi-state-value")
+    server.add_object(obj)
+    packets = track_write_packets(server)
+    client = Bacnet(Store(tmp_path))
+    original_read = server.do_ReadPropertyRequest
+    original_write = server.do_WritePropertyRequest
+    pending = []
+    reads = 0
+
+    async def acknowledge_first(request):
+        nonlocal reads
+        reads = 0
+        stage = "apply" if len(packets) == 1 else "release"
+        if delayed not in (stage, "both"):
+            return await original_write(request)
+        pending.append(request)
+        await server.response(SimpleAckPDU(context=request))
+
+    async def propagate(request):
+        nonlocal reads
+        if pending and str(request.propertyIdentifier) == "priority-array":
+            assert request.propertyArrayIndex == 14
+            reads += 1
+            if reads == 3:
+                change = pending.pop()
+                kind = Unsigned if len(packets) == 1 else Null
+                await obj.write_property(
+                    change.propertyIdentifier, change.propertyValue.cast_out(kind), priority=14
+                )
+        await original_read(request)
+
+    server.do_WritePropertyRequest = acknowledge_first
+    server.do_ReadPropertyRequest = propagate
+    try:
+        await client.connect(loopback(free_udp()))
+        plan = await client.plan_write(loopback(port), "multi-state-value,1", 2, 14)
+        result = await client.apply_write(plan["token"])
+        assert result["slot"] == {"type": "unsigned", "value": 2}
+        assert result["present_value"] == 2 and len(packets) == 1 and not pending
+        assert client.commands[result["command"]]["status"] == "active"
+        released = await client.release(result["command"])
+        assert released["released"] and released["present_value"] == 1
+        assert not client.commands and not pending and len(packets) == 2
+    finally:
+        client.close()
+        server.close()
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["confirm", "release"])
+async def test_late_command_after_two_empty_reads_keeps_ownership(tmp_path, operation):
+    port = free_udp()
+    server = application(port, 4190082)
+    obj = point()
+    server.add_object(obj)
+    client = Bacnet(Store(tmp_path))
+    packets = track_write_packets(server)
+    read = server.do_ReadPropertyRequest
+    slot_reads = 0
+
+    async def missing_confirmation(request):
+        raise ExecutionError(errorClass="property", errorCode="writeAccessDenied")
+
+    async def later_occupant(request):
+        nonlocal slot_reads
+        if str(request.propertyIdentifier) == "priority-array" and request.propertyArrayIndex == 14:
+            slot_reads += 1
+            if slot_reads == 3:
+                await obj.write_property("presentValue", Real(17.0), priority=14)
+        await read(request)
+
+    try:
+        await client.connect(loopback(free_udp()))
+        plan = await client.plan_write(loopback(port), "analog-value,1", 17.0, 14)
+        server.do_WritePropertyRequest = missing_confirmation
+        with pytest.raises(ValueError, match="write-access-denied"):
+            await client.apply_write(plan["token"])
+        [command] = client.commands
+        server.do_ReadPropertyRequest = later_occupant
+        with pytest.raises(ValueError, match="occupied"):
+            if operation == "confirm":
+                await client.confirm_empty_slot(command, "device,4190082")
+            else:
+                await client.release(command)
+        assert len(packets) == 1 and slot_reads == 3
+        assert (
+            command in client.commands
+            and command in json.loads(client.journal.read_text())["commands"]
+        )
+    finally:
+        client.close()
+        server.close()
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["cancel", "timeout", "other", "empty"])
+async def test_unsettled_slot_retains_claim_without_duplicate_write(tmp_path, monkeypatch, outcome):
+    from bms_tool import connections
+
+    port = free_udp()
+    server = application(port, 4190082)
+    obj = point()
+    server.add_object(obj)
+    client = Bacnet(Store(tmp_path))
+    packets = track_write_packets(server)
+    read = server.do_ReadPropertyRequest
+    entered = asyncio.Event()
+    slot_reads = 0
+
+    async def ack_only(request):
+        await server.response(SimpleAckPDU(context=request))
+
+    async def observe(request):
+        nonlocal slot_reads
+        if packets and str(request.propertyIdentifier) == "priority-array":
+            slot_reads += 1
+            if slot_reads == 2 and outcome == "other":
+                await obj.write_property("presentValue", Real(22.0), priority=14)
+            entered.set()
+        await read(request)
+
+    server.do_WritePropertyRequest = ack_only
+    server.do_ReadPropertyRequest = observe
+    try:
+        await client.connect(loopback(free_udp()))
+        plan = await client.plan_write(loopback(port), "analog-value,1", 17.0, 14)
+        if outcome == "empty":
+            monkeypatch.setattr(connections, "_SLOT_DELAYS", (0.01, 0.01))
+        if outcome == "timeout":
+            original = client._read
+
+            async def timeout_after_ack(*args):
+                if entered.is_set():
+                    raise TimeoutError
+                return await original(*args)
+
+            monkeypatch.setattr(client, "_read", timeout_after_ack)
+        task = asyncio.create_task(client.apply_write(plan["token"]))
+        if outcome == "cancel":
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            message = "timed out" if outcome == "timeout" else "readback differs"
+            with pytest.raises(ValueError, match=message):
+                await task
+        [command] = client.commands
+        assert len(packets) == 1
+        assert command in json.loads(client.journal.read_text())["commands"]
+        assert client.commands[command]["status"] == "pending-verification"
+        if outcome == "other":
+            assert slot_reads == 2 and obj.presentValue == 22.0
+            with pytest.raises(ValueError, match="cannot establish ownership"):
+                await client.release(command)
+        elif outcome == "empty":
+            assert slot_reads == 3
+            receipt = await client.release(command)
+            assert receipt["released"] and not receipt["write_sent"] and not client.commands
+        assert len(packets) == 1
+    finally:
+        client.close()
+        server.close()
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_release_journal_failure_keeps_claim_after_confirmed_clear(tmp_path, monkeypatch):
+    port = free_udp()
+    server = application(port, 4190082)
+    server.add_object(point())
+    client = Bacnet(Store(tmp_path))
+    packets = track_write_packets(server)
+    try:
+        await client.connect(loopback(free_udp()))
+        plan = await client.plan_write(loopback(port), "analog-value,1", 17.0, 14)
+        command = (await client.apply_write(plan["token"]))["command"]
+
+        def fail():
+            raise OSError("journal unavailable")
+
+        monkeypatch.setattr(client, "_persist", fail)
+        with pytest.raises(OSError, match="journal unavailable"):
+            await client.release(command)
+        assert command in client.commands
+        assert command in json.loads(client.journal.read_text())["commands"]
+        assert len(packets) == 2
+    finally:
+        client.close()
+        server.close()
+        await asyncio.sleep(0.05)
 
 
 @pytest.mark.asyncio
