@@ -198,6 +198,9 @@ application types retain their original snapshots and block transfer review.
 File read and unconfirmed cleanup. A separate, explicit pending-receipt readback
 can recover one missing block reply during its own verification backup. Initial
 capture, transfer, state commands and cleanup still use one attempt.
+[Startup clock inspection](docs/native-startup-clock.md) compares the controller's
+live calendar with the Studio host over a pinned route. This read-only API
+leaves historical restore stamps and application timing checks independent.
 [Legacy actuator state verification](docs/native-legacy-actuator-state.md)
 separates one version-scoped changing saved counter from fixed configuration and
 shows both values in existing receipts. Exact application bytes and all other
