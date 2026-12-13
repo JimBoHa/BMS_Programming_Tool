@@ -58,6 +58,7 @@ BACKEND = [
     "native_inline_grouped_readback",
     "native_inline_grouped_valve",
     "native_inline_grouped_file_recovery",
+    "native_capture_identity",
     "native_inline_paired",
     "native_root_layout_62",
     "distribution_resources",
@@ -77,7 +78,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1014
+BACKEND_CASES = 1026
 BROWSER_CASES = 544
 PREFILL_CASES = 6
 

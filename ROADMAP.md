@@ -5,6 +5,10 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+[Backup identity checks](docs/native-application-transfer.md#final-identity-check-after-backup)
+can recover individual unanswered properties after backup mode has ended.
+The capture retains the missed reads and requires a full identity match.
+
 [Grouped post-transfer verification](docs/native-inline-monitor.md#recovering-a-verification-read)
 can repeat one unanswered file read after the controller acknowledges
 the image and ends the restore. The backup still needs to match the
