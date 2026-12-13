@@ -66,6 +66,7 @@ class MonitorApply(StrictModel):
     review_sha256: Hash
     monitor_confirmed: StrictBool
     application_transfer_confirmed: StrictBool
+    recover_missing_file_reply: StrictBool = False
 
 
 def allocation_scope():
