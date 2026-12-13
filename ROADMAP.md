@@ -12,6 +12,13 @@ required before saving the existing seconds on either model.
 An [inactive priority check](docs/native-application-transfer.md#verify-an-existing-inactive-priority-during-an-elapsed-time-review)
 can also verify that an existing inactive command remains in slot 16
 throughout the operation. The default still requires an empty array.
+[Elapsed-counter inspection](docs/native-application-transfer.md#brief-interruptions-during-the-counter-check)
+can repeat an unanswered property read during verification and record the
+interruption without repeating a backup or clearing a storage discrepancy.
+An installed counter review can also request bounded recovery for its
+preflight property reads. The plan and dispatch event record the attempts.
+The same limits apply when the operator also verifies an existing
+inactive command at priority 16 on either supported controller.
 
 GitHub is the authoritative implementation baseline, including its newer field
 work and controller-centered interface. Future work starts from current `main`,

@@ -20,6 +20,7 @@ from .instance_method import IDENTITY_FIELDS
 from .models import StrictModel
 from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
+from .native_counter_readback import counter_reads
 from .native_snapshot_restore import Hash, Identifier, records
 from .property_evidence import PropertyEvidence
 
@@ -46,6 +47,7 @@ class InstalledReview(CheckpointReview):
 
     recover_missing_file_reply: StrictBool = False
     slow_identity_reads: StrictBool = False
+    recover_missing_counter_reply: StrictBool = False
 
 
 def identity_scope(native, options, session):
@@ -58,9 +60,12 @@ def identity_scope(native, options, session):
 
 
 def read_budget(options):
+    budget = {}
     if isinstance(options, InstalledReview) and options.recover_missing_file_reply:
-        return {"file_read_recovery": {"maximum_extra_reads": 1, "attempts": []}}
-    return {}
+        budget["file_read_recovery"] = {"maximum_extra_reads": 1, "attempts": []}
+    if isinstance(options, InstalledReview) and options.recover_missing_counter_reply:
+        budget["counter_read_recovery"] = {"maximum_extra_reads": 2, "attempts": []}
+    return budget
 
 
 def installed_source(native, options, record):
@@ -277,16 +282,22 @@ def priority_state(priorities, *, verify_inactive_priority_16):
     return {}
 
 
-async def point(native, session, intent, bound, *, verify_inactive_priority_16=False):
+async def point(native, session, intent, bound, *, verify_inactive_priority_16=False, missed=None):
+    device = intent["identity"]["device"]
+    with counter_reads(native, session, device, missed) as atomic:
+        return await read_point(native, session, intent, bound, atomic, verify_inactive_priority_16)
+
+
+async def read_point(native, session, intent, bound, atomic, verify_inactive_priority_16):
     obj = bound["object"]
     device = intent["identity"]["device"]
 
     async def read(pid, kind):
-        return await native.input_atomic(session, obj, pid, kind)
+        return await atomic(session, obj, pid, kind)
 
     if (
         (await native.identity(session, device))[0] != intent["identity"]
-        or int(await native.input_atomic(session, device, 112, Enumerated)) != 0
+        or int(await atomic(session, device, 112, Enumerated)) != 0
         or str(await read(75, ObjectIdentifier)) != obj
         or str(await read(77, CharacterString)) != bound["name"]
         or int(await read(103, Enumerated)) != 0
@@ -296,9 +307,7 @@ async def point(native, session, intent, bound, *, verify_inactive_priority_16=F
     ):
         raise ValueError("The station or counter identity or health changed.")
     priorities = list(await read(87, PriorityArray))
-    ownership = priority_state(
-        priorities, verify_inactive_priority_16=verify_inactive_priority_16
-    )
+    ownership = priority_state(priorities, verify_inactive_priority_16=verify_inactive_priority_16)
     timestamps = {}
     for pid in (16, 114, 115):
         stamp = await read(pid, DateTime)
@@ -315,10 +324,13 @@ async def prepare(native, options, session, recovery_info):
     intent, tip, current, bound = source(native, options)
     wait = identity_scope(native, options, session)
     native.phase("checking the inactive counter before backup")
-    check = {"verify_inactive_priority_16": options.verify_inactive_priority_16}
+    check = {
+        "verify_inactive_priority_16": options.verify_inactive_priority_16,
+        "missed": recovery_info.get("counter_read_recovery", {}).get("attempts"),
+    }
     before = await point(native, session, intent, bound, **check)
     extra = {}
-    if recovery_info:
+    if "file_read_recovery" in recovery_info:
         extra["file_recovery"] = recovery_info["file_read_recovery"]["attempts"]
     capture, files, _ = await native.capture_session(
         options, session, identity=intent["identity"], **extra
@@ -401,7 +413,9 @@ async def apply(native, request, *, installed=False):
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             reads = read_budget(options)
-            if bool(reads) != ("file_read_recovery" in body):
+            if ("counter_read_recovery" in reads) != ("counter_read_recovery" in body):
+                raise ValueError("The reviewed counter read recovery option changed.")
+            if ("file_read_recovery" in reads) != ("file_read_recovery" in body):
                 raise ValueError("The reviewed file recovery option changed.")
             if isinstance(options, InstalledReview) and options.slow_identity_reads != (
                 "identity_read_seconds" in body
@@ -465,7 +479,9 @@ async def apply(native, request, *, installed=False):
                 state = await point(native, session, intent, counter, **check)
                 if state != proof["history"]:
                     raise ValueError("The state count or a reset timestamp changed.")
-                kwargs = {"recover_missing_file_reply": True} if reads else {}
+                kwargs = (
+                    {"recover_missing_file_reply": True} if "file_read_recovery" in reads else {}
+                )
                 observed = await native.verify(session, intent, **kwargs)
                 native.phase("checking counter history after independent verification")
                 if await point(native, session, intent, counter, **check) != state:

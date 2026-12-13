@@ -290,7 +290,9 @@ async def test_verify_inactive_priority_16_retains_uncertain_change(native_link)
     query = query.model_copy(update={"verify_inactive_priority_16": True})
     plan = await checkpoint.review(service, query)
     result = await checkpoint.apply(service, confirm(plan))
-    assert result["pending"] and result["events"][-1]["stage"] == "elapsed-checkpoint-review-required"
+    assert (
+        result["pending"] and result["events"][-1]["stage"] == "elapsed-checkpoint-review-required"
+    )
     assert peer.counters == [("binary-value,77", 33, None, None, 7)]
     with pytest.raises(ValueError):
         await checkpoint.review(service, query)
@@ -365,6 +367,72 @@ async def test_delayed_device_reply_after_backup(native_link, monkeypatch, slow)
     assert service.path.timeout == default
     async with service.path._path(query) as session:
         assert "slow_identity_properties" not in session
+
+
+@pytest.mark.parametrize("mode", ["review", "apply", "twice", "abort", "active", "default"])
+@pytest.mark.parametrize("inactive_priority", [False, True])
+async def test_installed_checkpoint_property_loss(
+    native_link, monkeypatch, mode, inactive_priority
+):
+    from bacpypes3.apdu import AbortPDU, AbortReason
+
+    from .test_native_elapsed_read_recovery import drop_reply
+
+    peer, _, _, service, target = native_link
+    model = "MS-VMA1630-0" if inactive_priority else "FX-PCV1630-0"
+    options, data, _ = await pending_clock(native_link, model=model)
+    attach(peer)
+    if inactive_priority:
+        peer.case = "neutral"
+    query = checkpoint.InstalledReview(
+        **target,
+        receipt_id=options.receipt_id,
+        operation_id="verify-installed-property",
+        verify_inactive_priority_16=inactive_priority,
+        **({} if mode == "default" else {"recover_missing_counter_reply": True}),
+    )
+    normal = peer.do_ReadPropertyRequest
+    seen = []
+
+    async def lose(req):
+        if tuple(map(int, req.objectIdentifier)) != (5, 77) or int(req.propertyIdentifier) != 85:
+            return await normal(req)
+        seen.append(req.apduInvokeID)
+        if mode == "abort" and len(seen) == 1:
+            return await peer.response(
+                AbortPDU(True, req.apduInvokeID, AbortReason.noResponse, context=req)
+            )
+        if len(seen) <= (2 if mode == "twice" else 1):
+            return await drop_reply(peer, monkeypatch, normal, req)
+        if mode == "active":
+            peer.case = "active"
+        return await normal(req)
+
+    if mode != "apply":
+        monkeypatch.setattr(peer, "do_ReadPropertyRequest", lose)
+    if mode not in ("review", "apply"):
+        with pytest.raises((ValueError, TimeoutError)):
+            await checkpoint.review(service, query)
+        assert len(seen) == (2 if mode in ("active", "twice") else 1)
+        assert not peer.counters
+        assert service.storage.receipt(options.receipt_id)["intent"] == data["intent"]
+        return
+    plan = await checkpoint.review(service, query)
+    assert ("inactive_priority_16" in plan["history"]) == inactive_priority
+    if mode == "apply":
+        monkeypatch.setattr(peer, "do_ReadPropertyRequest", lose)
+    result = await checkpoint.apply(service, confirm(plan), installed=True)
+    assert not result["pending"] and len(seen) >= 2 and seen[0] != seen[1]
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+    (event,) = [e["detail"] for e in result["events"] if e["stage"] == checkpoint.EVENT]
+    for label, context in [("review", plan), ("apply", event)]:
+        log = context["counter_read_recovery"]
+        assert log["maximum_extra_reads"] == 2
+        assert len(log["attempts"]) == int(mode == label)
+        if mode == label:
+            (attempt,) = log["attempts"]
+            assert attempt["property"] == 85 and attempt["received"] is True
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
 
 
 def test_wait_is_opt_in_and_exactly_scoped():
