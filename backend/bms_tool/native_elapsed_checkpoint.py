@@ -41,6 +41,14 @@ class CheckpointApply(StrictModel):
 class InstalledReview(CheckpointReview):
     """Separate, explicit workflow for the image the application writer just installed."""
 
+    recover_missing_file_reply: StrictBool = False
+
+
+def read_budget(options):
+    if isinstance(options, InstalledReview) and options.recover_missing_file_reply:
+        return {"file_read_recovery": {"maximum_extra_reads": 1, "attempts": []}}
+    return {}
+
 
 def installed_source(native, options, record):
     from . import native_snapshot_restore as restore
@@ -272,10 +280,15 @@ async def point(native, session, intent, bound):
     return {"timestamps": timestamps, "change_count": count}
 
 
-async def prepare(native, options, session):
+async def prepare(native, options, session, recovery_info):
     intent, tip, current, bound = source(native, options)
     before = await point(native, session, intent, bound)
-    capture, files, _ = await native.capture_session(options, session, identity=intent["identity"])
+    extra = {}
+    if recovery_info:
+        extra["file_recovery"] = recovery_info["file_read_recovery"]["attempts"]
+    capture, files, _ = await native.capture_session(
+        options, session, identity=intent["identity"], **extra
+    )
     if not capture["source_identity_matches"] or files != current:
         raise ValueError("The returned program or saved data changed. Read back again.")
     if await point(native, session, intent, bound) != before:
@@ -311,10 +324,12 @@ async def review(native, options):
         app, config = native.bacnet.require(), copy.deepcopy(native.bacnet.config)
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
-            _, capture, _, binding = await prepare(native, options, session)
+            reads = read_budget(options)
+            _, capture, _, binding = await prepare(native, options, session, reads)
             native.path._guard(session)
         body = {
             **binding,
+            **reads,
             "capture_id": capture["id"],
             "snapshot_sha256": capture["evidence_sha256"],
             "can_apply": True,
@@ -349,7 +364,10 @@ async def apply(native, request, *, installed=False):
         native.storage.require_capture_capacity(2)
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
-            _, fresh, files, proof = await prepare(native, options, session)
+            reads = read_budget(options)
+            if bool(reads) != ("file_read_recovery" in body):
+                raise ValueError("The reviewed file recovery option changed.")
+            _, fresh, files, proof = await prepare(native, options, session, reads)
             if files != old or any(body[k] != v for k, v in proof.items()):
                 raise ValueError("The counter, binary history or returned configuration changed.")
             recovery.current_plan(native, plan)
@@ -372,6 +390,7 @@ async def apply(native, request, *, installed=False):
                     EVENT,
                     {
                         **proof,
+                        **reads,
                         "last_event_sha256": tip,
                         "operation_id": request.operation_id,
                         "review_sha256": plan["digest"],
@@ -402,7 +421,8 @@ async def apply(native, request, *, installed=False):
                 state = await point(native, session, intent, counter)
                 if state != proof["history"]:
                     raise ValueError("The state count or a reset timestamp changed.")
-                observed = await native.verify(session, intent)
+                kwargs = {"recover_missing_file_reply": True} if reads else {}
+                observed = await native.verify(session, intent, **kwargs)
                 if await point(native, session, intent, counter) != state:
                     raise ValueError("The binary state history changed during verification.")
                 if observed.get("status") == ("verified" if installed else "recovered_original"):

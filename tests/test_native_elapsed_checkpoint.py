@@ -179,6 +179,77 @@ async def test_preserve_an_installed_clock_without_returning_it(native_link, fau
     assert len(peer.counters) == 1
 
 
+@pytest.mark.parametrize("mode", ["review", "preflight", "verification", "disabled", "twice"])
+async def test_installed_counter_can_recover_one_missing_read(native_link, monkeypatch, mode):
+    peer, _, _, service, target = native_link
+    options, original, _ = await pending_clock(native_link)
+    attach(peer)
+    query = checkpoint.InstalledReview(
+        **target,
+        receipt_id=options.receipt_id,
+        operation_id="missing-counter-file-reply",
+        recover_missing_file_reply=mode != "disabled",
+    )
+    start = len(peer.events)
+    receive = peer.do_AtomicReadFileRequest
+    calls = []
+
+    async def lose(packet):
+        cycle = peer.events[start:].count(("state", "start-backup"))
+        sought = {"preflight": 2, "verification": 3}.get(mode, 1)
+        read = packet.accessMethod.streamAccess
+        if cycle == sought and int(packet.fileIdentifier[1]) == 3 and not read.fileStartPosition:
+            calls.append(packet.apduInvokeID)
+            if len(calls) == 1 or mode == "twice":
+                peer.events.append(("read", 3, 0))
+                return
+        await receive(packet)
+
+    monkeypatch.setattr(peer, "do_AtomicReadFileRequest", lose)
+    if mode in ("disabled", "twice"):
+        with pytest.raises(ValueError, match="File 3 read failed"):
+            await checkpoint.review(service, query)
+        assert len(calls) == (2 if mode == "twice" else 1)
+        assert not peer.counters and service.storage.receipt(options.receipt_id) == original
+        assert peer.events[start:].count(("state", "end-backup")) == 1
+        return
+    plan = await checkpoint.review(service, query)
+    assert not peer.counters
+    result = await checkpoint.apply(service, confirm(plan), installed=True)
+    assert not result["pending"] and result["latest_readback"]["status"] == "verified"
+    assert result["intent"] == original["intent"] and result["result"] == original["result"]
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+    assert peer.events[start:].count(("state", "end-backup")) == 3
+    assert ("state", "start-restore") not in peer.events[start:]
+    (intent,) = [e["detail"] for e in result["events"] if e["stage"] == checkpoint.EVENT]
+    for step, body in (
+        ("review", plan),
+        ("preflight", intent),
+        ("verification", result["latest_readback"]),
+    ):
+        log = body["file_read_recovery"]
+        assert log["maximum_extra_reads"] == 1
+        if step == mode:
+            (read,) = log["attempts"]
+            assert read["verified"] and read["file"] == 3 and read["offset"] == 0
+            assert calls == [read["original_invoke_id"], read["additional_invoke_id"]]
+            assert len(set(calls)) == 2
+        else:
+            assert log["attempts"] == []
+
+
+def test_only_installed_review_admits_a_strict_read_option():
+    assert checkpoint.InstalledReview.model_fields["recover_missing_file_reply"].default is False
+    assert "recover_missing_file_reply" not in checkpoint.CheckpointReview.model_fields
+    assert "recover_missing_file_reply" not in checkpoint.CheckpointApply.model_fields
+    with pytest.raises(ValidationError) as result:
+        checkpoint.InstalledReview.model_validate({"recover_missing_file_reply": 1})
+    assert any(
+        e["loc"] == ("recover_missing_file_reply",) and e["type"] == "bool_type"
+        for e in result.value.errors()
+    )
+
+
 @pytest.mark.parametrize("supported", [True, False])
 async def test_same_seconds_after_installing_a_retained_image(native_link, supported):
     import struct
