@@ -169,7 +169,9 @@ class BacnetFiles:
         request.pduDestination = session["target"]
         app = session["app"]
         try:
-            reply = await asyncio.wait_for(confirmed_exchange(app, request), self.timeout)
+            reply = await asyncio.wait_for(
+                confirmed_exchange(app, request), session.get("file_request_timeout", self.timeout)
+            )
             self._guard(session)
             if isinstance(reply, ErrorRejectAbortNack):
                 raise ValueError("BACnet file service rejected: " + str(reply))
@@ -458,7 +460,19 @@ class BacnetFiles:
         except (DecodingError, InvalidTag, TypeError, AttributeError) as exc:
             raise ValueError("Malformed BACnet configuration-file metadata.") from exc
 
-    async def read_raw_file(self, inspection_id, object_id, metadata_sha256, *, lock_held=False):
+    async def read_raw_file(
+        self,
+        inspection_id,
+        object_id,
+        metadata_sha256,
+        *,
+        lock_held=False,
+        extended_file_read=False,
+    ):
+        if type(extended_file_read) is not bool or (extended_file_read and not lock_held):
+            raise ValueError(
+                "Extended reads require a selected application and its interface lock."
+            )
         inspection_id, object_id = _identifier(inspection_id), _oid(object_id, 10)
         with self._memory_lock:
             original = self._inspections.get(inspection_id)
@@ -474,10 +488,20 @@ class BacnetFiles:
             raise ValueError("File metadata guard does not match a readable inspected File object.")
         data, boundaries, pages = bytearray(), [], 0
         started = datetime.now(UTC).isoformat()
+        limits = {"operation_seconds": 360, "request_seconds": 6} if extended_file_read else None
+        phase = "opening metadata"
         try:
-            async with asyncio.timeout(self.operation_timeout):
+            async with asyncio.timeout(
+                limits["operation_seconds"] if limits else self.operation_timeout
+            ):
                 async with nullcontext() if lock_held else self.bacnet.lock:
                     session = self._session(inspected["target"]["address"])
+                    if limits:
+                        if not self.bacnet.lock.locked():
+                            raise ValueError(
+                                "The application read must hold the selected interface."
+                            )
+                        session["file_request_timeout"] = limits["request_seconds"]
                     if (
                         session["app"] is not inspected_app
                         or session["config"] != inspected["connector_config"]
@@ -524,6 +548,7 @@ class BacnetFiles:
                         raise ValueError(
                             "Known APDU capacities cannot fit a bounded file response."
                         )
+                    phase = "file data"
                     while pages < MAX_PAGES:
                         stream = expected["file_access_method"] == "stream-access"
                         start = len(data) if stream else len(boundaries)
@@ -615,6 +640,7 @@ class BacnetFiles:
                         raise ValueError(
                             "AtomicReadFile page limit reached; incomplete bytes were not saved."
                         )
+                    phase = "closing metadata"
                     await verify()
                     self._guard(session)
                     report = {
@@ -643,12 +669,14 @@ class BacnetFiles:
                         "access_method": expected["file_access_method"],
                         "record_boundaries": boundaries,
                         "pages": pages,
+                        **({"file_read_limits": limits} if limits else {}),
                         "native_caf": False,
                         "consistency": "Metadata stable before/after; no backup session started, not an atomic snapshot.",
                     }
         except TimeoutError as exc:
             raise ValueError(
-                f"BACnet file read timed out after {len(data)} bytes; no complete capture was saved."
+                f"BACnet file read timed out after {len(data)} bytes during {phase}. "
+                "No complete capture was saved."
             ) from exc
         except (DecodingError, InvalidTag, TypeError, AttributeError) as exc:
             raise ValueError(
