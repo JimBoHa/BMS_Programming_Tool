@@ -1780,6 +1780,7 @@ class NativeApplications(
                 )
         except SavedCounterMismatch as exc:
             result["error"] = str(exc)
+            missed = []
             if (
                 inline_operation is inline_monitor
                 and identity == intent["identity"]
@@ -1797,7 +1798,12 @@ class NativeApplications(
                     "proposed_change_verified": False,
                 }
                 details = await inspect_elapsed(
-                    self, session, {**intent, "native_payload_sha256": digest}, files, exc.change
+                    self,
+                    session,
+                    {**intent, "native_payload_sha256": digest},
+                    files,
+                    exc.change,
+                    missed=missed,
                 )
                 if details is not None:
                     result["counter_readback"] = details
@@ -1807,7 +1813,9 @@ class NativeApplications(
                 and result.get("operational")
                 and backup.get("source_identity_matches")
             ):
-                check = await inspect_elapsed(self, session, intent, files, exc.change)
+                check = await inspect_elapsed(
+                    self, session, intent, files, exc.change, missed=missed
+                )
                 if check is not None:
                     result["counter_readback"] = check
                     if (
@@ -1818,6 +1826,8 @@ class NativeApplications(
                         result["diagnostic_execution"] = await inline_monitor.observe_execution(
                             self, session, intent
                         )
+            if missed:
+                result["elapsed_read_recovery"] = {"maximum_extra_reads": 2, "attempts": missed}
         except (ValueError, TimeoutError, OSError) as exc:
             result["error"] = (str(exc) or "Application readback timed out.")[:512]
         return result

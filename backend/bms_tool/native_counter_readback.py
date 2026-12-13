@@ -1,8 +1,14 @@
 """Explain a saved elapsed-time regression without accepting it or editing the counter."""
 
+import asyncio
+from contextlib import contextmanager
+from datetime import UTC, datetime
+
 from bacpypes3.errors import DecodingError, InvalidTag
 from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, ObjectIdentifier, Unsigned
 
+from .application_files import MissingElapsedReply
+from .instance_method import IDENTITY_FIELDS
 from .moi_identity import MoiIdentity, sha
 
 
@@ -14,7 +20,63 @@ class SavedCounterMismatch(ValueError):
         )
 
 
-async def inspect_elapsed(native, session, intent, files, change):
+@contextmanager
+def counter_reads(native, session, device, missed):
+    """Recover individual lost reads only during post-transfer counter inspection."""
+    if missed is None:
+        yield native.input_atomic
+        return
+    if "elapsed_identity_reads" in session or "elapsed_probe_property" in session:
+        raise ValueError("A counter observation is already in progress.")
+
+    def guard():
+        native.path._guard(session)
+        if session.get("ignored_router_packets", 0):
+            raise ValueError("The counter observation route is uncertain.")
+
+    async def checked(obj, prop, read, *, error=TimeoutError):
+        guard()
+        try:
+            value = await read()
+        except error:
+            guard()
+            if len(missed) >= 2:
+                raise
+            log = dict(
+                object=str(obj), property=prop, at=datetime.now(UTC).isoformat(), received=False
+            )
+            missed.append(log)
+            await asyncio.sleep(0.25)
+            guard()
+            value = await read()
+            guard()
+            log["received"] = True
+        guard()
+        return value
+
+    async def atomic(channel, obj, pid, datatype):
+        if channel is not session or "elapsed_probe_property" in session:
+            raise ValueError("Unexpected counter read context.")
+        session["elapsed_probe_property"] = (obj, pid)
+        try:
+            return await checked(
+                obj,
+                pid,
+                lambda: native.input_atomic(session, obj, pid, datatype),
+                error=MissingElapsedReply,
+            )
+        finally:
+            session.pop("elapsed_probe_property", None)
+
+    properties = frozenset((device, key) for key in ("object-identifier", *IDENTITY_FIELDS))
+    session["elapsed_identity_reads"] = properties, checked
+    try:
+        yield atomic
+    finally:
+        session.pop("elapsed_identity_reads", None)
+
+
+async def inspect_elapsed(native, session, intent, files, change, *, missed=None):
     """Corroborate the property on the physical object twice and recheck the station.
 
     The application property is an initial value. Saved storage and the running
@@ -55,7 +117,6 @@ async def inspect_elapsed(native, session, intent, files, change):
         ):
             return None
         report.update(object=obj, property=33, application_seconds=expected, saved_seconds=stored)
-        atomic = native.input_atomic
 
         async def station():
             if (await native.identity(session, device))[0] != identity or int(
@@ -76,10 +137,11 @@ async def inspect_elapsed(native, session, intent, files, change):
                 raise ValueError("Elapsed time is outside the unsigned counter range.")
             return value
 
-        await station()
-        left = await point()
-        right = await point()
-        await station()
+        with counter_reads(native, session, device, missed) as atomic:
+            await station()
+            left = await point()
+            right = await point()
+            await station()
         if left != right:
             raise ValueError("The operating elapsed counter changed during observation.")
         state = (
