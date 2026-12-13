@@ -14,6 +14,16 @@ The authorized private seven-CAF corpus contains ZIP/XML authoring objects and n
 
 ## Service contract
 
+When a selected application takes longer than the ordinary window, send
+`extended_file_read: true` with an explicit `file_object` to
+`POST /api/bacnet/controller/application/read`. After the normal inspection
+the selected File read allows six seconds per confirmed request and six
+minutes in total. The complete acquisition is limited to 485 seconds and
+holds the same interface lock throughout. The result and receipt include
+`file_read_limits`. Canceling or losing a reply stops the read. An
+incomplete file is never saved. The next request uses its own settings.
+There is no additional request, write, restore, or backup-mode transition.
+
 `BacnetFiles(bacnet, store, timeout=3, operation_timeout=120, request_gap=0.05)` shares the already connected engineering interface. Each network operation holds that connector's lock and checks the exact application object, connection configuration and unicast target before and after each request.
 
 - `inspect_config(address, device)` reads the specified Device's identity, vendor/model/firmware, maximum accepted APDU and existing Configuration_Files entries. If that list is empty, it inspects the Device Object_List for actually advertised File objects, refusing inventories above 512 objects or 16 Files. It reads each listed File's identity, name, optional description, file type/access method, size, read-only flag, modification timestamp, and record count where applicable. It returns an eight-session bounded inspection identifier and each File's exact metadata hash. `configuration_files` always retains the native list unchanged; `discovery_source`, `advertised_files`, `object_list_count` and `object_list_sha256` identify fallback evidence separately. No File identifier is guessed, and an inventory without Files is valid.

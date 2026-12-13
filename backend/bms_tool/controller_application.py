@@ -6,7 +6,7 @@ import asyncio
 from collections import OrderedDict
 
 from bacpypes3.primitivedata import ObjectIdentifier
-from pydantic import Field, field_validator
+from pydantic import Field, StrictBool, field_validator
 
 from .application_capabilities import operation_capabilities
 from .device_details import DeviceDetails, DeviceDetailsRequest
@@ -18,6 +18,7 @@ from .moi_signal_defaults import MoiSignalDefaults
 
 class ApplicationReadRequest(DeviceDetailsRequest):
     file_object: str | None = Field(default=None, max_length=80)
+    extended_file_read: StrictBool = False
 
     @field_validator("file_object")
     @classmethod
@@ -240,7 +241,9 @@ class ControllerApplication:
 
     async def read_application(self, target, profile=None, *, file_object=None):
         options = ApplicationReadRequest.model_validate({**target, "file_object": file_object})
-        async with asyncio.timeout(245):
+        if options.extended_file_read and options.file_object is None:
+            raise ValueError("Select a specific application File for an extended read.")
+        async with asyncio.timeout(485 if options.extended_file_read else 245):
             async with self.path._path(options):
                 if options.router is not None and (
                     self.bacnet.config.get("router") != options.router
@@ -278,9 +281,12 @@ class ControllerApplication:
                     selected["object_id"],
                     selected["metadata_sha256"],
                     lock_held=True,
+                    **({"extended_file_read": True} if options.extended_file_read else {}),
                 )
         result = await asyncio.to_thread(
             self.capture, {**self._target(options), "capture_id": receipt["id"]}
         )
         result.update(status="read", identity_verified=True)
+        if options.extended_file_read:
+            result["file_read_limits"] = receipt["file_read_limits"]
         return result
