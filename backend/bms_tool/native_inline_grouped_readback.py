@@ -244,7 +244,9 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
         if set(row) != set(selectors) | {"requested", "received"}:
             raise ValueError("An observation must include every selected signal.")
         for k, v in row.items():
-            if k in ("ready", "permit"):
+            if k in ("ready", "permit") or (
+                connected and k in ("heat_enable", "flow_proof", "temperature_proof")
+            ):
                 if type(v) is not bool:
                     raise ValueError("Invalid permission or history flag.")
             elif type(v) not in (int, float) or not math.isfinite(v):

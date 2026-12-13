@@ -141,6 +141,19 @@ async def check_grouped_activation(native_link, monkeypatch, sampling):
             assert outcome["status"] == "matched", outcome
             assert outcome["settled_reads"] >= 30
             assert not outcome["physical_position_verified"]
+            assert "permissions" not in outcome
+            tick.permission_inputs = True
+            detail = await running.observe(
+                service,
+                request.model_copy(
+                    update={"operation_id": "heating-permissions", "include_permission_inputs": True}
+                ),
+            )
+            assert detail["comparison"]["status"] == "matched"
+            assert not detail["comparison"]["permissions"]["inconsistent_reads"]
+            assert detail["selectors"]["heat_enable"] == ["binary-value,21", 85]
+            assert list(detail["selectors"])[-1] == "closing_clock"
+            assert detail["read_only"] and not detail["authorizes_transfer"]
             assert not any(item[0] == "state" for item in peer.events[mark:])
             assert receipt == service.storage.receipt(receipt["intent"]["id"])
             assert peer.files[3] == expected

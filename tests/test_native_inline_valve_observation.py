@@ -16,6 +16,70 @@ def commands():
     return rows
 
 
+def permission_commands():
+    rows = commands()
+    for row in rows:
+        row.update(
+            heat_enable=True,
+            flow_proof=row["mean"] >= row["threshold"],
+            temperature_proof=row["duct"] < row["limit"],
+        )
+        if not row["permit"]:
+            row["demand"] = 0
+    return rows, {k: None for k in rows[0] if k not in ("requested", "received")}
+
+
+def test_loop_demand_can_drop_during_a_proven_lockout():
+    rows, keys = permission_commands()
+    report = running.compare(rows, keys, [])
+    assert report["status"] == "matched" and report["low_flow_with_demand"] == 0
+    proof = report["permissions"]
+    assert proof["flow_lockout"] > 0 and proof["temperature_lockout"] > 0
+    assert not proof["inconsistent_reads"] and not proof["heating_disabled"]
+    assert not report["physical_position_verified"]
+
+
+def test_upstream_disable_does_not_prove_a_lockout():
+    rows, keys = permission_commands()
+    for row in rows:
+        if not row["flow_proof"]:
+            row["heat_enable"] = False
+    proof = running.compare(rows, keys, [])["permissions"]
+    assert proof["flow_lockout"] == 0 and proof["heating_disabled"] > 0
+
+
+@pytest.mark.parametrize("flag", ["heat_enable", "flow_proof", "temperature_proof"])
+def test_false_permission_cannot_explain_an_enabled_command(flag):
+    rows, keys = permission_commands()
+    rows[64][flag] = False
+    result = running.compare(rows, keys, [])
+    assert result["status"] == "mismatch"
+    assert result["permissions"]["inconsistent_reads"] == [64]
+    rows[64][flag] = 0
+    with pytest.raises(ValueError):
+        running.compare(rows, keys, [])
+
+
+def test_no_partial_permission_set():
+    rows, keys = permission_commands()
+    del keys["heat_enable"]
+    for row in rows:
+        del row["heat_enable"]
+    with pytest.raises(ValueError, match="permission"):
+        running.compare(rows, keys, [])
+
+
+def test_both_protections_active_cannot_isolate_either_cause():
+    rows, keys = permission_commands()
+    for row in rows:
+        if not row["permit"]:
+            row.update(mean=0, duct=130, flow_proof=False, temperature_proof=False)
+    result = running.compare(rows, keys, [])
+    proof = result["permissions"]
+    assert proof["flow_lockout"] == proof["temperature_lockout"] == 0
+    assert proof["combined_lockout"] > 0
+
+
 def routed_commands(duration=1.25):
     rows = []
     for index in range(48):
