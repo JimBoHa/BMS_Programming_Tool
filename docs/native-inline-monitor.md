@@ -351,6 +351,23 @@ hundredths of a second from the device. It retains both time witnesses
 for every request in `controller_time.bounds` and checks them again when
 the observation is used.
 
+If the route often misses a sample near a clock change, add
+`"centered_registers": true` to a controller-time observation of
+`clock-30`, `airflow-30` or the grouped drawing. After the first signal
+read the tool requests four slots relative to the preceding closing
+countdown. The default reads that slot and the next three. The centered
+option reads the two preceding slots, that slot and the next one. For
+example, after slot 0 the centered request reads 2, 1, 0 and 29 in that
+order. The number of properties and the time limits stay the same.
+
+The tool records this choice as `controller_time.register_layout` with
+value `centered`. Replay checks the exact addresses for every read, including
+replies that crossed a clock change. An airflow comparison still needs
+30 measured seconds per mean. Reusing a slot after it wraps cannot fill an
+earlier gap. Existing observations without the field use the original
+layout. The option is unavailable on single-edge probes and on other timing
+methods.
+
 The device must bracket a read within 100 milliseconds. The service waits
 for evidence of at least 150 milliseconds since the latest possible tick
 before counting a frame. During this interval a new countdown may be

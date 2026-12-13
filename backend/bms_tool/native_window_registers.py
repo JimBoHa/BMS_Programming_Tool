@@ -30,12 +30,15 @@ def slots(graph):
     return registers
 
 
-def request(selectors, registers, previous):
-    """Ask for the previous address and its next three successors in countdown order."""
+def request(selectors, registers, previous, *, centered=False):
+    """Read four slots relative to the last closing countdown, before seeing any new values."""
     result = dict(selectors)
     witness = result.pop("closing_clock")
     if registers and previous is not None:
-        for offset in range(LOOKBACK):
+        # Two older slots can still hold missed samples when a reply straddled
+        # a clock edge. Leave room for the next slot as well as the last one.
+        first = -2 if centered else 0
+        for offset in range(first, first + LOOKBACK):
             position = (int(previous) - offset) % 30
             result[f"slot_{position}"] = [registers[position], 85]
     result["closing_clock"] = witness
@@ -48,7 +51,7 @@ def countdown(value):
     return int(value) % 60
 
 
-def compare(mode, rows, selectors, registers, *, device_frames=None):
+def compare(mode, rows, selectors, registers, *, device_frames=None, centered=False):
     """Require a consistent time origin and direct observations for every term in each mean.
 
     Every sample is keyed by a unique elapsed second, never just its register
@@ -59,6 +62,8 @@ def compare(mode, rows, selectors, registers, *, device_frames=None):
         0 if mode == "airflow-edge" else 30
     ):
         raise ValueError("Incorrect diagnostic register selection.")
+    if centered and (not registers or device_frames is None):
+        raise ValueError("Centered reads require 30 registers and controller timing.")
     if len(rows) > MAX_REQUESTS:
         raise ValueError("Too many observations.")
     if device_frames is not None and len(device_frames) != len(rows):
@@ -73,7 +78,8 @@ def compare(mode, rows, selectors, registers, *, device_frames=None):
     max_delta = 0.0
     for index, row in enumerate(rows):
         start, stop = row["requested"], row["received"]
-        expected_keys = set(request(selectors, registers, hint)) | {"requested", "received"}
+        expected = request(selectors, registers, hint, centered=centered)
+        expected_keys = set(expected) | {"requested", "received"}
         if (
             set(row) != expected_keys
             or any(not math.isfinite(value) for value in row.values())

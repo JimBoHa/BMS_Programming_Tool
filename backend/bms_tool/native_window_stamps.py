@@ -58,8 +58,22 @@ async def sample(native, session, device, selectors):
     return sample_values(selectors, results), bounds
 
 
-def begin(device):
-    return {"profile": PROFILE, "device": device, "bounds": []}
+def prepare(options, mode):
+    """Validate the layout before starting an attempt or opening a device connection."""
+    if options.centered_registers and (
+        options.method != "controller-time" or mode not in ("airflow-30", "clock-30")
+    ):
+        raise ValueError("Centered reads require 30 registers and controller timing.")
+    if options.method == "controller-time":
+        return begin(options.device, centered=options.centered_registers)
+    return None
+
+
+def begin(device, *, centered=False):
+    evidence = {"profile": PROFILE, "device": device, "bounds": []}
+    if centered:
+        evidence["register_layout"] = "centered"
+    return evidence
 
 
 class Clock:
@@ -166,9 +180,13 @@ class Clock:
 def compare(mode, rows, selectors, slots, calibration, evidence, device):
     """Replay the raw time brackets before interpreting any measurements."""
     cadence.validate(calibration, rows)
+    centered = isinstance(evidence, dict) and evidence.get("register_layout") == "centered"
+    keys = {"profile", "device", "bounds"}
+    if centered:
+        keys.add("register_layout")
     if (
         not isinstance(evidence, dict)
-        or set(evidence) != {"profile", "device", "bounds"}
+        or set(evidence) != keys
         or evidence["profile"] != PROFILE
         or evidence["device"] != device
         or not isinstance(evidence["bounds"], list)
@@ -182,7 +200,9 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
         stable = clock.add(row, times, calibration=aligning)
         if not aligning:
             measured.append(stable)
-    checked = registers.compare(mode, rows, selectors, slots, device_frames=measured)
+    checked = registers.compare(
+        mode, rows, selectors, slots, device_frames=measured, centered=centered
+    )
     return {
         **checked,
         "time_source": PROFILE,
