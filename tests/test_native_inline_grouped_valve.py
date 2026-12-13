@@ -47,6 +47,10 @@ async def test_guarded_valve_requires_the_same_sampling_method(native_link, monk
     await check_grouped_activation(native_link, monkeypatch, "guarded-second")
 
 
+async def test_alternating_pulses_observation_activation_and_recovery(native_link, monkeypatch):
+    await check_grouped_activation(native_link, monkeypatch, "alternating-pulses")
+
+
 async def check_grouped_activation(native_link, monkeypatch, sampling):
     peer, _, _, service, target = native_link
     result, source, baseline = await installed(native_link, monkeypatch, sampling=sampling)

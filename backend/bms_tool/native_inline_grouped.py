@@ -29,7 +29,9 @@ scope = monitor.allocation_scope
 
 
 class GroupedReview(monitor.MonitorReview):
-    sampling: Literal["completed-second", "guarded-second"] = "completed-second"
+    sampling: Literal["completed-second", "guarded-second", "alternating-pulses"] = (
+        "completed-second"
+    )
     prior_observation_receipt: restore.Identifier | None = None
     prior_return_receipt: restore.Identifier | None = None
     local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)

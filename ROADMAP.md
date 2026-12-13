@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [alternating pulse option](docs/native-inline-monitor.md#using-alternating-pulses)
+uses the original two pulse timers on supported inline reheat drawings.
+It handles a timer update that arrives ahead of the next airflow sample.
+The observation and control drafts must use the same method.
+
 The [airflow indication check](docs/native-inline-monitor.md#checking-the-airflow-decision)
 compares the controller's decision at the flow threshold against thirty retained
 samples. The original exact comparison remains available. A match at steady

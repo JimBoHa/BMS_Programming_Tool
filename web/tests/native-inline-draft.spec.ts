@@ -261,6 +261,46 @@ test("separate timers require a fresh offline review before saving", async ({
   await expect(review).toBeEnabled();
 });
 
+test("alternating pulses require a new local review", async ({
+  page,
+  nativeScheduleWriteServer,
+}, testInfo) => {
+  const { panel } = await openDraft(page, nativeScheduleWriteServer.directory);
+  const sampler = panel.getByRole("combobox", { name: "Airflow sampling" });
+  const review = panel.getByRole("button", { name: "Review local program" });
+  const save = panel.getByRole("button", { name: /Save reviewed/ });
+  await sampler.selectOption("completed-second");
+  await review.click();
+  await expect(save).toBeEnabled();
+  await sampler.focus();
+  await sampler.pressSequentially("Alternating");
+  await expect(sampler).toHaveValue("alternating-pulses");
+  await expect(save).toHaveCount(0);
+  await expect(panel.getByText(/two pulse timers/)).toBeVisible();
+  const pending = page.waitForResponse((response) =>
+    response.url().endsWith("/inline-sequence/draft/review"),
+  );
+  await review.focus();
+  await review.press("Enter");
+  const result = await (await pending).json();
+  expect(result.sampling).toBe("alternating-pulses");
+  expect(result.controller_queries).toBe(false);
+  expect(result.production_transfer_qualified).toBe(false);
+  await expect(save).toBeEnabled();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await sampler.focus();
+    await sampler.scrollIntoViewIfNeeded();
+    await expect(sampler).toBeFocused();
+    await expect(sampler).toBeInViewport({ ratio: 1 });
+    await page.screenshot({
+      path: testInfo.outputPath(`alternating-pulses-${width}.png`),
+    });
+  }
+  await sampler.selectOption("completed-second");
+  await expect(save).toHaveCount(0);
+});
+
 test("changing to built-in blocks invalidates the archive review and exports a local copy", async ({
   page,
   nativeScheduleWriteServer,

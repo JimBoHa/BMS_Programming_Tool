@@ -133,6 +133,8 @@ class LegacyInlineSequenceCompiler(CompactInlineSequenceCompiler):
 class EdgeTimedInlineSequenceCompiler(LegacyInlineSequenceCompiler):
     """Sample on changes of a single native countdown and supervise its actual age."""
 
+    minimum_pulse_remaining = 4
+
     def pulse_freshness(self, even, odd, pulses, ages):
         q = self.arithmetic
         return q(
@@ -143,7 +145,7 @@ class EdgeTimedInlineSequenceCompiler(LegacyInlineSequenceCompiler):
                 "ge",
                 "Inline recent rising edge",
                 q("max", "Inline newest pulse remaining", *ages),
-                4,
+                self.minimum_pulse_remaining,
             ),
         )
 
@@ -265,6 +267,15 @@ class CompletedSecondInlineCompiler(EdgeTimedInlineSequenceCompiler):
             for index, active in enumerate(self.phase_sectors(phase))
         ]
         return values, even, odd, None
+
+
+class AlternatingPulseInlineCompiler(CompletedSecondInlineCompiler):
+    """Keep both existing five-second pulses when timer updates are asynchronous."""
+
+    # One tick can occur on the trigger and one before the next parity is
+    # published. Require both pulses and a fresh one with at least three
+    # seconds left. A skipped countdown still restarts the 30-second wait.
+    minimum_pulse_remaining = 3
 
 
 class GuardedSecondInlineCompiler(CompletedSecondInlineCompiler):
