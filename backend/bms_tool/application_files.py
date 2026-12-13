@@ -17,6 +17,8 @@ from bacpypes3.apdu import (
     AtomicWriteFileACK,
     AtomicWriteFileRequest,
     ErrorRejectAbortNack,
+    ReadPropertyMultipleACK,
+    ReadPropertyMultipleRequest,
     ReinitializeDeviceRequest,
     SimpleAckPDU,
 )
@@ -38,6 +40,10 @@ class MissingFileReply(ValueError):
     """Local read timeout without an observed matching response or rejected candidate."""
 
 
+class MissingPollReply(TimeoutError):
+    """An owned read-only poll reached the wire but no reply was observed."""
+
+
 class ReadDispatch:
     """Only an already dispatched read waiting for its reply can qualify."""
 
@@ -56,10 +62,9 @@ class ReadDispatch:
             self.waiting = True
 
 
-def local_read_silence(request, proof, error, dispatch):
+def _unanswered(request, proof, error, dispatch):
     if (
-        not isinstance(request, AtomicReadFileRequest)
-        or not proof
+        not proof
         or proof.get("response") is not None
         or proof.get("ignored_candidates") != 0
         or request.apduInvokeID is None
@@ -74,6 +79,12 @@ def local_read_silence(request, proof, error, dispatch):
         and error.apduSrv is False
         and error.apduAbortRejectReason == AbortReason.noResponse
         and error.apduInvokeID == request.apduInvokeID
+    )
+
+
+def local_read_silence(request, proof, error, dispatch):
+    return isinstance(request, AtomicReadFileRequest) and _unanswered(
+        request, proof, error, dispatch
     )
 
 
@@ -106,9 +117,14 @@ class ApplicationFiles:
         request.pduDestination = session["target"]
         session["last_file_request"] = time.monotonic()
         proof = None
-        dispatch = (
-            ReadDispatch() if track_read and isinstance(request, AtomicReadFileRequest) else None
+        poll = (
+            session.get("track_observation_poll") is True
+            and isinstance(request, ReadPropertyMultipleRequest)
+            and expected is ReadPropertyMultipleACK
+            and before_send is None
         )
+        track_file = track_read and isinstance(request, AtomicReadFileRequest)
+        dispatch = ReadDispatch() if poll or track_file else None
         try:
             async with self.wire.receive(session, request) as proof:
                 reply = await asyncio.wait_for(
@@ -124,6 +140,8 @@ class ApplicationFiles:
                 )
             session["last_application_wire"] = self.wire.validate(reply, session, request, proof)
         except (ErrorRejectAbortNack, TimeoutError) as exc:
+            if poll and _unanswered(request, proof, exc, dispatch):
+                raise MissingPollReply("No reply to this observation poll.") from exc
             if local_read_silence(request, proof, exc, dispatch):
                 raise MissingFileReply("No reply to the application File read.") from exc
             if isinstance(exc, TimeoutError):

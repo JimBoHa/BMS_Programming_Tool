@@ -13,6 +13,7 @@ from . import native_inline_primitives as primitives
 from . import native_inline_sampling_proof as proof
 from . import native_inline_shadow as shadow
 from . import native_snapshot_restore as restore
+from . import native_window_observation as observation
 from .application_preservation import runtime_parameter_changes
 from .application_store import PROFILE as APPLICATION_PROFILE
 from .application_store import utc
@@ -220,11 +221,18 @@ async def review(native, options):
         config, app = copy.deepcopy(native.bacnet.config), native.bacnet.require()
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
-            if (await native.identity(session, options.device))[0] != identity:
-                raise ValueError("The controller identity differs from the grouped draft source.")
-            live = await guard(
-                native, session, identity, compilation, paired=options.paired_allocation_reads
-            )
+            lost = []
+            station = {"identity": identity, "compilation": compilation}
+            with observation.identity_budget(session, station, "controller-time", missed=lost):
+                if (await native.identity(session, options.device))[0] != identity:
+                    raise ValueError(
+                        "The controller identity differs from the grouped draft source."
+                    )
+                live = await guard(
+                    native, session, identity, compilation, paired=options.paired_allocation_reads
+                )
+            if lost:
+                live["missed_identity_reads"] = lost
             fallback = await guard_network_commands(
                 native, session, identity, files, compilation["root"], options
             )

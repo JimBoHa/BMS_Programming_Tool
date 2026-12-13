@@ -9,6 +9,7 @@ from pydantic import Field, StrictBool
 
 from . import native_inline_activation as activation
 from . import native_inline_monitor_transfer as monitor
+from . import native_observation_reads as reads
 from . import native_window_cadence as cadence
 from . import native_window_log as history
 from . import native_window_registers as retained
@@ -90,7 +91,7 @@ def selection(graph):
 
 
 @contextmanager
-def identity_budget(session, intent, method):
+def identity_budget(session, intent, method, *, missed=None):
     """Keep slow station verification separate from the timing of actual samples."""
     if method != "controller-time":
         yield
@@ -106,10 +107,16 @@ def identity_budget(session, intent, method):
             allowed.add((points[key], prop))
     missing = object()
     previous = session.get("slow_identity_properties", missing)
+    original = session.get("observation_identity_misses", missing)
     session["slow_identity_properties"] = frozenset(allowed)
+    session["observation_identity_misses"] = missed
     try:
         yield
     finally:
+        if original is missing:
+            session.pop("observation_identity_misses", None)
+        else:
+            session["observation_identity_misses"] = original
         if previous is missing:
             session.pop("slow_identity_properties", None)
         else:
@@ -165,6 +172,7 @@ async def trace_registers(
     )
     if clock is not None and plan is None:
         raise ValueError("Controller timing requires initial clock observations.")
+    missed = [] if timing and timing.get("profile") == stamps.INDICATION else None
     for i in range(retained.MAX_REQUESTS):
         aligning = plan is not None and i < cadence.CALIBRATION
         lookup = (
@@ -173,19 +181,36 @@ async def trace_registers(
             else retained.request(selectors, registers, hint, centered=centered)
         )
         requested = time.monotonic() - start
-        if requested >= retained.MAX_SECONDS:
+        if requested >= retained.MAX_SECONDS or i + len(missed or ()) >= retained.MAX_REQUESTS:
             break
+        recovered = False
         if clock is not None:
-            values, bracket = await stamps.sample(native, session, timing["device"], lookup)
+            if missed is None:
+                values, bracket = await stamps.sample(native, session, timing["device"], lookup)
+            else:
+                previous = len(missed)
+                requested, (values, bracket) = await reads.poll(
+                    native,
+                    session,
+                    missed,
+                    i,
+                    lambda lookup=lookup: stamps.sample(native, session, timing["device"], lookup),
+                    lambda: time.monotonic() - start,
+                    deadline=retained.MAX_SECONDS,
+                    limit=retained.MAX_REQUESTS,
+                )
+                if len(missed) != previous:
+                    recovered = True
+                    timing["missed_polls"] = missed
             timing["bounds"].append(bracket)
         else:
             values = await activation.sample(native, session, {"selectors": lookup})
         received = time.monotonic() - start
         row = {"requested": requested, "received": received, **values}
         if plan is not None:
-            plan.add(row, calibrating=aligning)
+            plan.add(row, calibrating=aligning, recovered=recovered)
         if clock is not None:
-            clock.add(row, bracket, calibration=aligning)
+            clock.add(row, bracket, calibration=aligning, recovered=recovered)
         if aligning:
             calibration.append(row)
             if clock is not None:
@@ -219,7 +244,7 @@ async def trace_registers(
             else max(0.15, 0.65 - (received - requested))
         )
     if plan is not None:
-        cadence.validate(calibration, observations)
+        cadence.validate(calibration, observations, missed=missed)
     return observations
 
 
@@ -234,10 +259,11 @@ async def observe(native, options):
         calibration = [] if options.method in ("aligned", "controller-time") else None
         registers = retained.slots(intent["compilation"]) if extended else None
         attempt = history.begin(native.storage, intent["id"])
+        lost = [] if options.airflow_indication else None
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             native.phase("verify-monitor-before-sampling")
-            with identity_budget(session, intent, options.method):
+            with identity_budget(session, intent, options.method, missed=lost):
                 restart = await identity(native, session, intent)
             native.phase("compare-running-file")
             limit = int(
@@ -264,7 +290,7 @@ async def observe(native, options):
             else:
                 rows = await trace(native, session, selectors)
             native.phase("verify-monitor-after-sampling")
-            with identity_budget(session, intent, options.method):
+            with identity_budget(session, intent, options.method, missed=lost):
                 if await identity(native, session, intent) != restart:
                     raise ValueError("The controller restarted during the sampling check.")
             native.phase("compare-elapsed-history")
@@ -299,6 +325,8 @@ async def observe(native, options):
                 evidence["controller_time"] = timing
             if recovery is not None:
                 evidence["file_read_recovery"] = recovery
+            if lost:
+                evidence["missed_identity_reads"] = lost
             proof = {**evidence, "evidence_sha256": seal(evidence)}
             history.finish(native.storage, attempt, proof)
             return proof

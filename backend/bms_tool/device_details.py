@@ -273,6 +273,27 @@ class DeviceDetails:
                         restore_attribute(nsap, name, previous, _MISSING)
 
     async def _read(self, session, obj, prop, index=None):
+        missed = session.get("observation_identity_misses")
+        if (
+            missed is None
+            or index is not None
+            or (obj, prop) not in session.get("slow_identity_properties", ())
+        ):
+            return await self._read_once(session, obj, prop, index)
+        for attempt in range(3):
+            try:
+                return await self._read_once(session, obj, prop, index)
+            except TimeoutError:
+                self._guard(session)
+                if attempt == 2 or len(missed) >= 4 or session.get("ignored_router_packets", 0):
+                    raise
+                missed.append({"object": obj, "property": prop, "at": _utc()})
+                await asyncio.sleep(0.25 * (attempt + 1))
+                self._guard(session)
+                if session.get("ignored_router_packets", 0):
+                    raise
+
+    async def _read_once(self, session, obj, prop, index):
         self._guard(session)
         delay = self.request_gap - (asyncio.get_running_loop().time() - session["last_request"])
         if delay > 0:

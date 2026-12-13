@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [airflow communication checks](docs/native-inline-monitor.md#brief-communication-outages)
+can recover from a brief loss of replies on a busy serial trunk. Evidence
+retains the missed polls, timing and all received values. No controller
+write is retried by this check.
+
 The [alternating pulse option](docs/native-inline-monitor.md#using-alternating-pulses)
 uses the original two pulse timers on supported inline reheat drawings.
 It handles a timer update that arrives ahead of the next airflow sample.
