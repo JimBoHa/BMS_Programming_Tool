@@ -360,6 +360,13 @@ option reads the two preceding slots, that slot and the next one. For
 example, after slot 0 the centered request reads 2, 1, 0 and 29 in that
 order. The number of properties and the time limits stay the same.
 
+On centered reads, the tool uses the last round trips and the controller
+clock to target the transition from zero to 59. A busy link can skip that
+transition even after all 60 positions have appeared in separate minutes.
+The tool still needs two settled reads across one such transition and two
+separate reads of a single second. It never infers either from a delay or
+from the values in the registers.
+
 The tool records this choice as `controller_time.register_layout` with
 value `centered`. Replay checks the exact addresses for every read, including
 replies that crossed a clock change. An airflow comparison still needs

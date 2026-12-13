@@ -84,7 +84,9 @@ class Clock:
     Never consult a sampled signal, an individual register or the mean here.
     """
 
-    def __init__(self):
+    def __init__(self, *, target_rollover=False):
+        self.target_rollover = target_rollover
+        self.rolled_over = False
         self.previous = None
         self.last = None
         self.tick = 0
@@ -146,6 +148,7 @@ class Clock:
         if settled:
             self.covered.add(self.tick % 60)
             self.pair |= self.previous_observed == self.tick
+            self.rolled_over |= self.previous == 59 and self.previous_observed == self.tick - 1
             self.previous_observed = self.tick
         return settled
 
@@ -159,18 +162,36 @@ class Clock:
         # Local time at the end of an attributed reply gives a lower
         # bound for the offset, independent of the host's wall clock.
         origin = ((self.low + self.high) / 2 - self.min_offset) / 100
+        focus = self.target_rollover and len(recent) >= 6
+        arrival = 0.56 if self.pair else (0.54 if focus else 0.44)
+        aim = origin + arrival - min(1.15, max(0.15, travel))
+        # On a slow route the same pair of positions can be skipped every
+        # minute. Try to observe zero and follow promptly with a separate
+        # request for 59. Only two settled replies prove the transition.
+        if focus and not self.rolled_over:
+            if self.previous == 0 and self.previous_observed == self.tick and not self.trying:
+                self.trying = True
+                return cadence.PAUSE
+            if self.previous in (1, 2, 3):
+                at_zero = aim + self.tick + self.previous
+                # Do not wait more than two extra seconds, or aim for an
+                # already elapsed second. Cadence also limits every gap.
+                if earliest - 1 < at_zero <= earliest + 2:
+                    self.trying = False
+                    return max(cadence.PAUSE, at_zero - self.host_end)
+        # After a slow reply the device may have sampled much earlier.
+        # Give a second poll a chance in that case, without chaining pairs.
+        margin = 0.35 if focus else 0.0
         if (
             not self.trying
             and not self.pair
             and self.previous_observed == self.tick
             and recent
-            and earliest + min(recent) < origin + self.tick + 1
+            and earliest + min(recent) < origin + self.tick + 1 + margin
         ):
             self.trying = True
             return cadence.PAUSE
         self.trying = False
-        arrival = 0.56 if self.pair else 0.44
-        aim = origin + arrival - min(1.15, max(0.15, travel))
         tick = math.ceil(earliest - aim)
         if self.tick >= 60 and tick % 60 in self.covered and (tick + 1) % 60 not in self.covered:
             tick += 1

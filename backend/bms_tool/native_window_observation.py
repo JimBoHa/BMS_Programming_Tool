@@ -151,10 +151,10 @@ async def trace_registers(
     observations = []
     hint = None
     plan = cadence.Cadence() if calibration is not None else None
-    clock = stamps.Clock() if timing is not None else None
+    centered = timing is not None and timing.get("register_layout") == "centered"
+    clock = stamps.Clock(target_rollover=centered) if timing is not None else None
     if clock is not None and plan is None:
         raise ValueError("Controller timing requires initial clock observations.")
-    centered = timing is not None and timing.get("register_layout") == "centered"
     for i in range(retained.MAX_REQUESTS):
         aligning = plan is not None and i < cadence.CALIBRATION
         lookup = (

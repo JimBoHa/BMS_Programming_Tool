@@ -1,6 +1,7 @@
 """Controller timestamp verification with independently authored clock and sample data."""
 
 import copy
+from itertools import pairwise
 from types import SimpleNamespace
 
 import pytest
@@ -13,10 +14,66 @@ from bacpypes3.constructeddata import Any
 from bacpypes3.primitivedata import Real, Time
 from bms_tool import native_window_cadence as cadence
 from bms_tool import native_window_stamps as timing
+from bms_tool.native_window_registers import MAX_REQUESTS, MAX_SECONDS
 
 from .test_native_window_registers import history
 
 DEVICE = "device,12"
+
+
+def test_centered_schedule_observes_both_sides_of_a_rollover_on_a_variable_route():
+    # Independent peer with a repeating delay. Every count can appear
+    # without any pair actually straddling a minute boundary.
+    travel = (0.54, 0.88, 0.73, 0.55, 0.40, 0.89, 0.70, 0.65)
+    clock = timing.Clock(target_rollover=True)
+    request = 0.0
+    seconds = []
+    for i in range(MAX_REQUESTS):
+        if request >= MAX_SECONDS:
+            break
+        response = request + travel[i % len(travel)]
+        # The peer samples 80 ms before the reply arrives. Its local
+        # fractional clock starts 640 ms ahead of the relative host time.
+        start = int((response + 0.64 - 0.08) * 100)
+        second = start // 100
+        reading = -second % 60 or 60
+        row = {
+            "requested": request,
+            "received": response,
+            "clock": reading,
+            "closing_clock": reading,
+        }
+        if clock.add(row, [start, start + 1], calibration=i < cadence.CALIBRATION):
+            seconds.append(second)
+        delay = clock.delay(calibrating=i + 1 < cadence.CALIBRATION)
+        assert cadence.PAUSE <= delay <= 2.5
+        request = response + delay
+
+    assert len({s % 60 for s in seconds}) == 60
+    assert len(seconds) > len(set(seconds))
+    assert any(a % 60 == 0 and b == a + 1 for a, b in pairwise(seconds))
+    assert clock.pair and clock.rolled_over
+
+
+def test_planning_a_rollover_never_counts_as_observing_one():
+    clock = timing.Clock(target_rollover=True)
+    # Skip count zero each minute. Planning and repeated calls to delay
+    # cannot fill an absent observation.
+    for second in range(1, 130):
+        if second % 60 == 0:
+            continue
+        value = -second % 60
+        start = second * 100 + (second % 4) * 20
+        row = {
+            "requested": start / 100 - 0.4,
+            "received": start / 100 + 0.1,
+            "clock": value,
+            "closing_clock": value,
+        }
+        clock.add(row, [start, start + 1], calibration=False)
+        clock.delay()
+        assert not clock.rolled_over
+    assert not clock.pair
 
 
 def centered_capture(mode="airflow-30"):
