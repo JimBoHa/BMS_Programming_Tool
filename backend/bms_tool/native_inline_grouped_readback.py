@@ -12,6 +12,7 @@ from pydantic import Field, StrictBool
 from . import native_inline_activation as signals
 from . import native_inline_grouped as grouped
 from . import native_inline_monitor_transfer as monitor
+from . import native_observation_reads as reads
 from . import native_window_cadence as cadence
 from . import native_window_log as log
 from . import native_window_observation as observation
@@ -213,7 +214,7 @@ def replay_durations(image, intent, record):
         check_durations(plan, record[stage])
 
 
-def compare_control(rows, selectors):
+def compare_control(rows, selectors, *, missed=None):
     """Check each stable controller observation against instantaneous protection limits."""
     errors = Counter()
     stable = 0
@@ -227,7 +228,8 @@ def compare_control(rows, selectors):
     reset_required = False
     if len(rows) > 160:
         raise ValueError("Too many guarded-output readings.")
-    for row in rows:
+    gaps = reads.gaps(rows, missed, 160)
+    for index, row in enumerate(rows):
         if set(row) != set(selectors) | {"requested", "received"}:
             raise ValueError("An observation must include every selected signal.")
         for k, v in row.items():
@@ -239,11 +241,15 @@ def compare_control(rows, selectors):
         start, end = row["requested"], row["received"]
         if (
             not 0 <= previous_end <= start < end <= 125
-            or (previous_end and start - previous_end > 2.5)
+            or (previous_end and start - previous_end > 2.5 and index not in gaps)
             or end - start > 2.5
         ):
             errors["observation_interruption"] += 1
         previous_end = end
+        if index in gaps:
+            # Demand between the two replies is unknown. Keep every measured
+            # output, including all limit, opening-rate and lockout checks.
+            waiting_since = None
         for value in (row["clock"], row["closing_clock"]):
             phase = registers.countdown(value)
             if previous is not None:
@@ -313,10 +319,13 @@ def compare_control(rows, selectors):
         "taper_reads": taper,
         "positive_proposals": positive,
         "unfilled_reads": unfilled,
+        **({"missed_polls": len(missed)} if missed else {}),
     }
 
 
-def compare(signals, window, control, *, calibration=None, timing=None, device=None):
+def compare(
+    signals, window, control, *, calibration=None, timing=None, device=None, control_misses=None
+):
     means = (
         registers.compare("airflow-30", window, signals["window"], signals["registers"])
         if timing is None
@@ -330,7 +339,9 @@ def compare(signals, window, control, *, calibration=None, timing=None, device=N
             device,
         )
     )
-    outputs = compare_control(control, signals["control"])
+    if control_misses is not None and (not timing or timing.get("profile") != stamps.INDICATION):
+        raise ValueError("A recovered control poll requires an airflow indication.")
+    outputs = compare_control(control, signals["control"], missed=control_misses)
     states = {means["status"], outputs["status"]}
     return {
         "status": "mismatch"
@@ -358,20 +369,32 @@ async def identity(native, session, intent):
     return str(stamp)
 
 
-async def control_trace(native, session, selection):
+async def control_trace(native, session, selection, *, missed=None):
     rows = []
     start = time.monotonic()
     for i in range(160):
         requested = time.monotonic() - start
-        if requested >= 105:
+        if requested >= 105 or i + len(missed or ()) >= 160:
             break
-        row = await signals.sample(native, session, {"selectors": selection})
+        if missed is None:
+            row = await signals.sample(native, session, {"selectors": selection})
+        else:
+            requested, row = await reads.poll(
+                native,
+                session,
+                missed,
+                i,
+                lambda: signals.sample(native, session, {"selectors": selection}),
+                lambda: time.monotonic() - start,
+                deadline=105,
+                limit=160,
+            )
         received = time.monotonic() - start
         rows.append({"requested": requested, "received": received, **row})
         if (
             (i + 1) % 20 == 0
             and received >= 40
-            and compare_control(rows, selection)["status"] != "inconclusive"
+            and compare_control(rows, selection, missed=missed)["status"] != "inconclusive"
         ):
             break
         await asyncio.sleep(max(0.15, 0.65 - (received - requested)))
@@ -386,10 +409,11 @@ async def observe(native, options):
         timers = duration_plan(image, intent) if options.verify_timer_durations else None
         timing = stamps.prepare(options, "airflow-30")
         attempt = log.begin(native.storage, intent["id"])
+        lost = [] if options.airflow_indication else None
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             native.phase("verify-grouped-before-sampling")
-            with observation.identity_budget(session, intent, options.method):
+            with observation.identity_budget(session, intent, options.method, missed=lost):
                 restart = await identity(native, session, intent)
             native.phase("compare-running-file")
             limit = int(
@@ -416,7 +440,8 @@ async def observe(native, options):
                 timing=timing,
             )
             native.phase("observe-proposed-valve")
-            control = await control_trace(native, session, selectors["control"])
+            missed = [] if options.airflow_indication else None
+            control = await control_trace(native, session, selectors["control"], missed=missed)
             if timers:
                 native.phase("check-timer-durations-after-sampling")
                 final = await read_durations(native, session, timers)
@@ -424,7 +449,7 @@ async def observe(native, options):
             native.phase("compare-grouped-after-sampling")
             await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
             native.phase("verify-grouped-after-sampling")
-            with observation.identity_budget(session, intent, options.method):
+            with observation.identity_budget(session, intent, options.method, missed=lost):
                 if (
                     await identity(native, session, intent) != restart
                     or reviewed(native, options)[0] != intent
@@ -453,8 +478,11 @@ async def observe(native, options):
                 calibration=calibration,
                 timing=timing,
                 device=options.device,
+                control_misses=missed,
             ),
         }
+        if missed:
+            evidence["missed_control_polls"] = missed
         if timers:
             evidence["timer_durations"] = {"plan": timers, "before": initial, "after": final}
         if calibration is not None:
@@ -463,6 +491,8 @@ async def observe(native, options):
             evidence["controller_time"] = timing
         if recovery is not None:
             evidence["file_read_recovery"] = recovery
+        if lost:
+            evidence["missed_identity_reads"] = lost
         proof = {**evidence, "evidence_sha256": seal(evidence)}
         log.finish(native.storage, attempt, proof)
         return proof
@@ -510,10 +540,11 @@ def latest(native, intent, image):
             calibration=proof.get("clock_alignment"),
             timing=proof.get("controller_time"),
             device=intent["identity"]["device"],
+            control_misses=proof.get("missed_control_polls"),
         )
         != proof["comparison"]
     ):
         raise ValueError("The latest grouped observation is incomplete, inconsistent or expired.")
-    if "clock_alignment" in proof:
+    if "clock_alignment" in proof and "controller_time" not in proof:
         cadence.validate(proof["clock_alignment"], proof["window"])
     return proof

@@ -2,6 +2,7 @@
 
 import math
 
+from . import native_observation_reads as reads
 from . import native_window_registers as retained
 
 CALIBRATION = 18
@@ -24,13 +25,16 @@ class Cadence:
         self.slow_reply = False
         self.pair_in_progress = False
 
-    def add(self, row, *, calibrating=False):
+    def add(self, row, *, calibrating=False, recovered=False):
         start, stop = row["requested"], row["received"]
         if (
             not 0 <= start <= stop < math.inf
             or start >= retained.MAX_SECONDS
             or stop - start > 2.5
-            or (self.stop is not None and not 0 <= start - self.stop <= 2.5)
+            or (
+                self.stop is not None
+                and not 0 <= start - self.stop <= (reads.MAX_GAP if recovered else 2.5)
+            )
         ):
             raise ValueError("Interrupted countdown observation.")
         self.stop = stop
@@ -102,7 +106,7 @@ class Cadence:
         return max(PAUSE, aim + math.ceil(self.stop + PAUSE - aim) - self.stop)
 
 
-def validate(calibration, observations):
+def validate(calibration, observations, *, missed=None):
     """Check the complete acquisition timescale again on journal replay."""
     if (
         not isinstance(calibration, list)
@@ -111,10 +115,12 @@ def validate(calibration, observations):
         or len(calibration) + len(observations) > retained.MAX_REQUESTS
     ):
         raise ValueError("Invalid aligned sampling count.")
+    gaps = reads.gaps(calibration + observations, missed, retained.MAX_REQUESTS)
     plan = Cadence()
-    for row in calibration:
+    for i, row in enumerate(calibration):
         if set(row) != {"requested", "received", "clock", "closing_clock"}:
             raise ValueError("Only clock observations are valid during alignment.")
-        plan.add(row, calibrating=True)
-    for row in observations:
-        plan.add(row)
+        plan.add(row, calibrating=True, recovered=i in gaps)
+    for i, row in enumerate(observations, len(calibration)):
+        plan.add(row, recovered=i in gaps)
+    return gaps

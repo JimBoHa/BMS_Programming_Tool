@@ -288,24 +288,31 @@ def compile_valve(native, options, identity, files, *, history=None):
 async def guard(native, session, identity, compilation):
     evidence = compilation["observation"]
     source = native.storage.receipt(evidence["receipt_id"])["intent"]
+    lost = []
+
+    async def verify_station():
+        with readback.observation.identity_budget(session, source, "controller-time", missed=lost):
+            return await readback.identity(native, session, source)
+
     if (
         source["identity"] != identity
         or source["target"] != compilation["target"]
-        or await readback.identity(native, session, source) != evidence["last_restore_time"]
+        or await verify_station() != evidence["last_restore_time"]
     ):
         raise ValueError("The observed application has restarted or its identity changed.")
     budget = await grouped.budget(native, session, identity, compilation)
     await shadow.confirm_absence(native, session, compilation["added_objects"])
     selection = compilation["selectors"]
-    rows = await readback.control_trace(native, session, selection)
-    confirmation = readback.compare_control(rows, selection)
+    misses = []
+    rows = await readback.control_trace(native, session, selection, missed=misses)
+    confirmation = readback.compare_control(rows, selection, missed=misses)
     if confirmation["status"] != "matched" or confirmation["unfilled_reads"]:
         raise ValueError("Confirm a complete healthy operating window and matching valve response.")
     current = await grouped.budget(native, session, identity, compilation)
     if any(current[k] != budget[k] for k in ("allocator", "maximum", "allocated")):
         raise ValueError("The live allocation changed during the controller review.")
     if (
-        await readback.identity(native, session, source) != evidence["last_restore_time"]
+        await verify_station() != evidence["last_restore_time"]
         or readback.latest(native, source, grouped.reconstruct(native, source))["evidence_sha256"]
         != evidence["evidence_sha256"]
     ):
@@ -316,6 +323,8 @@ async def guard(native, session, identity, compilation):
         "response": confirmation,
         "confirmed_absent": 1,
         "last_restore_time": evidence["last_restore_time"],
+        **({"missed_control_polls": misses} if misses else {}),
+        **({"missed_identity_reads": lost} if lost else {}),
     }
 
 

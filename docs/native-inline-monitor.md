@@ -430,8 +430,8 @@ property at the beginning and end of the check. This applies to the
 selected Device and the five points in its verified drawing. Indexed
 reads, the samples themselves and all other targets retain their usual
 limits. The phase label distinguishes a missing final identity reply
-from an interruption in the sampling window. Either failure leaves
-the attempt unqualified. Repeat the read-only check in full.
+from an interruption in the sampling window. If the bounded recovery
+described below is unavailable or fails, repeat the read-only check in full.
 
 For a route that occasionally loses a File reply, both read-only observation
 endpoints accept `recover_missing_file_reply: true`. By default the first
@@ -547,9 +547,34 @@ controller's local time and sampling countdown over the whole run. When
 the prior estimate loses alignment, the tool excludes the uncertain read
 and estimates the next transition again. It keeps the original bounds
 for the cumulative check. This affects commissioning only. The timing of
-the controller, the maximum 100 ms span inside a single reply, the host
-interruption checks, the temperature limit and every proposed valve check
+the controller, the maximum 100 ms span inside a single reply, the temperature
+limit and the checks on each proposed valve value
 are unchanged.
+
+#### Brief communication outages
+
+With `airflow_indication` enabled, an unanswered airflow or proposed-valve
+poll gets up to two new requests, spaced by a quarter second and then a
+half second after the missed replies. Each uses a new transaction. The
+tool allows at most eight missed polls per trace within the existing
+request and time budgets. It records the index and actual start and end
+times of each lost poll in `controller_time.missed_polls` or
+`missed_control_polls`. A grouped valve review uses the same rule for
+the final proposed-output check.
+
+The ordinary 2.5-second pause limit still applies to unexplained gaps.
+Recorded misses can account for a gap of up to 15 seconds. The controller
+clock must still advance consistently with elapsed host time. The next
+poll must be a complete new reading. A missing reply supplies no data,
+no vote on airflow and no evidence of sustained demand. A conflicting
+register or unsafe valve reading on either side remains a failure.
+
+For the selected identity and operating properties, the indication and
+grouped reviews allow two additional reads per timeout, with at most four
+extra reads across those identity checks. The report records recovered
+timeouts in `missed_identity_reads`. Rejection, cancellation, an unexpected
+route or a conflicting identity stops the check. The recovery policy does
+not repeat writes or replace the separate File 3 read policy.
 
 A stopped supply fan does not establish zero airflow. Record consistent
 flow for review. Consider stack effect, exhaust, leakage and sensor

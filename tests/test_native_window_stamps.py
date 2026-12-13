@@ -12,6 +12,7 @@ from bacpypes3.basetypes import (
 )
 from bacpypes3.constructeddata import Any
 from bacpypes3.primitivedata import Real, Time
+from bms_tool import native_observation_reads as reads
 from bms_tool import native_window_cadence as cadence
 from bms_tool import native_window_observation as sampler
 from bms_tool import native_window_stamps as timing
@@ -282,7 +283,12 @@ async def test_airflow_indication_acquisition_and_replay(monkeypatch):
     await acquire_at_peer(monkeypatch, "airflow-30", indication=True)
 
 
-async def acquire_at_peer(monkeypatch, mode, *, indication):
+@pytest.mark.parametrize("missed", [(4,), (23,), (28, 29), (7, 32, 87)])
+async def test_indication_recovers_silence_without_inventing_a_reading(monkeypatch, missed):
+    await acquire_at_peer(monkeypatch, "airflow-30", indication=True, missed=missed)
+
+
+async def acquire_at_peer(monkeypatch, mode, *, indication, missed=()):
     data = series(mode, 500)
     cells = [f"history-{i}" for i in range(30)]
     signals = {k: [k, 85] for k in data[0] if k not in ("requested", "received")}
@@ -295,6 +301,11 @@ async def acquire_at_peer(monkeypatch, mode, *, indication):
 
     async def peer(native, session, device, keys):
         assert device == DEVICE
+        if stamp.calls in missed:
+            assert session["track_observation_poll"]
+            stamp.now += 4
+            stamp.calls += 1
+            raise reads.MissingPollReply
         stamp.now += trip[stamp.calls % len(trip)]
         stamp.calls += 1
         read = int(100 * (stamp.now + 0.54 - 0.07))
@@ -309,15 +320,28 @@ async def acquire_at_peer(monkeypatch, mode, *, indication):
 
     monkeypatch.setattr(sampler, "time", SimpleNamespace(monotonic=lambda: stamp.now))
     monkeypatch.setattr(sampler, "asyncio", SimpleNamespace(sleep=pause))
+    monkeypatch.setattr(reads, "asyncio", SimpleNamespace(sleep=pause))
     monkeypatch.setattr(timing, "sample", peer)
     evidence = timing.begin(DEVICE, centered=True, late=not indication, indication=indication)
     calibration = []
+    native = SimpleNamespace(path=SimpleNamespace(_guard=lambda _: None))
+    session = {}
     rows = await sampler.trace_registers(
-        None, None, mode, signals, cells, calibration=calibration, timing=evidence
+        native, session, mode, signals, cells, calibration=calibration, timing=evidence
     )
-    assert stamp.calls == len(rows) + len(calibration) == len(evidence["bounds"])
+    assert not session
+    assert stamp.calls - len(missed) == len(rows) + len(calibration) == len(evidence["bounds"])
     result = timing.compare(mode, rows, signals, cells, calibration, evidence, DEVICE)
     assert result["status"] == "matched", result
+    if missed:
+        assert result["missed_polls"] == len(missed)
+        assert [v[0] for v in evidence["missed_polls"]] == [i - j for j, i in enumerate(missed)]
+        for _, start, stop in evidence["missed_polls"]:
+            assert stop - start == pytest.approx(4)
+        unrecorded = dict(evidence)
+        del unrecorded["missed_polls"]
+        with pytest.raises(ValueError, match="Interrupted countdown"):
+            timing.compare(mode, rows, signals, cells, calibration, unrecorded, DEVICE)
     if indication:
         assert result["airflow_indication"]["agreement"] == 1.0
         assert result["time_source"] == timing.INDICATION

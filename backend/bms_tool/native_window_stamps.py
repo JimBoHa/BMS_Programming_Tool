@@ -7,6 +7,7 @@ from bacpypes3.apdu import ReadPropertyMultipleACK, ReadPropertyMultipleRequest
 from bacpypes3.basetypes import PropertyReference, ReadAccessSpecification
 from bacpypes3.primitivedata import ObjectIdentifier, Time
 
+from . import native_observation_reads as reads
 from . import native_window_cadence as cadence
 from . import native_window_registers as registers
 
@@ -132,7 +133,7 @@ class Clock:
         self.seconds = 0
         self.host_end = None
 
-    def add(self, row, bounds, *, calibration):
+    def add(self, row, bounds, *, calibration, recovered=False):
         if (
             not isinstance(bounds, list)
             or len(bounds) != 2
@@ -147,7 +148,7 @@ class Clock:
             raise ValueError("Controller time brackets are too far apart.")
         if self.last is not None:
             gap = (stamp - self.last) % DAY
-            if not 0 < gap <= 500:
+            if not 0 < gap <= (100 * (reads.MAX_GAP + 3) if recovered else 500):
                 raise ValueError("Controller time stopped, reversed or jumped.")
             self.elapsed += gap
         self.last = end
@@ -269,7 +270,6 @@ class Clock:
 
 def compare(mode, rows, selectors, slots, calibration, evidence, device):
     """Replay the raw time brackets before interpreting any measurements."""
-    cadence.validate(calibration, rows)
     centered = isinstance(evidence, dict) and evidence.get("register_layout") == "centered"
     keys = {"profile", "device", "bounds"}
     if centered:
@@ -278,6 +278,8 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
     if late:
         keys.add("late_check")
     indication = isinstance(evidence, dict) and evidence.get("profile") == INDICATION
+    if indication and evidence.get("missed_polls"):
+        keys.add("missed_polls")
     if (
         not isinstance(evidence, dict)
         or set(evidence) != keys
@@ -288,12 +290,13 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
         or len(evidence["bounds"]) != len(calibration) + len(rows)
     ):
         raise ValueError("Missing, extra or mismatched controller time brackets.")
+    gaps = cadence.validate(calibration, rows, missed=evidence.get("missed_polls"))
     clock = Clock(indication=indication)
     measured = []
     later = []
     for i, (row, times) in enumerate(zip(calibration + rows, evidence["bounds"], strict=True)):
         aligning = i < len(calibration)
-        stable = clock.add(row, times, calibration=aligning)
+        stable = clock.add(row, times, calibration=aligning, recovered=i in gaps)
         if not aligning:
             measured.append(stable)
             if late:
@@ -306,7 +309,10 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
         device_frames=measured,
         centered=centered,
         indication=indication,
+        poll_gaps={i - len(calibration) for i in gaps if i >= len(calibration)},
     )
+    if gaps:
+        checked["missed_polls"] = len(evidence["missed_polls"])
     if indication:
         checked.update(
             max_countdown_difference_hundredths=clock.difference,

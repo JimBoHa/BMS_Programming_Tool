@@ -98,7 +98,15 @@ def _indication(measured, reports, mistakes):
 
 
 def compare(
-    mode, rows, selectors, registers, *, device_frames=None, centered=False, indication=False
+    mode,
+    rows,
+    selectors,
+    registers,
+    *,
+    device_frames=None,
+    centered=False,
+    indication=False,
+    poll_gaps=(),
 ):
     """Require a consistent time origin and direct observations for every term in each mean.
 
@@ -140,7 +148,9 @@ def compare(
             or (last_end is not None and start < last_end)
         ):
             raise ValueError("Invalid sampling observations, timestamps or addressed registers.")
-        if (last_end is not None and start - last_end > 2.5) or stop - start > 2.5:
+        if (
+            last_end is not None and start - last_end > 2.5 and index not in poll_gaps
+        ) or stop - start > 2.5:
             mistakes["observation_interruption"] += 1
         last_end = stop
         phase = countdown(row["clock"])
