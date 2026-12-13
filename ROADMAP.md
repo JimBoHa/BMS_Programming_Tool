@@ -489,6 +489,8 @@ Optional clock alignment schedules those reads between countdown changes.
 It adjusts request timing on slow links to sample missed clock positions.
 Optional controller timestamps bracket the calculation reads at the device
 and separate network latency from elapsed controller time.
+The centered option also schedules independent reads around the minute
+boundary. It still requires evidence of an actual countdown rollover.
 It uses the same comparison for sampling monitors and the airflow history
 in grouped observations. The service retains the timing brackets for replay.
 Full-window and grouped observation reviews can overlap two independent
