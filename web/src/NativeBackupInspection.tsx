@@ -191,6 +191,7 @@ export function NativeBackupInspection({
               completedSampling={
                 source.inline_completed_second_sampling === true
               }
+              guardedSampling={source.inline_guarded_second_sampling === true}
               catalogue={
                 source.inline_primitive_catalogue === "inline-primitives-62/1"
                   ? source.inline_primitive_catalogue

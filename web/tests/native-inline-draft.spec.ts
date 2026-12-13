@@ -218,6 +218,49 @@ test("review and save a grouped native control draft with the field connection c
     }),
   ).toHaveCount(0);
 });
+test("separate timers require a fresh offline review before saving", async ({
+  page,
+  nativeScheduleWriteServer,
+}, testInfo) => {
+  const { panel } = await openDraft(page, nativeScheduleWriteServer.directory);
+  const sampler = panel.getByRole("combobox", { name: "Airflow sampling" });
+  const review = panel.getByRole("button", { name: "Review local program" });
+  const save = panel.getByRole("button", { name: /Save reviewed/ });
+  await sampler.selectOption("completed-second");
+  await review.click();
+  await expect(save).toBeEnabled();
+  await sampler.focus();
+  await expect(sampler).toBeFocused();
+  await sampler.pressSequentially("Last reading,");
+  await expect(sampler).toHaveValue("guarded-second");
+  await expect(save).toHaveCount(0);
+  await expect(
+    panel.getByText(/clock that stalls for two seconds/),
+  ).toBeVisible();
+  const pending = page.waitForResponse((response) =>
+    response.url().endsWith("/inline-sequence/draft/review"),
+  );
+  await review.focus();
+  await review.press("Enter");
+  const result = await (await pending).json();
+  expect(result.sampling).toBe("guarded-second");
+  expect(result.controller_queries).toBe(false);
+  expect(result.production_transfer_qualified).toBe(false);
+  await expect(save).toBeEnabled();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await sampler.focus();
+    await sampler.scrollIntoViewIfNeeded();
+    await expect(sampler).toBeInViewport({ ratio: 1 });
+    await page.screenshot({
+      path: testInfo.outputPath(`separate-timers-${width}.png`),
+    });
+  }
+  await sampler.selectOption("completed-second");
+  await expect(save).toHaveCount(0);
+  await expect(review).toBeEnabled();
+});
+
 test("changing to built-in blocks invalidates the archive review and exports a local copy", async ({
   page,
   nativeScheduleWriteServer,

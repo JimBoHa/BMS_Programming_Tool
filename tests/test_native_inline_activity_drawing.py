@@ -340,6 +340,7 @@ async def test_retained_draft_http_rechecks_target_source_and_seal_with_interfac
     assert archive["inline_draft_profile"] == "native-inline-local-program-draft/1"
     assert archive["inline_edge_sampling"] is True
     assert archive["inline_completed_second_sampling"] is True
+    assert archive["inline_guarded_second_sampling"] is True
     assert archive["inline_positioned_activities"] is True
     assert archive["inline_ordered_activities"] is True
     assert archive["inline_identifier_counts"] is True

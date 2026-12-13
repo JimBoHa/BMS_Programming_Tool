@@ -16,6 +16,7 @@ from .native_inline_monitor_transfer import MonitorReview
 from .native_inline_sequence_62 import (
     CompletedSecondInlineCompiler,
     EdgeTimedInlineSequenceCompiler,
+    GuardedSecondInlineCompiler,
     LegacyInlineSequenceCompiler,
 )
 from .native_parameter_qualification import qualify_parameter_additions
@@ -60,6 +61,7 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
         "paired": LegacyInlineSequenceCompiler,
         "clock-edge": EdgeTimedInlineSequenceCompiler,
         "completed-second": CompletedSecondInlineCompiler,
+        "guarded-second": GuardedSecondInlineCompiler,
     }
     if sampling not in compilers:
         raise ValueError("Unknown inline sampling method.")
@@ -102,7 +104,7 @@ class RetainedDraft(MonitorReview):
     layout: Literal["activities", "positioned-activities", "ordered-activities", "flat"] = (
         "activities"
     )
-    sampling: Literal["paired", "clock-edge", "completed-second"] = "paired"
+    sampling: Literal["paired", "clock-edge", "completed-second", "guarded-second"] = "paired"
     include_identifier_counts: StrictBool = False
 
     @model_validator(mode="after")

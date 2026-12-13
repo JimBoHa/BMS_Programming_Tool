@@ -16,6 +16,7 @@ from bms_tool.native_inline_sequence import (
 from bms_tool.native_inline_sequence_62 import (
     CompletedSecondInlineCompiler,
     EdgeTimedInlineSequenceCompiler,
+    GuardedSecondInlineCompiler,
     LegacyInlineSequenceCompiler,
 )
 
@@ -24,12 +25,21 @@ from .test_native_inline_sequence import authored_source
 
 class PhasePeer:
     def __init__(
-        self, *, compact=False, legacy=False, edge=False, completed=False, model="FX-PCV1630-0"
+        self,
+        *,
+        compact=False,
+        legacy=False,
+        edge=False,
+        completed=False,
+        guarded=False,
+        model="FX-PCV1630-0",
     ):
         source = authored_source(model=model)
         library = authored_source(catalog=True, model=model, wide=legacy)[3]
         compiler = (
-            CompletedSecondInlineCompiler(source, library, 200)
+            GuardedSecondInlineCompiler(source, library, 200)
+            if guarded
+            else CompletedSecondInlineCompiler(source, library, 200)
             if completed
             else EdgeTimedInlineSequenceCompiler(source, library, 200)
             if edge
@@ -72,7 +82,7 @@ class PhasePeer:
         self.memory = {}
         self.timers = {}
 
-    def run(self, sec, flow, *, healthy=True, demand=100, phase=None):
+    def run(self, sec, flow, *, healthy=True, demand=100, phase=None, first_tick=0):
         labels = self.points
         boundary = {
             "Inline normalized second": (60 - floor(sec) % 60) % 60 if phase is None else phase,
@@ -149,7 +159,10 @@ class PhasePeer:
                             edge = sec
                         age = sec - edge if edge is not None else length
                         values[i] = age < length
-                        values[i, 1081] = max(0, length - floor(age))
+                        ticks = floor(age)
+                        if first_tick and edge is not None:
+                            ticks = floor(sec) - floor(edge) + first_tick
+                        values[i, 1081] = max(0, length - ticks)
                     elif on != prev:
                         edge = sec
                     if mode == 2:
@@ -331,7 +344,16 @@ def test_completed_seconds_follow_last_input_without_previous_execution(model):
 
 @pytest.mark.parametrize("gap", [2, 3, 59, 60, 61, 121, 3601])
 def test_completed_seconds_cannot_reuse_a_window_after_an_interruption(gap):
-    peer = PhasePeer(legacy=True, completed=True)
+    check_interrupted_history(gap, guarded=False)
+
+
+@pytest.mark.parametrize("gap", [2, 3, 59, 60, 61, 121, 3601])
+def test_guarded_seconds_cannot_reuse_a_window_after_an_interruption(gap):
+    check_interrupted_history(gap, guarded=True)
+
+
+def check_interrupted_history(gap, *, guarded):
+    peer = PhasePeer(legacy=True, completed=True, guarded=guarded)
     for sec in range(61):
         sample = peer.run(sec, 190)
     assert sample == (190, True, 100)
@@ -351,3 +373,42 @@ def test_completed_seconds_cannot_reuse_a_window_after_an_interruption(gap):
     stuck = (-(now + 64)) % 60
     peer.run(now + 65, 100, phase=stuck)
     assert peer.run(now + 66, 100, phase=stuck) == (0, False, 0)
+
+
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+def test_guarded_window_keeps_continuity_across_independent_timer_updates(model):
+    peer = PhasePeer(legacy=True, guarded=True, model=model)
+    recent = deque(maxlen=30)
+    for sec in range(100):
+        flow = 63 + sec % 22
+        # A pulse may publish four on its initial five-second tick. Its next
+        # update can precede the next phase even as the clock advances normally.
+        if sec:
+            peer.run(sec, recent[-1], phase=(1 - sec) % 60, first_tick=1)
+        mean, ready, output = peer.run(sec + 0.125, flow, first_tick=1)
+        assert ready == (sec >= 31)
+        assert mean == pytest.approx(sum(recent) / 30 if ready else 0)
+        assert (output > 0) == ready
+        recent.append(flow)
+
+
+@pytest.mark.parametrize("tick", [0, 1])
+@pytest.mark.parametrize("stop", [60, 61])
+def test_guarded_phase_requires_fresh_history_after_a_stall_or_sensor_fault(tick, stop):
+    peer = PhasePeer(legacy=True, guarded=True)
+    for t in range(stop + 1):
+        sample = peer.run(t, 190, first_tick=tick)
+    assert sample == (190, True, 100)
+    # Re-evaluating the inputs alone must not keep an old window alive.
+    for i in range(1, 17):
+        sample = peer.run(stop + i / 8, 130, phase=(-stop) % 60, first_tick=tick)
+    assert sample == (0, False, 0)
+    for t in range(stop + 3, stop + 33):
+        assert peer.run(t, 95, first_tick=tick) == (0, False, 0)
+    for t in range(stop + 33, stop + 38):
+        restarted = peer.run(t, 95, first_tick=tick)
+    assert restarted[:2] == (95, True)
+    assert peer.run(stop + 37.25, 95, healthy=False, first_tick=tick) == (0, False, 0)
+    for t in range(stop + 38, stop + 68):
+        assert peer.run(t, 60, first_tick=tick) == (0, False, 0)
+    assert peer.run(stop + 68, 60, first_tick=tick) == (60, True, 5)

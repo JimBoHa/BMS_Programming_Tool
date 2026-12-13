@@ -469,6 +469,8 @@ existing owners to restore any cleared schedule or mode priorities.
    `prototype_source=built-in`, `purpose=observe`, `layout=ordered-activities`,
    `sampling=completed-second` and `include_identifier_counts=true`. Inspect the
    drawing, limits, original control connections and proposed identifiers.
+   For separate stall timers, set `sampling=guarded-second` on both the local
+   draft and the grouped review. Keep that choice for the control draft.
 3. POST the target, operation ID, capture ID, snapshot hash, first instance,
    `draft_review_sha256`, `clock_receipt` and `flow_receipt` to
    `inline-sequence/grouped/review`. Include any explicitly coordinated
@@ -636,6 +638,21 @@ This method does not need the previous-execution block to retain an earlier
 countdown value. On controllers where both clock values already agree when the
 drawing runs, a clock-change comparison can leave the sample unchanged.
 
+**Last reading, stall check** uses the same 30 completed seconds. On some
+controllers a five-second pulse shows four on its first tick, then three
+before the next sample arrives. A drawing that requires four on every
+execution can restart its warm-up even while the clock advances correctly.
+This option accepts the intermediate count of three and adds two on-delay
+timers. Each watches one of the alternating clock phases. If either phase
+holds for two seconds, the program clears the airflow proof. The controller
+must still see consecutive clock positions, both running pulses and a valid
+flow signal for a full window. A fault restarts the wait.
+
+Inspect the extra timers and object allocation before transfer. The grouped
+review binds this choice to the local drawing. A later valve review uses
+the sampling method from the installed observation receipt. Prior receipts
+without a sampling field retain their original drawing.
+
 In a local draft, choose **Observe existing controls** first. Check both tracks,
 the completed sample and the mean through a minute rollover before considering
 valve control. A matching file and a changing countdown alone cannot establish
@@ -643,7 +660,8 @@ that a particular controller runs the sampling logic.
 
 To reproduce a previously reviewed file, select its original sampling method
 and layout. Changing either requires a new review. The CLI accepts
-`--sampling completed-second` and `--sampling clock-edge`. Omitting the option
+`--sampling guarded-second`, `--sampling completed-second` and
+`--sampling clock-edge`. Omitting the option
 selects paired clocks.
 
 Choose **Review local program**, then **Save reviewed program file** to save a native MOI. This workflow needs no network connection. The local comparison covers graph connectivity, order, port assignments and original records. Controller startup, I/O behavior and interlock response require separate field qualification.

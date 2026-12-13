@@ -126,6 +126,7 @@ class NativeBackupRecords:
             report["inline_identifier_counts"] = True
             if native_inline_draft.primitives.supports(snapshot["identity"]):
                 report["inline_primitive_catalogue"] = native_inline_draft.primitives.VERSION
+                report["inline_guarded_second_sampling"] = True
         return report
 
     def capabilities(self, request):

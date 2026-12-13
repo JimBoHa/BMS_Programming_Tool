@@ -74,8 +74,8 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 884
-BROWSER_CASES = 542
+BACKEND_CASES = 902
+BROWSER_CASES = 543
 PREFILL_CASES = 6
 
 

@@ -2,6 +2,7 @@
 
 import copy
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
 from pydantic import Field, StrictBool
@@ -28,6 +29,7 @@ scope = monitor.allocation_scope
 
 
 class GroupedReview(monitor.MonitorReview):
+    sampling: Literal["completed-second", "guarded-second"] = "completed-second"
     local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
     paired_allocation_reads: StrictBool = False
     clock_receipt: restore.Identifier
@@ -47,6 +49,8 @@ class GroupedApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if options.sampling == "completed-second":
+        exclude.add("sampling")
     if options.local_unoccupied_module is None:
         exclude.add("local_unoccupied_module")
     if not options.paired_allocation_reads:
@@ -59,7 +63,7 @@ def local_review(native, options):
         **options.model_dump(include=set(monitor.MonitorReview.model_fields)),
         prototype_source="built-in",
         purpose="observe",
-        sampling="completed-second",
+        sampling=options.sampling,
         layout="ordered-activities",
         include_identifier_counts=True,
         review_sha256=options.draft_review_sha256,
@@ -71,7 +75,7 @@ def compile_grouped(identity, files, options, trials):
     if not primitives.supports(identity):
         raise ValueError("No matching completed-second drawing profile for this controller.")
     payload, report = draft.compile_draft(
-        files, None, options.first_instance, "observe", "ordered-activities", "completed-second"
+        files, None, options.first_instance, "observe", "ordered-activities", options.sampling
     )
     graph = report["compilation"]
     original, expanded = MoiIdentity(files[3]), MoiIdentity(payload)
