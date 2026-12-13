@@ -10,6 +10,10 @@ can repeat an unanswered station or priority read before a download.
 The tool records recovered reads and keeps the original checks for a
 changed device, active command or occupied identifier.
 
+For [large observations on slow trunks](docs/native-inline-monitor.md#allowing-for-long-serial-preflight-checks),
+the service can reserve additional time to finish a preflight already in
+progress. The one-use review still expires for submission at the original time.
+
 The [airflow communication checks](docs/native-inline-monitor.md#brief-communication-outages)
 can recover from a brief loss of replies on a busy serial trunk. Evidence
 retains the missed polls, timing and all received values. No controller

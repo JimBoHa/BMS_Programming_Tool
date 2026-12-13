@@ -708,6 +708,24 @@ and a fresh backup of the running observation.
    receipt keeps `runtime_valve_response_verified` false because file integrity
    and an operating controller do not prove actuator movement.
 
+### Allowing for long serial preflight checks
+
+For a large grouped observation, the caller may request
+`extended_preflight: true` during review. The reviewed drawing must add at
+least 1,000 records and keep all original output connections. The review
+returns two time limits.
+
+- Submit the one-use confirmation before `expires_at`, as usual. An expired
+  approval cannot start an operation.
+- The service must finish its in-progress checks before
+  `preflight_expires_at`, ten minutes after the submission deadline.
+
+The extra time is for a fresh backup, identity, allocation, network input
+and output checks on the same connection. The service still checks the
+credentials and interface immediately before dispatch. The option neither
+reissues a write nor extends a valve connection, restore or other change.
+Omitting it keeps the single deadline for submission and preflight.
+
 ## Reviewing the inline reheat sequence offline
 
 The full reheat program is an engineering draft for matching 6.2 applications.

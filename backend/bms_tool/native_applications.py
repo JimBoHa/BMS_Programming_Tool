@@ -2237,10 +2237,18 @@ class NativeApplications(
                     private_folder = self.storage.directory / backup["id"]
                     private_write(private_folder / "reviewed-application.bin", output)
                     self.available(options)
+                    # Submission already consumed a current token before any field checks.
+                    # Only a reviewed, output-independent large drawing may explicitly
+                    # reserve extra validation time on a slow trunk.
+                    dispatch_by = (
+                        inline_grouped.dispatch_deadline(plan)
+                        if inline_operation is inline_grouped
+                        else plan["expires"]
+                    )
                     if (
                         self.bacnet.require() is not plan["app"]
                         or self.bacnet.config != plan["config"]
-                        or time.monotonic() >= plan["expires"]
+                        or time.monotonic() >= dispatch_by
                         or seal(self.credentials.get()) != plan["credentials_digest"]
                     ):
                         raise ValueError(
