@@ -28,6 +28,7 @@ KIND = "inline-grouped-observation"
 CONFIRMATION = "grouped_observation_confirmed"
 INPUT = r"^multi-state-value,(0|[1-9][0-9]{0,6})$"
 scope = monitor.allocation_scope
+EXTRA_PREFLIGHT_SECONDS = 10 * 60
 
 
 class GroupedReview(monitor.MonitorReview):
@@ -38,6 +39,7 @@ class GroupedReview(monitor.MonitorReview):
     prior_return_receipt: restore.Identifier | None = None
     local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
     paired_allocation_reads: StrictBool = False
+    extended_preflight: StrictBool = False
     clock_receipt: restore.Identifier
     flow_receipt: restore.Identifier
     draft_review_sha256: restore.Hash
@@ -63,7 +65,30 @@ def receipt_fields(options):
         exclude.add("local_unoccupied_module")
     if not options.paired_allocation_reads:
         exclude.add("paired_allocation_reads")
+    if not options.extended_preflight:
+        exclude.add("extended_preflight")
     return {"grouped_request": options.model_dump(exclude=exclude)}
+
+
+def preflight_window(options, graph, expires):
+    """Only the service may use extra time, after a timely one-use confirmation."""
+    if not options.extended_preflight:
+        return {}
+    if (
+        graph.get("shadow") is not True
+        or graph.get("controls_outputs") is not False
+        or graph.get("old_wires_replaced") != 0
+        or graph.get("added_records", 0) < 1000
+    ):
+        raise ValueError("Extended preflight requires a large output-independent observation.")
+    cutoff = datetime.fromisoformat(expires) + timedelta(seconds=EXTRA_PREFLIGHT_SECONDS)
+    return {"preflight_expires_at": cutoff.isoformat()}
+
+
+def dispatch_deadline(plan):
+    """Never change the token expiration or let a supplied timestamp select a time limit."""
+    validate_review(plan)
+    return plan["expires"] + (EXTRA_PREFLIGHT_SECONDS if plan["options"].extended_preflight else 0)
 
 
 def local_review(native, options):
@@ -278,6 +303,7 @@ async def review(native, options):
             expires_at=(datetime.now(UTC) + timedelta(seconds=PLAN_SECONDS)).isoformat(),
             **receipt_fields(options),
         )
+        body.update(preflight_window(options, compilation, body["expires_at"]))
         return native.retain_plan(body, options, app, config)
 
 
@@ -291,6 +317,8 @@ def validate_review(plan):
         or body.get("live_review", {}).get("paired_allocation_reads", False)
         is not plan["options"].paired_allocation_reads
         or seal(body) != plan["digest"]
+        or {k: body[k] for k in ("preflight_expires_at",) if k in body}
+        != preflight_window(plan["options"], body["compilation"], body["expires_at"])
     ):
         raise ValueError("The grouped observation review is stale or inconsistent.")
 

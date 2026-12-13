@@ -1,7 +1,9 @@
 """Exercise two distinct diagnostic applications, return, and a separate output-free trial."""
 
 import gc
+import time
 from copy import deepcopy
+from datetime import datetime
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -16,6 +18,7 @@ from bacpypes3.basetypes import (
 )
 from bacpypes3.constructeddata import Any
 from bacpypes3.primitivedata import Boolean, CharacterString, Real
+from bms_tool import native_applications as applications
 from bms_tool import native_inline_draft as draft
 from bms_tool import native_inline_grouped as grouped
 from bms_tool import native_inline_monitor_transfer as monitor
@@ -191,7 +194,13 @@ async def trial(service, peer, target, mode, monkeypatch, *, method="registers",
 
 
 async def installed(
-    native_link, monkeypatch, *, method="registers", centered=False, sampling="completed-second"
+    native_link,
+    monkeypatch,
+    *,
+    method="registers",
+    centered=False,
+    sampling="completed-second",
+    extended=False,
 ):
     peer, _, _, service, target = native_link
     observation_peer(peer, "", first_instance=FIRST, allocated_count=1200)
@@ -227,6 +236,7 @@ async def installed(
         sampling=sampling,
         first_instance=FIRST,
         operation_id="review-grouped-observation",
+        extended_preflight=extended,
         draft_review_sha256=report["review_sha256"],
         clock_receipt=clock,
         flow_receipt=flow,
@@ -244,6 +254,31 @@ async def installed(
     previous = len(peer.clearance_reads)
     plan = await grouped.review(service, command)
     assert plan["can_apply"] and not plan["compilation"]["controls_outputs"]
+    if extended:
+        expires = datetime.fromisoformat(plan["expires_at"])
+        end = datetime.fromisoformat(plan["preflight_expires_at"])
+        assert (end - expires).total_seconds() == 600
+        assert (
+            expires - datetime.fromisoformat(plan["created_at"])
+        ).total_seconds() == pytest.approx(900, abs=1)
+        assert plan["grouped_request"]["extended_preflight"]
+        check = grouped.guard_network_commands
+
+        async def slow_check(*args, **kwargs):
+            result = await check(*args, **kwargs)
+            # Only this service sees an extra 901 seconds, after approval and the
+            # real repeat input and allocation checks. Never change the process clock.
+            monkeypatch.setattr(
+                applications, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + 901)
+            )
+            return result
+
+        monkeypatch.setattr(grouped, "guard_network_commands", slow_check)
+    else:
+        assert (
+            "preflight_expires_at" not in plan
+            and "extended_preflight" not in plan["grouped_request"]
+        )
     added = report["compilation"]["added_records"]
     assert len(peer.clearance_reads) == previous + added
     assert plan["live_review"]["confirmed_absent"] == added
@@ -275,6 +310,82 @@ async def installed(
     with pytest.raises(ValueError, match="differs"):
         grouped.reconstruct(service, {**result["intent"], "payload_sha256": "0" * 64})
     return result, source, baseline
+
+
+async def test_large_observation_can_finish_a_slow_preflight(native_link, monkeypatch):
+    result, _, _ = await installed(
+        native_link, monkeypatch, sampling="alternating-pulses", extended=True
+    )
+    assert result["intent"]["grouped_request"]["extended_preflight"] is True
+    assert result["result"]["preservation"]["controls_outputs"] is False
+
+
+def deadline_plan(extended):
+    options = grouped.GroupedReview.model_construct(extended_preflight=extended)
+    graph = {
+        "controls_outputs": False,
+        "shadow": True,
+        "old_wires_replaced": 0,
+        "added_records": 1159,
+    }
+    expires = "2025-11-10T12:15:00+00:00"
+    body = {
+        "operation_profile": grouped.PROFILE,
+        "change_kind": grouped.KIND,
+        "can_apply": True,
+        "expires_at": expires,
+        "compilation": graph,
+        **grouped.receipt_fields(options),
+        **grouped.preflight_window(options, graph, expires),
+    }
+    return {"body": body, "options": options, "expires": 900.0, "digest": grouped.seal(body)}
+
+
+@pytest.mark.parametrize("extended", [True, False])
+def test_submission_expiry_is_independent_of_preflight(extended):
+    plan = deadline_plan(extended)
+    assert grouped.dispatch_deadline(plan) == (1500 if extended else 900)
+    assert plan["expires"] == 900 and plan["body"]["expires_at"] == "2025-11-10T12:15:00+00:00"
+    if extended:
+        assert plan["body"]["preflight_expires_at"] == "2025-11-10T12:25:00+00:00"
+    else:
+        assert "preflight_expires_at" not in plan["body"]
+        assert "extended_preflight" not in plan["body"]["grouped_request"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"controls_outputs": True},
+        {"shadow": False},
+        {"old_wires_replaced": 1},
+        {"added_records": 999},
+    ],
+)
+def test_reject_extension_on_other_graphs(change):
+    plan = deadline_plan(True)
+    plan["body"]["compilation"].update(change)
+    plan["digest"] = grouped.seal(plan["body"])
+    with pytest.raises(ValueError, match="large output-independent"):
+        grouped.dispatch_deadline(plan)
+
+
+@pytest.mark.parametrize("extended", [True, False])
+def test_no_caller_selected_deadline(extended):
+    plan = deadline_plan(extended)
+    plan["body"]["preflight_expires_at"] = "2025-11-10T12:45:00+00:00"
+    with pytest.raises(ValueError, match="inconsistent"):
+        grouped.dispatch_deadline(plan)
+    plan["digest"] = grouped.seal(plan["body"])
+    with pytest.raises(ValueError, match="inconsistent"):
+        grouped.dispatch_deadline(plan)
+
+
+def test_cannot_optionally_upgrade_an_existing_review():
+    plan = deadline_plan(False)
+    plan["options"] = plan["options"].model_copy(update={"extended_preflight": True})
+    with pytest.raises(ValueError, match="inconsistent"):
+        grouped.dispatch_deadline(plan)
 
 
 @pytest.mark.parametrize(
