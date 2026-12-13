@@ -165,16 +165,22 @@ async def operating_state(
 
 
 async def confirm_individual_absence(native, session, points):
-    reader = PropertyEvidence(native.path)
+    reader = PropertyEvidence(native.path, identify_local_timeouts=True)
     for point in points:
         # Recheck a lost read of this exact slot. Only the final attributed
         # unknown-object reply can establish its absence.
         budget = ReadBudget(max_requests=2, max_bytes=128 * 1024)
         _, row = await reader.read(session, budget, point, 75, Object, timeout=native.files.timeout)
-        if row["status"] == "timeout":
+        if row["status"] == "timeout" or (
+            row["status"] == "native_error"
+            and row["request_diagnostics"].get("local_no_response") is True
+        ):
+            first_invoke = row["invoke_id"]
             _, row = await reader.read(
                 session, budget, point, 75, Object, timeout=native.files.timeout
             )
+            if first_invoke is not None and row["invoke_id"] == first_invoke:
+                raise ValueError("Allocation retry reused the original transaction.")
         error = row.get("native_error") or {}
         if (
             row["status"] != "native_error"
