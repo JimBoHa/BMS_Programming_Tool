@@ -489,6 +489,47 @@ within 24 hours. Studio independently recomputes the comparisons. This API
 does not accept a client-supplied trace. The standard review requires the two
 trials and their recoveries to be the most recent four transfers for the target.
 
+### Checking the airflow decision
+
+For an airflow observation or a grouped readback, use
+`"method": "controller-time"`, `"centered_registers": true` and
+`"airflow_indication": true` together. Leave late sampling off. The tool
+compares the decision at the initial 30 CFM threshold. Keep the default
+comparison to check numerical equality. Earlier evidence replays using
+its original method.
+
+Each comparison uses 30 completed samples from the controller. A retained
+register may supply a sample that the network missed. A missing sample
+leaves the window unscored. Every observed second gets at most one vote.
+If either reply disagrees with the independently calculated decision, the
+second counts as a disagreement. A reference below 27 CFM paired with
+a reported mean of 30 CFM or more fails even once. A negative reading
+or contradictory register also fails.
+
+The check requires at least 60 seconds of countdown advance, 30 distinct
+direct observations, coverage of all 30 registers, 30 cross-checks, at
+least five adjacent pairs with two matching source readings and at least
+30 comparable decisions. At least 90% must agree. Inspect the separate
+counts below and above the threshold, both directions of disagreement
+and numerical differences in `airflow_indication`. Overlapping windows
+are related. Their agreement measures this trace, not long-term reliability
+or the calibration of the sensor. Recheck the other operating condition
+when all readings are on the same side of the threshold.
+
+The indication accepts up to five seconds of disagreement between the
+controller's local time and sampling countdown over the whole run. When
+the prior estimate loses alignment, the tool excludes the uncertain read
+and estimates the next transition again. It keeps the original bounds
+for the cumulative check. This affects commissioning only. The timing of
+the controller, the maximum 100 ms span inside a single reply, the host
+interruption checks, the temperature limit and every proposed valve check
+are unchanged.
+
+A stopped supply fan does not establish zero airflow. Record consistent
+flow for review. Consider stack effect, exhaust, leakage and sensor
+accuracy. Keep the reported CFM in the calculation. A sensor fault,
+test mode or unsafe heat proposal still requires investigation.
+
 ### Reviewing a timing change after a verified return
 
 If the first grouped observation used `completed-second` and the controller

@@ -5,6 +5,12 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [airflow indication check](docs/native-inline-monitor.md#checking-the-airflow-decision)
+compares the controller's decision at the flow threshold against thirty retained
+samples. The original exact comparison remains available. A match at steady
+flow describes that condition only. Test the transition and the protected
+valve output separately.
+
 The [inline reheat draft](docs/native-inline-monitor.md#testing-a-grouped-observation)
 offers separate stall timers when the pulse countdown can update ahead of
 the sampling clock. The method carries through local review, grouped

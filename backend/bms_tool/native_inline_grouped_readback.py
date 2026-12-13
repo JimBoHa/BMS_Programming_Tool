@@ -33,6 +33,7 @@ class GroupedReadback(DeviceDetailsRequest):
     recover_missing_file_reply: StrictBool = False
     centered_registers: StrictBool = False
     late_samples: StrictBool = False
+    airflow_indication: StrictBool = False
     verify_timer_durations: StrictBool = False
 
 

@@ -69,6 +69,29 @@ def control():
     ]
 
 
+@pytest.mark.parametrize("row", [1, 70, 85])
+def test_airflow_indication_still_rejects_a_single_unsafe_valve_proposal(row):
+    from .test_native_window_stamps import indication_capture
+
+    _, window, selectors, slots, calibration, timing, device = indication_capture(
+        lambda tick: 0.0 if tick < 40 else 50.0
+    )
+    refs = {"window": selectors, "control": limits(1), "registers": slots}
+    output = control()
+
+    def compare():
+        return run.compare(
+            refs, window, output, calibration=calibration, timing=timing, device=device
+        )
+
+    assert compare()["status"] == "matched"
+    output[row]["proposed_valve"] = 90.0
+    result = compare()
+    assert result["window"]["status"] == "matched"
+    assert result["status"] == "mismatch"
+    assert result["proposed_output"]["errors"]["above_allowed"] == 1
+
+
 def test_distinguish_actual_valve_and_qualified_proposal():
     window, selectors, slots = history()
     refs = {"window": selectors, "control": limits(1), "registers": slots}

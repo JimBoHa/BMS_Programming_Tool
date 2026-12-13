@@ -61,7 +61,45 @@ def _agrees(reported, expected):
     return math.isclose(reported, expected, rel_tol=2e-6, abs_tol=1e-4)
 
 
-def compare(mode, rows, selectors, registers, *, device_frames=None, centered=False):
+def _indication(measured, reports, mistakes):
+    """Compare the 30 CFM decisions, giving each completed second one vote."""
+    low = high = false_high = false_low = differing = 0
+    for second, values in reports.items():
+        reference = _airflow_mean(measured, second)
+        if reference is None:
+            continue
+        # All replies for the same second must agree on the decision. A
+        # second poll cannot cancel a contradiction or inflate the denominator.
+        differing += any(not _agrees(value, reference) for value in values)
+        if reference < 30:
+            low += 1
+            if max(values) >= 30:
+                false_high += 1
+                if reference < 27:
+                    mistakes["false_flow_above_lockout"] += 1
+        else:
+            high += 1
+            false_low += min(values) < 30
+    count = low + high
+    agree = count - false_high - false_low
+    if count >= 30 and 10 * agree < 9 * count:
+        mistakes["airflow_decision_disagreement"] += 1
+    return {
+        "threshold_cfm": 30,
+        "below": low,
+        "at_or_above": high,
+        "false_high": false_high,
+        "false_low": false_low,
+        "numeric_differences": differing,
+        "comparisons": count,
+        "agreements": agree,
+        "agreement": agree / count if count else None,
+    }
+
+
+def compare(
+    mode, rows, selectors, registers, *, device_frames=None, centered=False, indication=False
+):
     """Require a consistent time origin and direct observations for every term in each mean.
 
     Every sample is keyed by a unique elapsed second, never just its register
@@ -74,12 +112,15 @@ def compare(mode, rows, selectors, registers, *, device_frames=None, centered=Fa
         raise ValueError("Incorrect diagnostic register selection.")
     if centered and (not registers or device_frames is None):
         raise ValueError("Centered reads require 30 registers and controller timing.")
+    if indication and (not centered or mode != "airflow-30"):
+        raise ValueError("The airflow indication requires centered airflow observations.")
     if len(rows) > MAX_REQUESTS:
         raise ValueError("Too many observations.")
     if device_frames is not None and len(device_frames) != len(rows):
         raise ValueError("Incomplete set of controller time brackets.")
     measured, direct = {}, set()
     pending_means = []
+    indications = {}
     phases, observed, inputs, matching, addresses, checks = set(), set(), set(), set(), set(), set()
     stable = advance = rollovers = repeats = pairs = equal = recovered = 0
     repeated_registers = register_reads = 0
@@ -126,6 +167,11 @@ def compare(mode, rows, selectors, registers, *, device_frames=None, centered=Fa
             mistakes["phase_or_parity"] += 1
         signal = phase if mode == "clock-30" else row["flow"]
         sample = row["sample"]
+        if indication:
+            if min(sample, row["flow"], row["mean"]) < 0:
+                mistakes["negative_airflow"] += 1
+            if advance >= 29:
+                indications.setdefault(advance, []).append(row["mean"])
         observed.add(sample)
         inputs.add(signal)
         active, held = ("odd_track", "even_track") if odd else ("even_track", "odd_track")
@@ -160,6 +206,8 @@ def compare(mode, rows, selectors, registers, *, device_frames=None, centered=Fa
             if when < 0:
                 continue
             register_reads += 1
+            if indication and value < 0:
+                mistakes["negative_airflow"] += 1
             addresses.add(address)
             if mode == "clock-30" and value != (phase + age + 1) % 60:
                 mistakes["clock_register"] += 1
@@ -185,7 +233,7 @@ def compare(mode, rows, selectors, registers, *, device_frames=None, centered=Fa
         checks.add(advance)
         delta = abs(row["mean"] - expected)
         max_delta = max(max_delta, delta)
-        if not _agrees(row["mean"], expected):
+        if not indication and not _agrees(row["mean"], expected):
             mistakes["mean"] += 1
     # A retained slot can complete an earlier window. Use that evidence to
     # reject contradictions without counting extra seconds toward qualification
@@ -193,7 +241,8 @@ def compare(mode, rows, selectors, registers, *, device_frames=None, centered=Fa
     for second, reported in pending_means:
         expected = _airflow_mean(measured, second)
         if expected is not None and not _agrees(reported, expected):
-            mistakes["recovered_mean"] += 1
+            if not indication:
+                mistakes["recovered_mean"] += 1
             max_delta = max(max_delta, abs(reported - expected))
     enough = (
         len(phases) == 60
@@ -208,7 +257,23 @@ def compare(mode, rows, selectors, registers, *, device_frames=None, centered=Fa
             or (len(checks) >= 10 and len(addresses) == 30 and repeated_registers >= 30)
         )
     )
+    extra = {}
+    if indication:
+        result = _indication(measured, indications, mistakes)
+        extra["airflow_indication"] = result
+        # A steady source can establish its own operating condition. Retain
+        # the variation counts so nobody infers a transition test from it.
+        enough = (
+            advance >= 60
+            and len(direct) >= 30
+            and len(addresses) == 30
+            and repeated_registers >= 30
+            and pairs >= 5
+            and equal >= 2
+            and result["comparisons"] >= 30
+        )
     return {
+        **extra,
         "mode": mode,
         "status": "mismatch" if mistakes else "matched" if enough else "inconclusive",
         "errors": dict(mistakes),

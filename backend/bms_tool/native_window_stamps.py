@@ -11,6 +11,8 @@ from . import native_window_cadence as cadence
 from . import native_window_registers as registers
 
 PROFILE = "controller-window-time/1"
+INDICATION = "airflow-indication/1"
+MAX_DIFFERENCE = 500  # BACnet hundredths, inclusive. Only local time vs countdown.
 DAY = 24 * 3600 * 100
 LOCAL_TIME = 57
 MAX_SPAN = 10  # Hundredths of a second between controller timestamps.
@@ -62,6 +64,16 @@ async def sample(native, session, device, selectors):
 def prepare(options, mode):
     """Validate the layout before starting an attempt or opening a device connection."""
     late = getattr(options, "late_samples", False)
+    indication = getattr(options, "airflow_indication", False)
+    if indication and (
+        mode != "airflow-30"
+        or options.method != "controller-time"
+        or not options.centered_registers
+        or late
+    ):
+        raise ValueError(
+            "The airflow indication requires centered controller-time airflow reads alone."
+        )
     if late and not options.centered_registers:
         raise ValueError("Late sampling requires centered registers and controller timing.")
     if options.centered_registers and (
@@ -69,12 +81,18 @@ def prepare(options, mode):
     ):
         raise ValueError("Centered reads require 30 registers and controller timing.")
     if options.method == "controller-time":
-        return begin(options.device, centered=options.centered_registers, late=late)
+        return begin(
+            options.device, centered=options.centered_registers, late=late, indication=indication
+        )
     return None
 
 
-def begin(device, *, centered=False, late=False):
+def begin(device, *, centered=False, late=False, indication=False):
     evidence = {"profile": PROFILE, "device": device, "bounds": []}
+    if indication:
+        if not centered or late:
+            raise ValueError("The airflow indication requires centered reads alone.")
+        evidence["profile"] = INDICATION
     if late:
         if not centered:
             raise ValueError("Late sampling requires centered registers.")
@@ -92,7 +110,11 @@ class Clock:
     Never consult a sampled signal, an individual register or the mean here.
     """
 
-    def __init__(self, *, target_rollover=False, late=False):
+    def __init__(self, *, target_rollover=False, late=False, indication=False):
+        self.indication = indication
+        self.difference = 0
+        self.realignments = 0
+        self.global_low, self.global_high = -math.inf, math.inf
         self.target_rollover = target_rollover
         self.late = late
         self.rolled_over = False
@@ -135,15 +157,28 @@ class Clock:
         self.max_offset = min(self.max_offset, self.seconds - 100 * start)
         if self.min_offset > self.max_offset + SKEW:
             raise ValueError("Host and controller clocks disagree.")
+        first_tick = None
         for name in ("clock", "closing_clock"):
             phase = registers.countdown(row[name])
             if self.previous is not None:
                 self.tick += (self.previous - phase) % 60
             self.previous = phase
+            if first_tick is None:
+                first_tick = self.tick
             self.low = max(self.low, self.seconds - 100 * (self.tick + 1))
             self.high = min(self.high, self.elapsed - 100 * self.tick)
-        if self.low > self.high + SKEW:
+        self.global_low = max(self.global_low, self.low)
+        self.global_high = min(self.global_high, self.high)
+        self.difference = max(0, self.global_low - self.global_high)
+        if self.difference > (MAX_DIFFERENCE if self.indication else SKEW):
             raise ValueError("Controller clock and countdown disagree.")
+        if self.low > self.high + SKEW:
+            # Keep the whole-run bound. Discard the obsolete estimate of the
+            # tick origin, never use the disputed read as a settled sample.
+            self.realignments += 1
+            self.low = self.seconds - 100 * (first_tick + 1)
+            self.high = self.elapsed - 100 * self.tick
+            return False
         if calibration:
             return False
         self.durations.append(stop - start)
@@ -242,16 +277,18 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
     late = centered and type(evidence.get("late_check")) is int and evidence["late_check"] == LATE
     if late:
         keys.add("late_check")
+    indication = isinstance(evidence, dict) and evidence.get("profile") == INDICATION
     if (
         not isinstance(evidence, dict)
         or set(evidence) != keys
-        or evidence["profile"] != PROFILE
+        or evidence["profile"] not in (PROFILE, INDICATION)
+        or (indication and (mode != "airflow-30" or not centered or late))
         or evidence["device"] != device
         or not isinstance(evidence["bounds"], list)
         or len(evidence["bounds"]) != len(calibration) + len(rows)
     ):
         raise ValueError("Missing, extra or mismatched controller time brackets.")
-    clock = Clock()
+    clock = Clock(indication=indication)
     measured = []
     later = []
     for i, (row, times) in enumerate(zip(calibration + rows, evidence["bounds"], strict=True)):
@@ -262,8 +299,20 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
             if late:
                 later.append(clock.stable(row, LATE))
     checked = registers.compare(
-        mode, rows, selectors, slots, device_frames=measured, centered=centered
+        mode,
+        rows,
+        selectors,
+        slots,
+        device_frames=measured,
+        centered=centered,
+        indication=indication,
     )
+    if indication:
+        checked.update(
+            max_countdown_difference_hundredths=clock.difference,
+            allowed_countdown_difference_hundredths=MAX_DIFFERENCE,
+            realignments=clock.realignments,
+        )
     if late:
         # Preserve all normal comparisons, including faults involving early
         # samples. The second independent replay can only make this stricter.
@@ -274,7 +323,7 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
             checked["status"] = second["status"]
     return {
         **checked,
-        "time_source": PROFILE,
+        "time_source": evidence["profile"],
         "settling_hundredths": SETTLE,
         "long_host_reads": sum(r["received"] - r["requested"] >= 1 for r in rows),
         "max_device_span_hundredths": max((b - a) % DAY for a, b in evidence["bounds"]),
