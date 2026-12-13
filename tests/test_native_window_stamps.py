@@ -1,6 +1,7 @@
 """Controller timestamp verification with independently authored clock and sample data."""
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 from bacpypes3.basetypes import (
@@ -16,6 +17,30 @@ from bms_tool import native_window_stamps as timing
 from .test_native_window_registers import history
 
 DEVICE = "device,12"
+
+
+def centered_capture(mode="airflow-30"):
+    """Independent values for two older cells, the last cell and its successor."""
+    data = capture(mode)
+    rows, metadata = data[1], data[5]
+    metadata["register_layout"] = "centered"
+    previous = None
+    for i, row in enumerate(rows):
+        for key in list(row):
+            if key.startswith("slot_"):
+                del row[key]
+        if previous is not None:
+            now = i // 2
+            for offset in (2, 1, 0, -1):
+                index = int(previous + offset) % 30
+                completed = now - (index + now) % 30 - 1
+                row[f"slot_{index}"] = (
+                    float((-completed) % 60)
+                    if mode == "clock-30"
+                    else float(2 + (completed * 19) % 157)
+                )
+        previous = row["closing_clock"]
+    return data
 
 
 def capture(mode="clock-30"):
@@ -54,6 +79,65 @@ def test_device_time_replays_every_position_and_spans_midnight(mode):
     if mode != "airflow-edge":
         assert result["register_positions"] == 30 and result["compared_means"] >= 10
     assert original == args
+
+
+@pytest.mark.parametrize("mode", ["clock-30", "airflow-30"])
+def test_centered_registers_measure_samples_missed_on_two_adjacent_edges(mode):
+    args = centered_capture(mode)
+    rows, metadata = args[1], args[5]
+    # Every ten seconds, both polls land before settling for two consecutive
+    # ticks. Shift them next minute so all 60 phases are covered. No direct
+    # sequence of 30 settled samples remains.
+    for i, row in enumerate(rows):
+        tick, repeat = divmod(i, 2)
+        if (tick + (3 if tick >= 60 else 0)) % 10 in (5, 6):
+            stamp = tick * 100 + (4 if repeat == 0 else 11)
+            row["requested"] = cadence.CALIBRATION + stamp / 100 - 0.03
+            row["received"] = row["requested"] + 0.06
+            metadata["bounds"][i + cadence.CALIBRATION] = [stamp, stamp + 1]
+    result = timing.compare(*args)
+    assert result["status"] == "matched", result
+    assert result["register_positions"] == 30 and result["compared_means"] >= 70
+    assert result["additional_retained_seconds"] == 26
+    assert result["excluded_reads"] >= 52
+    if mode == "airflow-30":
+        # A mean following a two-frame hole must still agree with the
+        # independently recovered history.
+        rows[2 * 37 + 1]["mean"] += 1.0
+        assert timing.compare(*args)["errors"] == {"mean": 1}
+
+
+def test_centered_evidence_binds_every_cell_to_its_original_time():
+    args = centered_capture()
+    rows, evidence = args[1], args[5]
+    rows[121]["slot_2"] += 1
+    assert timing.compare(*args)["errors"] == {"register_changed": 1}
+    del evidence["register_layout"]
+    with pytest.raises(ValueError, match="addressed registers"):
+        timing.compare(*args)
+    evidence["register_layout"] = "other"
+    with pytest.raises(ValueError, match="controller time brackets"):
+        timing.compare(*args)
+    normal = capture()
+    normal[5]["register_layout"] = "centered"
+    with pytest.raises(ValueError, match="addressed registers"):
+        timing.compare(*normal)
+    edge = capture("airflow-edge")
+    edge[5]["register_layout"] = "centered"
+    with pytest.raises(ValueError, match="30 registers"):
+        timing.compare(*edge)
+
+
+@pytest.mark.parametrize("method", ["direct", "registers", "aligned", "controller-time"])
+def test_centered_option_requires_a_clock_and_a_full_window(method):
+    options = SimpleNamespace(method=method, device=DEVICE, centered_registers=True)
+    with pytest.raises(ValueError, match="30 registers"):
+        timing.prepare(options, "airflow-edge")
+    if method == "controller-time":
+        assert timing.prepare(options, "airflow-30")["register_layout"] == "centered"
+    else:
+        with pytest.raises(ValueError, match="controller timing"):
+            timing.prepare(options, "airflow-30")
 
 
 def test_timing_is_blind_to_the_value_and_rejects_an_interior_error():

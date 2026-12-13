@@ -125,7 +125,7 @@ async def capture(service, target, mode):
     }
 
 
-async def trial(service, peer, target, mode, monkeypatch, *, method="registers"):
+async def trial(service, peer, target, mode, monkeypatch, *, method="registers", centered=False):
     source = await capture(service, target, mode)
     baseline = restore.merged(peer.files)[0]
     image, graph = compile_monitor(peer.files, FIRST, window_probe=mode, compact_window=True)
@@ -169,12 +169,17 @@ async def trial(service, peer, target, mode, monkeypatch, *, method="registers")
         extended = await check.observe(
             service,
             check.ObserveWindow(
-                **target, operation_id="registers-" + mode, receipt_id=rid, method=method
+                **target,
+                operation_id="registers-" + mode,
+                receipt_id=rid,
+                method=method,
+                centered_registers=centered,
             ),
         )
         assert extended["comparison"]["status"] == "matched", extended["comparison"]
         assert ("clock_alignment" in extended) is (method in ("aligned", "controller-time"))
         assert ("controller_time" in extended) is (method == "controller-time")
+        assert ("register_layout" in extended.get("controller_time", {})) is centered
         assert extended["comparison"]["register_positions"] == 30
         assert extended["comparison"]["cross_checks"] >= 30
         assert extended["read_only"] and extended["authorizes_transfer"] is False
@@ -183,7 +188,7 @@ async def trial(service, peer, target, mode, monkeypatch, *, method="registers")
     return rid
 
 
-async def installed(native_link, monkeypatch, *, method="registers"):
+async def installed(native_link, monkeypatch, *, method="registers", centered=False):
     peer, _, _, service, target = native_link
     observation_peer(peer, "", first_instance=FIRST, allocated_count=1200)
     serve_inputs(peer)
@@ -191,8 +196,12 @@ async def installed(native_link, monkeypatch, *, method="registers"):
     peer.budget[863] = 210000
     peer.files = joined()
     collect_before_restore(service, monkeypatch)
-    clock = await trial(service, peer, target, "clock-30", monkeypatch, method=method)
-    flow = await trial(service, peer, target, "airflow-30", monkeypatch, method=method)
+    clock = await trial(
+        service, peer, target, "clock-30", monkeypatch, method=method, centered=centered
+    )
+    flow = await trial(
+        service, peer, target, "airflow-30", monkeypatch, method=method, centered=centered
+    )
     baseline = restore.merged(peer.files)[0]
     source = await capture(service, target, "grouped")
     options = draft.RetainedDraft(
@@ -254,9 +263,17 @@ async def installed(native_link, monkeypatch, *, method="registers"):
     return result, source, baseline
 
 
-@pytest.mark.parametrize("method", ["registers", "aligned", "controller-time"])
+@pytest.mark.parametrize(
+    "method,centered",
+    [
+        ("registers", False),
+        ("aligned", False),
+        ("controller-time", False),
+        ("controller-time", True),
+    ],
+)
 async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_controls(
-    native_link, monkeypatch, method
+    native_link, monkeypatch, method, centered
 ):
     from .test_native_inline_grouped_readback import check_receipt
 
@@ -281,9 +298,13 @@ async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_co
 
     monkeypatch.setattr(service, "phase", note)
     monkeypatch.setattr(service.path, "_read", checked_read)
-    result, source, baseline = await installed(native_link, monkeypatch, method=method)
+    result, source, baseline = await installed(
+        native_link, monkeypatch, method=method, centered=centered
+    )
 
-    await check_receipt(peer, service, target, monkeypatch, result, method=method)
+    await check_receipt(
+        peer, service, target, monkeypatch, result, method=method, centered=centered
+    )
     extended = method == "controller-time"
     for side in ("before", "after"):
         assert (f"verify-monitor-{side}-sampling", False) in observed

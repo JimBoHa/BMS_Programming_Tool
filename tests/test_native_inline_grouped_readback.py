@@ -119,7 +119,15 @@ def test_invalid_signals_never_verify():
 
 
 async def check_receipt(
-    peer, service, target, monkeypatch, result, *, after_proof=None, method="registers"
+    peer,
+    service,
+    target,
+    monkeypatch,
+    result,
+    *,
+    after_proof=None,
+    method="registers",
+    centered=False,
 ):
     intent = result["intent"]
     original = peer.files.copy()
@@ -130,6 +138,7 @@ async def check_receipt(
         operation_id="read-grouped-evidence",
         method=method,
         recover_missing_file_reply=method == "controller-time",
+        centered_registers=centered,
     )
     with pytest.raises(ValueError, match="this station"):
         run.reviewed(service, opts.model_copy(update={"device": "device,303"}))
@@ -227,6 +236,7 @@ async def check_receipt(
             assert "file_read_recovery" not in proof
         assert ("clock_alignment" in proof) is (method in ("aligned", "controller-time"))
         assert ("controller_time" in proof) is (method == "controller-time")
+        assert ("register_layout" in proof.get("controller_time", {})) is centered
         assert proof["comparison"]["status"] == "matched", proof["comparison"]
         assert (
             proof["read_only"]

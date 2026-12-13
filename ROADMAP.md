@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [30-second observation](docs/native-inline-monitor.md#measuring-time-on-the-controller)
+can read two earlier sample slots when the route crosses clock changes.
+Both the diagnostic and grouped checks retain the same request size and
+verify the selected addresses again on replay.
+
 Both [read-only inline observations](docs/native-inline-monitor.md#measuring-time-on-the-controller)
 can retry one missing File 3 reply when explicitly requested. The receipt
 records the extra read. The grouped checks share the same allowance.

@@ -27,6 +27,7 @@ class ObserveWindow(DeviceDetailsRequest):
     receipt_id: Identifier
     method: Literal["direct", "registers", "aligned", "controller-time"] = "direct"
     recover_missing_file_reply: StrictBool = False
+    centered_registers: StrictBool = False
 
 
 async def compare_file(native, session, intent, limit, recovery, *, grouped=False):
@@ -153,12 +154,13 @@ async def trace_registers(
     clock = stamps.Clock() if timing is not None else None
     if clock is not None and plan is None:
         raise ValueError("Controller timing requires initial clock observations.")
+    centered = timing is not None and timing.get("register_layout") == "centered"
     for i in range(retained.MAX_REQUESTS):
         aligning = plan is not None and i < cadence.CALIBRATION
         lookup = (
             {k: selectors[k] for k in ("clock", "closing_clock")}
             if aligning
-            else retained.request(selectors, registers, hint)
+            else retained.request(selectors, registers, hint, centered=centered)
         )
         requested = time.monotonic() - start
         if requested >= retained.MAX_SECONDS:
@@ -218,7 +220,7 @@ async def observe(native, options):
         selectors = selection(intent["compilation"])
         mode = intent["compilation"]["window_probe"]["mode"]
         extended = options.method in ("registers", "aligned", "controller-time")
-        timing = stamps.begin(options.device) if options.method == "controller-time" else None
+        timing = stamps.prepare(options, mode)
         calibration = [] if options.method in ("aligned", "controller-time") else None
         registers = retained.slots(intent["compilation"]) if extended else None
         attempt = history.begin(native.storage, intent["id"])

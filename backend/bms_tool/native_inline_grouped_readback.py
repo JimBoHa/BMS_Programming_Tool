@@ -31,6 +31,7 @@ class GroupedReadback(DeviceDetailsRequest):
     receipt_id: Identifier
     method: Literal["registers", "aligned", "controller-time"] = "registers"
     recover_missing_file_reply: StrictBool = False
+    centered_registers: StrictBool = False
 
 
 def reviewed(native, options):
@@ -292,6 +293,7 @@ async def observe(native, options):
         native.available(options)
         intent, image = reviewed(native, options)
         selectors = selection(image, intent["compilation"])
+        timing = stamps.prepare(options, "airflow-30")
         attempt = log.begin(native.storage, intent["id"])
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
@@ -310,7 +312,6 @@ async def observe(native, options):
             started = utc()
             native.phase("observe-sampling-window")
             calibration = [] if options.method in ("aligned", "controller-time") else None
-            timing = stamps.begin(options.device) if options.method == "controller-time" else None
             window = await observation.trace_registers(
                 native,
                 session,
