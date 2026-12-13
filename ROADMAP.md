@@ -493,6 +493,9 @@ Optional controller timestamps bracket the calculation reads at the device
 and separate network latency from elapsed controller time.
 The centered option also schedules independent reads around the minute
 boundary. It still requires evidence of an actual countdown rollover.
+If alternating pauses miss every repeated second on a slow route, the
+reader varies the spacing again after 150 seconds. Only two distinct
+settled readings within the same second satisfy the repeat check.
 The optional late sampling check requires two complete comparisons at
 150 and 450 milliseconds. Each uses the same recorded time brackets.
 It uses the same comparison for sampling monitors and the airflow history
