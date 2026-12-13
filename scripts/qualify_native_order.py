@@ -38,6 +38,7 @@ BACKEND = [
     "native_inline_monitor",
     "native_window_observation",
     "native_observation_identity",
+    "native_observation_file",
     "native_inline_handoff",
     "native_inline_local_occupancy",
     "saved_default_occupancy",
@@ -73,7 +74,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 847
+BACKEND_CASES = 859
 BROWSER_CASES = 542
 PREFILL_CASES = 6
 

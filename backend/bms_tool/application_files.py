@@ -10,6 +10,8 @@ import hashlib
 import time
 
 from bacpypes3.apdu import (
+    AbortPDU,
+    AbortReason,
     AtomicReadFileACK,
     AtomicReadFileRequest,
     AtomicWriteFileACK,
@@ -32,6 +34,61 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 STATES = frozenset({"start-backup", "end-backup", "start-restore", "end-restore"})
 
 
+class MissingFileReply(ValueError):
+    """Local read timeout without an observed matching response or rejected candidate."""
+
+
+class ReadDispatch:
+    """Only an already dispatched read waiting for its reply can qualify."""
+
+    invoke_id = None
+    downstream_returned = False
+    waiting = False
+
+    def packet(self, event, data, **fields):
+        if event == "native_apdu_handoff":
+            self.invoke_id = fields["invoke_id"]
+
+    def note(self, event, **fields):
+        if event == "downstream_call_return":
+            self.downstream_returned = True
+        elif event == "awaiting_owned_future":
+            self.waiting = True
+
+
+def local_read_silence(request, proof, error, dispatch):
+    if (
+        not isinstance(request, AtomicReadFileRequest)
+        or not proof
+        or proof.get("response") is not None
+        or proof.get("ignored_candidates") != 0
+        or request.apduInvokeID is None
+        or dispatch is None
+        or dispatch.invoke_id != request.apduInvokeID
+        or not dispatch.downstream_returned
+        or not dispatch.waiting
+    ):
+        return False
+    return isinstance(error, TimeoutError) or (
+        isinstance(error, AbortPDU)
+        and error.apduSrv is False
+        and error.apduAbortRejectReason == AbortReason.noResponse
+        and error.apduInvokeID == request.apduInvokeID
+    )
+
+
+def stream_request(file_id, offset, chunk):
+    return AtomicReadFileRequest(
+        fileIdentifier=(10, file_id),
+        accessMethod=AtomicReadFileRequestAccessMethodChoice(
+            streamAccess=AtomicReadFileRequestAccessMethodChoiceStreamAccess(
+                fileStartPosition=offset,
+                requestedOctetCount=chunk,
+            )
+        ),
+    )
+
+
 class ApplicationFiles:
     def __init__(self, path, *, writable_files, timeout=4, gap=0.02):
         self.path = path
@@ -41,13 +98,17 @@ class ApplicationFiles:
         self.timeout, self.gap = timeout, gap
         self.wire = ApplicationWire(path)
 
-    async def exchange(self, session, request, expected, *, before_send=None):
+    async def exchange(self, session, request, expected, *, before_send=None, track_read=False):
         self.path._guard(session)
         delay = self.gap - (time.monotonic() - session.get("last_file_request", 0))
         if delay > 0:
             await asyncio.sleep(delay)
         request.pduDestination = session["target"]
         session["last_file_request"] = time.monotonic()
+        proof = None
+        dispatch = (
+            ReadDispatch() if track_read and isinstance(request, AtomicReadFileRequest) else None
+        )
         try:
             async with self.wire.receive(session, request) as proof:
                 reply = await asyncio.wait_for(
@@ -57,11 +118,16 @@ class ApplicationFiles:
                         single_attempt=True,
                         before_send=before_send,
                         response_timeout=self.timeout,
+                        **({"observer": dispatch} if dispatch else {}),
                     ),
                     self.timeout + 2,
                 )
             session["last_application_wire"] = self.wire.validate(reply, session, request, proof)
-        except ErrorRejectAbortNack as exc:
+        except (ErrorRejectAbortNack, TimeoutError) as exc:
+            if local_read_silence(request, proof, exc, dispatch):
+                raise MissingFileReply("No reply to the application File read.") from exc
+            if isinstance(exc, TimeoutError):
+                raise
             raise ValueError("Application File operation rejected: " + str(exc)) from exc
         self.path._guard(session)
         if isinstance(reply, ErrorRejectAbortNack):
@@ -86,7 +152,7 @@ class ApplicationFiles:
         )
         await self.exchange(session, request, SimpleAckPDU, before_send=before_send)
 
-    async def read(self, session, file_id, *, chunk=416):
+    async def read(self, session, file_id, *, chunk=416, recovery=None):
         if type(file_id) is not int or not 1 <= file_id <= 4194302:
             raise ValueError("Select an actual File identifier.")
         if type(chunk) is not int or not 32 <= chunk <= 416:
@@ -94,17 +160,44 @@ class ApplicationFiles:
         result = bytearray()
         for _ in range(8192):
             offset = len(result)
-            request = AtomicReadFileRequest(
-                fileIdentifier=(10, file_id),
-                accessMethod=AtomicReadFileRequestAccessMethodChoice(
-                    streamAccess=AtomicReadFileRequestAccessMethodChoiceStreamAccess(
-                        fileStartPosition=offset,
-                        requestedOctetCount=chunk,
-                    )
-                ),
-            )
+            request = stream_request(file_id, offset, chunk)
+            extra = None
+            recoverable = recovery is not None and not recovery and file_id in (3, 11, 12)
             try:
-                reply = await self.exchange(session, request, AtomicReadFileACK)
+                try:
+                    reply = await self.exchange(
+                        session,
+                        request,
+                        AtomicReadFileACK,
+                        **({"track_read": True} if recoverable else {}),
+                    )
+                except MissingFileReply:
+                    # One additional *read* for the whole verification, within
+                    # the original backup session. No state or write service.
+                    if not recoverable:
+                        raise
+                    self.path._guard(session)
+                    extra = {
+                        "file": file_id,
+                        "offset": offset,
+                        "requested": chunk,
+                        "original_invoke_id": request.apduInvokeID,
+                        "reason": "local-no-response",
+                        "verified": False,
+                    }
+                    recovery.append(extra)
+
+                    def distinct(packet, event=extra):
+                        if packet.apduInvokeID == event["original_invoke_id"]:
+                            raise ValueError("Backup recovery must use a new transaction.")
+                        event["additional_invoke_id"] = packet.apduInvokeID
+
+                    reply = await self.exchange(
+                        session,
+                        stream_request(file_id, offset, chunk),
+                        AtomicReadFileACK,
+                        before_send=distinct,
+                    )
             except (ValueError, TimeoutError, OSError) as exc:
                 raise ValueError(
                     f"Backup File {file_id} read failed at byte offset {offset}: "
@@ -116,6 +209,12 @@ class ApplicationFiles:
             data = bytes(access.fileData)
             if len(data) > chunk or len(result) + len(data) > MAX_FILE_BYTES:
                 raise ValueError("Application File exceeds its bounded capture profile.")
+            if extra is not None and (data or reply.endOfFile and result):
+                extra.update(
+                    verified=True,
+                    bytes=len(data),
+                    payload_sha256=hashlib.sha256(data).hexdigest(),
+                )
             result.extend(data)
             if reply.endOfFile:
                 if not result:

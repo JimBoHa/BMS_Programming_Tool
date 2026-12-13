@@ -371,6 +371,20 @@ limits. The phase label distinguishes a missing final identity reply
 from an interruption in the sampling window. Either failure leaves
 the attempt unqualified. Repeat the read-only check in full.
 
+For a route that occasionally loses a File reply, both read-only observation
+endpoints accept `recover_missing_file_reply: true`. By default the first
+missing reply stops the check. When enabled, the service may repeat one
+unanswered File 3 request at the same offset and size with a fresh invoke
+ID. A grouped observation shares one allowance between its opening and
+closing file comparisons. An actual device rejection, a malformed response
+or an unexpected matching packet stops verification. The complete program
+still has to match the verified transfer receipt.
+
+The observation report includes a `file_read_recovery` list when requested.
+An empty list means no extra read was needed. This option applies only to
+the program comparison. It never repeats a sample or a file write, and
+does not enter backup mode.
+
 A missing timestamp, time reversal or clock disagreement stops the read.
 Normal midnight rollover is supported. Coarse clocks can make the result
 inconclusive. Choose another method explicitly in that case. Clock coverage,

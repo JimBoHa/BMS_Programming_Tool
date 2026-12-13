@@ -25,6 +25,7 @@ from bms_tool.native_window_evidence import compare_trace
 from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_inline_monitor import observation_peer
 from .test_native_inline_register import station
+from .test_native_observation_file import lose_file_reply
 from .test_native_window_observation import collect_before_restore, install_budget_peer
 
 
@@ -143,8 +144,8 @@ def timed_items(request, now):
 def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge", registers=()):
     before = peer.do_ReadPropertyRequest
     tick = SimpleNamespace(now=0.0, restarted=False, quality=0, invalid_parity=False, polls=0)
-    # Cover the good trace and the independent trace interrupted by a restart.
-    values = series(mode, 220)
+    # Cover the normal trace, a full repeat after a lost reply, and a restart.
+    values = series(mode, 330)
 
     async def read(self, request):
         if str(request.propertyIdentifier) != "last-restore-time":
@@ -273,10 +274,42 @@ async def test_verified_udp_receipt_traces_real_datagrams_and_preserves_original
     assert proof.pop("evidence_sha256") == seal(proof)
     assert proof["comparison"]["status"] == "matched"
     assert proof["read_only"] and not proof["authorizes_transfer"]
+    assert "file_read_recovery" not in proof
+    normal = peer.do_AtomicReadFileRequest
+    missing = []
+
+    async def one_miss(packet):
+        if not missing and packet.accessMethod.streamAccess.fileStartPosition > 0:
+            missing.append(packet.apduInvokeID)
+            return await lose_file_reply(peer, monkeypatch, normal, packet)
+        return await normal(packet)
+
+    clock.polls = 0
+    with monkeypatch.context() as special:
+        special.setattr(peer, "do_AtomicReadFileRequest", one_miss)
+        # Collect the preceding trace outside the peer's 100 ms UDP exchanges.
+        gc.collect()
+        retried = await observe.observe(
+            service,
+            options.model_copy(
+                update={
+                    "operation_id": "observe-one-lost-file-read",
+                    "recover_missing_file_reply": True,
+                }
+            ),
+        )
+    (event,) = retried["file_read_recovery"]
+    assert not peer.asap.serverTransactions
+    assert event["verified"] and missing == [event["original_invoke_id"]]
+    assert event["offset"] > 0 and event["file"] == 3
+    assert retried["comparison"]["status"] == "matched"
+    assert history.latest(service.storage, receipt["intent"], expected) == retried
+    clock.polls = 0
     assert service.storage.receipt(options.receipt_id)["result"] == receipt["result"]
     with pytest.raises(ValueError, match="original target"):
         await observe.observe(service, options.model_copy(update={"device": "device,4000"}))
     clock.quality = 1
+    gc.collect()
     with pytest.raises(ValueError, match="unreliable"):
         await observe.observe(service, options)
     with pytest.raises(ValueError, match="complete observation"):

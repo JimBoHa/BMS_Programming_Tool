@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from . import native_inline_activation as signals
 from . import native_inline_grouped as grouped
@@ -19,7 +19,7 @@ from . import native_window_registers as registers
 from . import native_window_stamps as stamps
 from .application_store import checked, utc
 from .device_details import DeviceDetailsRequest
-from .moi_identity import MoiIdentity, seal, sha
+from .moi_identity import MoiIdentity, seal
 from .native_snapshot_restore import Identifier
 from .property_evidence import PropertyEvidence
 
@@ -30,6 +30,7 @@ class GroupedReadback(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
     method: Literal["registers", "aligned", "controller-time"] = "registers"
+    recover_missing_file_reply: StrictBool = False
 
 
 def reviewed(native, options):
@@ -304,12 +305,8 @@ async def observe(native, options):
             if not 480 <= limit <= 65535:
                 raise ValueError("Insufficient grouped read size.")
 
-            async def same_program():
-                stored = await native.files.read(session, 3, chunk=min(limit - 64, 384))
-                if sha(MoiIdentity(stored).data) != intent["native_payload_sha256"]:
-                    raise ValueError("Running program does not match the grouped receipt.")
-
-            await same_program()
+            recovery = [] if options.recover_missing_file_reply else None
+            await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
             started = utc()
             native.phase("observe-sampling-window")
             calibration = [] if options.method in ("aligned", "controller-time") else None
@@ -327,7 +324,7 @@ async def observe(native, options):
             control = await control_trace(native, session, selectors["control"])
             finished = utc()
             native.phase("compare-grouped-after-sampling")
-            await same_program()
+            await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
             native.phase("verify-grouped-after-sampling")
             with observation.identity_budget(session, intent, options.method):
                 if (
@@ -364,6 +361,8 @@ async def observe(native, options):
             evidence["clock_alignment"] = calibration
         if timing is not None:
             evidence["controller_time"] = timing
+        if recovery is not None:
+            evidence["file_read_recovery"] = recovery
         proof = {**evidence, "evidence_sha256": seal(evidence)}
         log.finish(native.storage, attempt, proof)
         return proof
