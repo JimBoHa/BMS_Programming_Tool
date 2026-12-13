@@ -34,6 +34,7 @@ export function NativeInlineDraft({
   sources,
   edgeSampling,
   completedSampling,
+  guardedSampling,
   catalogue,
   identifierCounts = false,
   groupedLayout = "activities",
@@ -42,6 +43,7 @@ export function NativeInlineDraft({
   sources: Row[];
   edgeSampling?: boolean;
   completedSampling?: boolean;
+  guardedSampling?: boolean;
   catalogue?: string;
   identifierCounts?: boolean;
   groupedLayout?: "activities" | "positioned-activities" | "ordered-activities";
@@ -83,6 +85,7 @@ export function NativeInlineDraft({
     purpose,
     layout,
     sampling,
+    guardedSampling,
     first,
     identifierCounts,
   ]);
@@ -103,7 +106,8 @@ export function NativeInlineDraft({
     /^\d+$/.test(first) &&
     Number(first) >= 1 &&
     Number(first) <= 4194302 &&
-    (builtIn || Boolean(donor));
+    (builtIn || Boolean(donor)) &&
+    (sampling !== "guarded-second" || Boolean(edgeSampling && guardedSampling));
   function reset(change: () => void) {
     epoch.current++;
     setReview(null);
@@ -226,6 +230,11 @@ export function NativeInlineDraft({
                   Last reading each second
                 </option>
               )}
+              {guardedSampling && (
+                <option value="guarded-second">
+                  Last reading, stall check
+                </option>
+              )}
               <option value="paired">Existing paired-clock drawing</option>
             </select>
             {sampling === "completed-second" && (
@@ -234,6 +243,13 @@ export function NativeInlineDraft({
                 seconds. Verify the sampler on the controller before using it to
                 control heat.
               </small>
+            )}
+            {sampling === "guarded-second" && (
+              <span>
+                Averages the final reading from each of the last 30 seconds.
+                Separate timers detect a clock that stalls for two seconds.
+                Verify the drawing before enabling valve control.
+              </span>
             )}
           </label>
         )}

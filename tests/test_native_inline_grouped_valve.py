@@ -40,8 +40,16 @@ def test_configure_only_the_reviewed_destinations(model):
 async def test_grouped_activation_requires_receipt_and_recent_healthy_proof(
     native_link, monkeypatch
 ):
+    await check_grouped_activation(native_link, monkeypatch, "completed-second")
+
+
+async def test_guarded_valve_requires_the_same_sampling_method(native_link, monkeypatch):
+    await check_grouped_activation(native_link, monkeypatch, "guarded-second")
+
+
+async def check_grouped_activation(native_link, monkeypatch, sampling):
     peer, _, _, service, target = native_link
-    result, source, baseline = await installed(native_link, monkeypatch)
+    result, source, baseline = await installed(native_link, monkeypatch, sampling=sampling)
     peer.grouped_settings = {
         x["object"]: name for name, x in result["intent"]["compilation"]["new_avs"].items()
     }
@@ -55,7 +63,7 @@ async def test_grouped_activation_requires_receipt_and_recent_healthy_proof(
             first_instance=FIRST,
             prototype_source="built-in",
             layout="ordered-activities",
-            sampling="completed-second",
+            sampling=sampling,
             purpose="control",
             include_identifier_counts=True,
         ),

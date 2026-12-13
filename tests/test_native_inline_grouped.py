@@ -188,7 +188,9 @@ async def trial(service, peer, target, mode, monkeypatch, *, method="registers",
     return rid
 
 
-async def installed(native_link, monkeypatch, *, method="registers", centered=False):
+async def installed(
+    native_link, monkeypatch, *, method="registers", centered=False, sampling="completed-second"
+):
     peer, _, _, service, target = native_link
     observation_peer(peer, "", first_instance=FIRST, allocated_count=1200)
     serve_inputs(peer)
@@ -211,7 +213,7 @@ async def installed(native_link, monkeypatch, *, method="registers", centered=Fa
         operation_id="review-local-grouped-program",
         prototype_source="built-in",
         layout="ordered-activities",
-        sampling="completed-second",
+        sampling=sampling,
         purpose="observe",
         include_identifier_counts=True,
     )
@@ -220,6 +222,7 @@ async def installed(native_link, monkeypatch, *, method="registers", centered=Fa
     command = grouped.GroupedReview(
         **target,
         **source,
+        sampling=sampling,
         first_instance=FIRST,
         operation_id="review-grouped-observation",
         draft_review_sha256=report["review_sha256"],
@@ -258,6 +261,15 @@ async def installed(native_link, monkeypatch, *, method="registers", centered=Fa
     assert not result["pending"]
     assert len(peer.clearance_reads) == previous + added * 2
     assert grouped.reconstruct(service, result["intent"]) == expected
+    intent = result["intent"]
+    fields = intent["grouped_request"]
+    if sampling == "guarded-second":
+        assert fields["sampling"] == sampling
+        altered = {k: v for k, v in fields.items() if k != "sampling"}
+        with pytest.raises(ValueError, match="differs"):
+            grouped.reconstruct(service, {**intent, "grouped_request": altered})
+    else:
+        assert "sampling" not in fields
     with pytest.raises(ValueError, match="differs"):
         grouped.reconstruct(service, {**result["intent"], "payload_sha256": "0" * 64})
     return result, source, baseline
@@ -316,9 +328,20 @@ async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_co
 @pytest.mark.parametrize("model", ["MS-VMA1630-0", "FX-PCV1630-0"])
 @pytest.mark.parametrize("firmware", ["6.2.2.6", "6.2.0.1054"])
 def test_output_independent_layout_on_both_releases(model, firmware):
+    check_output_independent_layout(model, firmware, "completed-second")
+
+
+@pytest.mark.parametrize("model", ["MS-VMA1630-0", "FX-PCV1630-0"])
+@pytest.mark.parametrize("firmware", ["6.2.2.6", "6.2.0.1054"])
+def test_guarded_layout_on_both_releases(model, firmware):
+    check_output_independent_layout(model, firmware, "guarded-second")
+
+
+def check_output_independent_layout(model, firmware, sampling):
     files = joined(model)
     app = restore.merged(files)[1]
     options = SimpleNamespace(
+        sampling=sampling,
         first_instance=FIRST,
         flow_receipt="f" * 32,
         clock_receipt="c" * 32,

@@ -50,7 +50,9 @@ def main():
         help="Defaults to the grouped, parent-first native record order for new reviews.",
     )
     inline.add_argument(
-        "--sampling", choices=("paired", "clock-edge", "completed-second"), default="paired"
+        "--sampling",
+        choices=("paired", "clock-edge", "completed-second", "guarded-second"),
+        default="paired",
     )
     inline.add_argument("--output", type=Path)
     inline.add_argument("--review-sha256")

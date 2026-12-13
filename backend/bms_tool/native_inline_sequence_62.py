@@ -133,6 +133,20 @@ class LegacyInlineSequenceCompiler(CompactInlineSequenceCompiler):
 class EdgeTimedInlineSequenceCompiler(LegacyInlineSequenceCompiler):
     """Sample on changes of a single native countdown and supervise its actual age."""
 
+    def pulse_freshness(self, even, odd, pulses, ages):
+        q = self.arithmetic
+        return q(
+            "and",
+            "Inline recent clock edge",
+            q("and", "Inline alternate edges present", *pulses),
+            q(
+                "ge",
+                "Inline recent rising edge",
+                q("max", "Inline newest pulse remaining", *ages),
+                4,
+            ),
+        )
+
     def sample_tracks(self, phase, clock_ok, flow):
         q = self.arithmetic
         previous = (self.nodes["Inline previous clock second"], 85)
@@ -199,17 +213,7 @@ class EdgeTimedInlineSequenceCompiler(LegacyInlineSequenceCompiler):
                 ("Inline even timer reliable", "Inline odd timer reliable"), ages, strict=True
             )
         ]
-        fresh = q(
-            "and",
-            "Inline recent clock edge",
-            q("and", "Inline alternate edges present", *pulses),
-            q(
-                "ge",
-                "Inline recent rising edge",
-                q("max", "Inline newest pulse remaining", *ages),
-                4,
-            ),
-        )
+        fresh = self.pulse_freshness(even, odd, pulses, ages)
         timing_ok = q(
             "and",
             "Inline continuous time",
@@ -261,3 +265,36 @@ class CompletedSecondInlineCompiler(EdgeTimedInlineSequenceCompiler):
             for index, active in enumerate(self.phase_sectors(phase))
         ]
         return values, even, odd, None
+
+
+class GuardedSecondInlineCompiler(CompletedSecondInlineCompiler):
+    """Prove that neither phase has remained active for two seconds."""
+
+    def pulse_freshness(self, even, odd, pulses, ages):
+        # A five-second pulse can report four on its first tick, then three
+        # before the next phase is evaluated. Do not infer a stalled clock
+        # solely from that intermediate count. Independently time each phase
+        # and reject a two-second hold, even if a pulse still reports three.
+        q = self.arithmetic
+        stalled = q(
+            "or",
+            "Inline clock held for two seconds",
+            self.block(
+                "timer", "Inline even phase held", (513, even), defaults={518: 2, 1080: 2.0}
+            ),
+            self.block("timer", "Inline odd phase held", (513, odd), defaults={518: 2, 1080: 2.0}),
+        )
+        moving = self.block("xor", "Inline phase changing", (7000, stalled), defaults={7001: True})
+        paired = q("and", "Inline alternate edges present", *pulses)
+        recent = q(
+            "ge",
+            "Inline recent rising edge",
+            q("max", "Inline newest pulse remaining", *ages),
+            3,
+        )
+        return q(
+            "and",
+            "Inline recent clock edge",
+            q("and", "Inline paired pulses active", paired, recent),
+            moving,
+        )

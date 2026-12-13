@@ -5,6 +5,13 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [inline reheat draft](docs/native-inline-monitor.md#testing-a-grouped-observation)
+offers separate stall timers when the pulse countdown can update ahead of
+the sampling clock. The method carries through local review, grouped
+observation and valve review. The original method remains available.
+Commissioning still requires a verified restart and a running comparison
+before connecting the valve.
+
 The [30-second observation](docs/native-inline-monitor.md#measuring-time-on-the-controller)
 can read two earlier sample slots when the route crosses clock changes.
 Both the diagnostic and grouped checks retain the same request size and
