@@ -294,7 +294,41 @@ async def test_clock_settling_acquisition_keeps_missed_reads_and_replays(monkeyp
     )
 
 
-async def acquire_at_peer(monkeypatch, mode, *, indication, missed=(), clock_settling=False):
+@pytest.mark.parametrize("during", [3, 22])
+async def test_slow_timestamped_controller_reads_are_replayable(monkeypatch, during):
+    await acquire_at_peer(
+        monkeypatch, "clock-30", indication=False, clock_settling=True, slow=during
+    )
+
+
+def test_long_route_has_a_hard_limit_and_needs_both_witnesses():
+    sample = dict(requested=0, received=5, clock=3, closing_clock=3)
+    with pytest.raises(ValueError, match="Interrupted countdown"):
+        cadence.Cadence().add(sample)
+    plan = cadence.Cadence(controller_time=True)
+    plan.add(sample)
+    with pytest.raises(ValueError, match="Interrupted countdown"):
+        cadence.Cadence(controller_time=True).add({**sample, "received": 5.001})
+    with pytest.raises(ValueError, match="Interrupted countdown"):
+        plan.add(dict(requested=8, received=8.1, clock=55, closing_clock=55))
+
+
+def test_long_routed_read_does_not_hide_a_wide_station_bracket():
+    mode, rows, refs, cells, calibration, evidence, device = capture()
+    last = rows[-1]
+    last["received"] = last["requested"] + 4
+    assert (
+        timing.compare(mode, rows, refs, cells, calibration, evidence, device)["status"]
+        == "matched"
+    )
+    evidence["bounds"][-1][1] += 11
+    with pytest.raises(ValueError, match="brackets are too far apart"):
+        timing.compare(mode, rows, refs, cells, calibration, evidence, device)
+
+
+async def acquire_at_peer(
+    monkeypatch, mode, *, indication, missed=(), clock_settling=False, slow=None
+):
     data = series(mode, 500)
     cells = [f"history-{i}" for i in range(30)]
     signals = {k: [k, 85] for k in data[0] if k not in ("requested", "received")}
@@ -312,7 +346,7 @@ async def acquire_at_peer(monkeypatch, mode, *, indication, missed=(), clock_set
             stamp.now += 4
             stamp.calls += 1
             raise reads.MissingPollReply
-        stamp.now += trip[stamp.calls % len(trip)]
+        stamp.now += 3.5 if stamp.calls == slow else trip[stamp.calls % len(trip)]
         stamp.calls += 1
         read = int(100 * (stamp.now + 0.54 - 0.07))
         second = read // 100

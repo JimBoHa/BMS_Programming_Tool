@@ -235,6 +235,11 @@ class Clock:
             # measured travel time. Actual replies still face both checks.
             origin = (self.high - self.min_offset) / 100
             arrival = 0.80
+            if self.indication and self.pair and self.tick >= 60:
+                # After the first cycle, aim closer to the middle of the
+                # settled interval. Leave room for routing jitter before
+                # the next tick without using any signal values.
+                arrival = 0.65
             if self.indication and not self.pair:
                 # Leave time for a second settled observation. Vary the
                 # request phase so periodic serial delays cannot pin both
@@ -252,7 +257,8 @@ class Clock:
                 at_zero = aim + self.tick + self.previous
                 # Do not wait more than two extra seconds, or aim for an
                 # already elapsed second. Cadence also limits every gap.
-                if earliest - 1 < at_zero <= earliest + 2:
+                pause_budget = 1.2 if self.late and self.indication else 2
+                if earliest - 1 < at_zero <= earliest + pause_budget:
                     self.trying = False
                     return max(cadence.PAUSE, at_zero - self.host_end)
         # After a slow reply the device may have sampled much earlier.
@@ -286,7 +292,15 @@ class Clock:
         ):
             return cadence.PAUSE
         tick = math.ceil(earliest - aim)
-        if self.tick >= 60 and tick % 60 in self.covered and (tick + 1) % 60 not in self.covered:
+        # Preserve time for a delayed response before the next station
+        # timestamp. Do not skip a covered second after a long planned wait.
+        room_to_skip = not (self.late and self.indication) or aim + tick - self.host_end < 0.44
+        if (
+            room_to_skip
+            and self.tick >= 60
+            and tick % 60 in self.covered
+            and (tick + 1) % 60 not in self.covered
+        ):
             tick += 1
         return max(cadence.PAUSE, aim + tick - self.host_end)
 
@@ -315,7 +329,9 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
         or len(evidence["bounds"]) != len(calibration) + len(rows)
     ):
         raise ValueError("Missing, extra or mismatched controller time brackets.")
-    gaps = cadence.validate(calibration, rows, missed=evidence.get("missed_polls"))
+    gaps = cadence.validate(
+        calibration, rows, missed=evidence.get("missed_polls"), controller_time=True
+    )
     clock = Clock(indication=indication or settling)
     measured = []
     later = []
