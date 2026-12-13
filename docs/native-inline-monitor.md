@@ -720,7 +720,7 @@ The response separates three readings in percent.
 
 | Field | Meaning |
 | --- | --- |
-| `demand` | What the existing heating sequence requests before the limits |
+| `demand` | What the heating loop requests before the final cap. This can drop to zero when protection disables the loop. |
 | `proposed_valve` | What the connected limiter sends after airflow and discharge protection |
 | `actual_valve` | The heating output object's present value at the controller |
 
@@ -728,6 +728,17 @@ The operator can see a request for full heat while both commands are zero.
 For example, when the measured mean is below the lockout setting, examine
 `low_flow_with_demand` alongside the command readings. If flow stays above
 the setting throughout the run, this run alone cannot confirm low-flow shutoff.
+
+Set `include_permission_inputs` to true to see why the heating loop stopped.
+The service resolves the original `HTG-EN` and the airflow and temperature
+proofs in this controller's connected application. Check `heat_enable`,
+`flow_proof` and `temperature_proof` alongside `permit` in each sample.
+The `permissions` summary separates disabled heating, single lockouts and
+both protections blocking heat together. A single lockout counts only
+with heating enabled, a filled history, the other proof present and both
+commands settled at zero. Temperature lockout counts require the measured
+temperature to reach the limit. Conflicting permission logic fails the
+comparison. A zero count means the recording did not demonstrate that cause.
 
 The check verifies the program file, identity and restart time at both ends
 of the observation. It records missed replies and starts a new settling

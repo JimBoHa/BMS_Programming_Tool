@@ -1,6 +1,6 @@
 """Compare running valve commands with the connected inline limiter. No commands or transfers."""
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from . import native_inline_grouped_readback as readback
 from . import native_inline_grouped_valve as valve
@@ -9,16 +9,49 @@ from . import native_window_log as log
 from . import native_window_observation as observation
 from .application_store import utc
 from .device_details import DeviceDetailsRequest
-from .moi_identity import seal
+from .moi_identity import MoiIdentity, seal
 from .native_snapshot_restore import Identifier
 from .property_evidence import PropertyEvidence
 
 PROFILE = "native-inline-valve-command/1"
+PERMISSIONS = {"heat_enable", "flow_proof", "temperature_proof"}
 
 
 class ValveObservation(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
+    include_permission_inputs: StrictBool = False
+
+
+def permission_selection(image, graph, ordered):
+    """Use the original root enable and the two proofs from the connected drawing."""
+    app = MoiIdentity(image)
+    added = set(graph["added_objects"])
+    root = graph["new_avs"]["MAX-DA-T"]["ref"].rpartition(".")[0]
+
+    def find(cls, label, *, original=False):
+        matches = []
+        for row in app.records:
+            if row["class_id"] != cls or app.reader.scalar(row, 2390) != label:
+                continue
+            oid = app.reader.scalar(row, 75)
+            parent = (app.reader.scalar(row, 32527) or "").rpartition(".")[0]
+            if (original and parent == root and oid not in added) or (not original and oid in added):
+                matches.append(oid)
+        if len(matches) != 1 or not matches[0]:
+            raise ValueError(f"Missing or ambiguous heating permission signal {label}.")
+        return [matches[0], 85]
+
+    selected = dict(ordered)
+    closing = selected.pop("closing_clock")
+    selected.update(
+        heat_enable=find(530, "HTG-EN", original=True),
+        flow_proof=find(559, "Inline proven average airflow"),
+        temperature_proof=find(559, "Inline valid discharge permit"),
+    )
+    if len({oid for oid, _ in selected.values()}) != len(selected):
+        raise ValueError("Heating permission signals must have distinct sources.")
+    return {**selected, "closing_clock": closing}
 
 
 def reviewed(native, options):
@@ -58,11 +91,51 @@ def reviewed(native, options):
         or graph["selectors"]["actual_valve"] != [graph["points"]["valve"], 85]
     ):
         raise ValueError("The connected valve no longer uses the reviewed signals.")
+    if options.include_permission_inputs:
+        ordered = permission_selection(image, source["compilation"], ordered)
     return record, source, ordered
 
 
+def permission_evidence(rows, settled, pending):
+    """Count isolated lockouts only with the original enable still on."""
+    evidence = {
+        "heating_disabled": 0,
+        "flow_lockout": 0,
+        "temperature_lockout": 0,
+        "combined_lockout": 0,
+        "inconsistent_reads": [],
+    }
+    for i in sorted(settled + pending):
+        row = rows[i]
+        enabled, flow, temp = row["heat_enable"], row["flow_proof"], row["temperature_proof"]
+        if (
+            row["permit"] != (enabled and flow and temp)
+            or flow != (row["ready"] and row["mean"] >= row["threshold"])
+            or (temp and row["duct"] >= row["limit"])
+        ):
+            evidence["inconsistent_reads"].append(i)
+        elif i in pending:
+            # Permit logic is checked immediately. Wait for the output scan
+            # before counting proof of an actual shutdown.
+            continue
+        elif not enabled:
+            evidence["heating_disabled"] += 1
+        elif not row["ready"] or row["actual_valve"] > 0.1 or row["proposed_valve"] > 0.01:
+            continue
+        elif not flow and not temp:
+            evidence["combined_lockout"] += 1
+        elif not flow:
+            evidence["flow_lockout"] += 1
+        elif not temp and row["duct"] >= row["limit"]:
+            evidence["temperature_lockout"] += 1
+    return evidence
+
+
 def compare(rows, selectors, missed):
-    """Report upstream demand, limiter output and the output object's present value separately."""
+    """Separate loop demand, limiter output and the output object's present value."""
+    permissions = PERMISSIONS.intersection(selectors)
+    if permissions and permissions != PERMISSIONS:
+        raise ValueError("The complete set of heating permission inputs is required.")
     protection = readback.compare_control(rows, selectors, missed=missed, connected=True)
     gaps = reads.gaps(rows, missed, 160)
     settled = []
@@ -93,14 +166,16 @@ def compare(rows, selectors, missed):
         settled.append(index)
         if abs(row["actual_valve"] - desired) > 0.1:
             wrong.append(index)
+    checks = permission_evidence(rows, settled, pending) if permissions else None
     status = protection["status"]
-    if wrong:
+    if wrong or (checks and checks["inconsistent_reads"]):
         status = "mismatch"
     elif status == "matched" and (unsettled or len(settled) < 30 or protection["unfilled_reads"]):
         status = "inconclusive"
     return {
         "status": status,
         "protection": protection,
+        **({"permissions": checks} if checks else {}),
         "settled_reads": len(settled),
         "changing_reads": changing,
         "settling_reads": pending,

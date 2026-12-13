@@ -257,6 +257,31 @@ async def check_receipt(
                 if getattr(tick, "connected_valve", False):
                     current["actual_valve"] = current["proposed_valve"]
                 lookups = keys["control"]
+                if getattr(tick, "permission_inputs", False):
+                    lookups = dict(lookups)
+                    last = lookups.pop("closing_clock")
+                    for key, label in (
+                        ("heat_enable", "HTG-EN"),
+                        ("flow_proof", "Inline proven average airflow"),
+                        ("temperature_proof", "Inline valid discharge permit"),
+                    ):
+                        oid, = [
+                            actual.reader.scalar(row, 75)
+                            for row in actual.records
+                            if actual.reader.scalar(row, 2390) == label
+                            and (
+                                actual.reader.scalar(row, 75) == "binary-value,21"
+                                if key == "heat_enable"
+                                else row["class_id"] == 559
+                            )
+                        ]
+                        lookups[key] = [oid, 85]
+                    lookups["closing_clock"] = last
+                    current.update(
+                        heat_enable=True,
+                        flow_proof=current["mean"] >= current["threshold"],
+                        temperature_proof=current["duct"] < current["limit"],
+                    )
             else:
                 second = int(tick.now)
                 current = dict(readings[second * 2])
@@ -280,7 +305,9 @@ async def check_receipt(
                 ]
                 value = (
                     Boolean(current[key])
-                    if key in ("ready", "permit", "odd")
+                    if key in ("ready", "permit", "odd", "temperature_proof", "flow_proof")
+                    else Enumerated(int(current[key]))
+                    if key == "heat_enable"
                     else Real(current[key])
                 )
                 attrs = [
