@@ -394,6 +394,8 @@ The [installed counter check](docs/native-application-transfer.md#save-the-exist
 also covers an acknowledged inline program or retained application on that
 profile. A second capture, a verified pre-transfer saved value and exact
 same-value confirmation can preserve the new installation without a restart.
+The installed counter review can opt into one replacement read per backup
+for a lost file reply. A saved-value change still invalidates that review.
 
 The native editing prerequisite integration combines the supported local Real-default
 file-copy editor (`FMT-SIGNAL-DEFAULT-COPY-001`) with explicit backup/readback
