@@ -254,6 +254,8 @@ async def check_receipt(
                 if control_begin is None:
                     control_begin = tick.now
                 current = limits(tick.now - control_begin)
+                if getattr(tick, "connected_valve", False):
+                    current["actual_valve"] = current["proposed_valve"]
                 lookups = keys["control"]
             else:
                 second = int(tick.now)

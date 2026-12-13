@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [running valve command check](docs/native-inline-monitor.md#checking-the-running-heating-valve-command)
+reports upstream heat demand, the limited command and the controller output
+separately after a verified grouped valve connection. It records gaps and
+unconfirmed transitions and leaves physical movement for field testing.
+
 [Grouped transfer checks](docs/native-inline-monitor.md#recovering-a-preflight-read)
 can repeat an unanswered station or priority read before a download.
 The tool records recovered reads and keeps the original checks for a

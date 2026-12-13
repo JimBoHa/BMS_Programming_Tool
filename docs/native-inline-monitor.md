@@ -708,6 +708,37 @@ and a fresh backup of the running observation.
    receipt keeps `runtime_valve_response_verified` false because file integrity
    and an operating controller do not prove actuator movement.
 
+### Checking the running heating valve command
+
+After the grouped **valve connection** has a verified receipt, POST the
+controller target, that `receipt_id` and a new `operation_id` to
+`inline-sequence/grouped/valve/observe`. An observation-only receipt cannot
+be used here. Check the same station, its active program and its command
+priorities before using an observation to investigate performance.
+
+The response separates three readings in percent.
+
+| Field | Meaning |
+| --- | --- |
+| `demand` | What the existing heating sequence requests before the limits |
+| `proposed_valve` | What the connected limiter sends after airflow and discharge protection |
+| `actual_valve` | The heating output object's present value at the controller |
+
+The operator can see a request for full heat while both commands are zero.
+For example, when the measured mean is below the lockout setting, examine
+`low_flow_with_demand` alongside the command readings. If flow stays above
+the setting throughout the run, this run alone cannot confirm low-flow shutoff.
+
+The check verifies the program file, identity and restart time at both ends
+of the observation. It records missed replies and starts a new settling
+interval after a communication gap. A steady limiter output gets two seconds
+to reach the output object. A difference above 0.1 percentage point after
+settling is reported with the row index. A match requires the existing
+protection checks, a filled history and at least 30 settled readings.
+Changing and settling readings stay in the record. This read-only request
+neither commands the valve nor modifies the transfer receipt. A matching
+output value cannot establish valve travel, hot water flow or heat delivery.
+
 ## Reviewing the inline reheat sequence offline
 
 The full reheat program is an engineering draft for matching 6.2 applications.
