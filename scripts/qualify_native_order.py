@@ -30,6 +30,8 @@ BACKEND = [
     "native_execution_order",
     "native_default_batch_result_match",
     "native_backup_records",
+    "native_backup_failures",
+    "native_backup_reads",
     "native_applications",
     "native_application_api",
     "native_order_capabilities",
@@ -77,7 +79,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1014
+BACKEND_CASES = 1032
 BROWSER_CASES = 544
 PREFILL_CASES = 6
 

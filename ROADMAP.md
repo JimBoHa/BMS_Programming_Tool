@@ -254,7 +254,9 @@ an explicit export/import workflow; this does not complete wider scheduling.
 now guards fields newly materialized by native transfers. Unknown or mismatched
 application types retain their original snapshots and block transfer review.
 [Backup failure diagnostics](docs/native-backup-failures.md) retain both a failed
-File read and unconfirmed cleanup without retrying either operation.
+File read and unconfirmed cleanup. Standalone captures can opt into bounded
+recovery of unanswered metadata reads and one file block. State commands
+are always sent at most once.
 [Legacy actuator state verification](docs/native-legacy-actuator-state.md)
 separates one version-scoped changing saved counter from fixed configuration and
 shows both values in existing receipts. Exact application bytes and all other
