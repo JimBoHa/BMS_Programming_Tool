@@ -228,6 +228,13 @@ to an acknowledged inline installation or retained application restore.
    its matching confirmation. The plan reports `identity_read_seconds`.
    A longer configured wait stays in force. The option issues no retries
    and leaves the overall operation limit and write timeouts unchanged.
+   Set `recover_missing_counter_reply=true` on the installed review to repeat
+   an unanswered identity or counter property once. Review and confirmation
+   each allow two extra property reads shared by their checks before and
+   after the backup. Inspect `counter_read_recovery.attempts` in the plan
+   and dispatch event for the property and outcome. Rejections, uncertain
+   routes and changed health or history still stop the checkpoint. This
+   option leaves the file-read allowance and the single write unchanged.
 3. POST the one-use token, review digest and a new operation ID to
    `/api/bacnet/controller/native-application/installed/elapsed/apply` with
    `same_elapsed_seconds_confirmed=true`. The service checks the full backup
