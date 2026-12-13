@@ -424,6 +424,28 @@ error. If late readings are too sparse, the result remains inconclusive
 even when every standard check passes. This option changes read timing
 only. It cannot change the program or establish physical valve behavior.
 
+#### Checking a clock value during a scan
+
+For a `clock-30` diagnostic that publishes its average after the countdown,
+use `"clock_settling": true`, `"method": "controller-time"` and
+`"centered_registers": true`. Leave `late_samples` and `airflow_indication`
+off. The normal comparison and the stricter two-pass option remain available.
+
+The `clock-settling/1` report requires all 60 positions, a same-second pair,
+a rollover and the full register check using only readings taken at least
+450 ms into a controller second. Every average in that set must match
+exactly. The report retains the 150 ms comparison under `standard_replay`.
+An early reading can still show the exact preceding second’s computed
+average. The tool lists it in `early_previous_mean_reads` only when the
+entire time estimate is before 450 ms. Such a reading contributes no
+coverage to the settled check. Other disagreements remain failures.
+
+The tool records unanswered reads and retries them within the existing
+request budget. A disagreement between device time and the countdown can
+span up to five seconds across the observation. The tool excludes the
+sample that forces a realignment. This check observes a diagnostic clock.
+Use the separate airflow and valve checks to assess actual operation.
+
 On both the diagnostic and grouped observation paths, controller-time
 mode allows four seconds for each standard identity or operating-state
 property at the beginning and end of the check. This applies to the

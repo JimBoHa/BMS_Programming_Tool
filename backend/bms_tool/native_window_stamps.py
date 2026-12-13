@@ -13,6 +13,7 @@ from . import native_window_registers as registers
 
 PROFILE = "controller-window-time/1"
 INDICATION = "airflow-indication/1"
+CLOCK_SETTLING = "clock-settling/1"
 MAX_DIFFERENCE = 500  # BACnet hundredths, inclusive. Only local time vs countdown.
 DAY = 24 * 3600 * 100
 LOCAL_TIME = 57
@@ -66,6 +67,15 @@ def prepare(options, mode):
     """Validate the layout before starting an attempt or opening a device connection."""
     late = getattr(options, "late_samples", False)
     indication = getattr(options, "airflow_indication", False)
+    settling = getattr(options, "clock_settling", False)
+    if settling and (
+        mode != "clock-30"
+        or options.method != "controller-time"
+        or not options.centered_registers
+        or indication
+        or late
+    ):
+        raise ValueError("Clock settling requires centered controller-time clock reads alone.")
     if indication and (
         mode != "airflow-30"
         or options.method != "controller-time"
@@ -83,13 +93,21 @@ def prepare(options, mode):
         raise ValueError("Centered reads require 30 registers and controller timing.")
     if options.method == "controller-time":
         return begin(
-            options.device, centered=options.centered_registers, late=late, indication=indication
+            options.device,
+            centered=options.centered_registers,
+            late=late,
+            indication=indication,
+            clock_settling=settling,
         )
     return None
 
 
-def begin(device, *, centered=False, late=False, indication=False):
+def begin(device, *, centered=False, late=False, indication=False, clock_settling=False):
     evidence = {"profile": PROFILE, "device": device, "bounds": []}
+    if clock_settling:
+        if not centered or late or indication:
+            raise ValueError("Clock settling requires centered reads alone.")
+        evidence["profile"] = CLOCK_SETTLING
     if indication:
         if not centered or late:
             raise ValueError("The airflow indication requires centered reads alone.")
@@ -217,6 +235,11 @@ class Clock:
             # measured travel time. Actual replies still face both checks.
             origin = (self.high - self.min_offset) / 100
             arrival = 0.80
+            if self.indication and not self.pair:
+                # Leave time for a second settled observation. Vary the
+                # request phase so periodic serial delays cannot pin both
+                # requests to opposite sides of every second boundary.
+                arrival = (0.54, 0.63, 0.72, 0.80)[self.tick % 4]
         aim = origin + arrival - min(1.15, max(0.15, travel))
         # On a slow route the same pair of positions can be skipped every
         # minute. Try to observe zero and follow promptly with a separate
@@ -278,12 +301,14 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
     if late:
         keys.add("late_check")
     indication = isinstance(evidence, dict) and evidence.get("profile") == INDICATION
-    if indication and evidence.get("missed_polls"):
+    settling = isinstance(evidence, dict) and evidence.get("profile") == CLOCK_SETTLING
+    if (indication or settling) and evidence.get("missed_polls"):
         keys.add("missed_polls")
     if (
         not isinstance(evidence, dict)
         or set(evidence) != keys
-        or evidence["profile"] not in (PROFILE, INDICATION)
+        or evidence["profile"] not in (PROFILE, INDICATION, CLOCK_SETTLING)
+        or (settling and (mode != "clock-30" or not centered or late))
         or (indication and (mode != "airflow-30" or not centered or late))
         or evidence["device"] != device
         or not isinstance(evidence["bounds"], list)
@@ -291,16 +316,19 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
     ):
         raise ValueError("Missing, extra or mismatched controller time brackets.")
     gaps = cadence.validate(calibration, rows, missed=evidence.get("missed_polls"))
-    clock = Clock(indication=indication)
+    clock = Clock(indication=indication or settling)
     measured = []
     later = []
+    early = []
     for i, (row, times) in enumerate(zip(calibration + rows, evidence["bounds"], strict=True)):
         aligning = i < len(calibration)
         stable = clock.add(row, times, calibration=aligning, recovered=i in gaps)
         if not aligning:
             measured.append(stable)
-            if late:
-                later.append(clock.stable(row, LATE))
+            if late or settling:
+                later.append(stable and clock.stable(row, LATE))
+            if settling and stable and clock.elapsed - clock.tick * 100 - clock.low < LATE:
+                early.append(i - len(calibration))
     checked = registers.compare(
         mode,
         rows,
@@ -313,7 +341,35 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
     )
     if gaps:
         checked["missed_polls"] = len(evidence["missed_polls"])
-    if indication:
+    if settling:
+        # Select frames exclusively by their controller timestamps. The second
+        # replay has to prove every phase, slot, rollover and mean on its own.
+        # The earlier pass remains a veto except for exactly the previous
+        # deterministic mean before the settling boundary.
+        standard = checked
+        checked = registers.compare(
+            mode,
+            rows,
+            selectors,
+            slots,
+            device_frames=later,
+            centered=True,
+            poll_gaps={i - len(calibration) for i in gaps if i >= len(calibration)},
+        )
+        held = []
+        for index in early:
+            row = rows[index]
+            phase = registers.countdown(row["clock"])
+            prior = math.fsum((phase + j) % 60 for j in range(2, 32)) / 30
+            if row["mean"] == prior:
+                held.append(index)
+        if standard["errors"] != ({"mean": len(held)} if held else {}):
+            checked["status"] = "mismatch"
+            checked["errors"]["early_disagreement"] = 1
+        checked.update(standard_replay=standard, early_previous_mean_reads=held)
+        if gaps:
+            checked["missed_polls"] = len(evidence["missed_polls"])
+    if indication or settling:
         checked.update(
             max_countdown_difference_hundredths=clock.difference,
             allowed_countdown_difference_hundredths=MAX_DIFFERENCE,
@@ -330,7 +386,7 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
     return {
         **checked,
         "time_source": evidence["profile"],
-        "settling_hundredths": SETTLE,
+        "settling_hundredths": LATE if settling else SETTLE,
         "long_host_reads": sum(r["received"] - r["requested"] >= 1 for r in rows),
         "max_device_span_hundredths": max((b - a) % DAY for a, b in evidence["bounds"]),
     }
