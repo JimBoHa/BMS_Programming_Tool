@@ -3,6 +3,7 @@
 import pytest
 from bms_tool import native_inline_draft as draft
 from bms_tool import native_inline_grouped_valve as valve
+from bms_tool import native_inline_valve_observation as running
 from bms_tool import native_snapshot_restore as restore
 from bms_tool.moi_identity import MoiIdentity
 
@@ -124,6 +125,25 @@ async def check_grouped_activation(native_link, monkeypatch, sampling):
             valve.reconstruct(service, {**receipt["intent"], "payload_sha256": "0" * 64})
         with pytest.raises(ValueError, match="latest grouped"):
             valve.binding(service, use, result["intent"]["identity"])
+        if sampling == "alternating-pulses":
+            mark = len(peer.events)
+            tick.connected_valve = True
+            request = running.ValveObservation(
+                **target, operation_id="live-valve-command", receipt_id=receipt["intent"]["id"]
+            )
+            with pytest.raises(ValueError, match="connection receipt"):
+                running.reviewed(
+                    service, request.model_copy(update={"receipt_id": result["intent"]["id"]})
+                )
+            recorded = await running.observe(service, request)
+            outcome = recorded["comparison"]
+            assert recorded["read_only"] and not recorded["authorizes_transfer"]
+            assert outcome["status"] == "matched", outcome
+            assert outcome["settled_reads"] >= 30
+            assert not outcome["physical_position_verified"]
+            assert not any(item[0] == "state" for item in peer.events[mark:])
+            assert receipt == service.storage.receipt(receipt["intent"]["id"])
+            assert peer.files[3] == expected
 
     await check_receipt(peer, service, target, monkeypatch, result, after_proof=activate)
     assert restore.merged(peer.files)[1].data == MoiIdentity(expected).data

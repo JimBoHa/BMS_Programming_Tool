@@ -369,7 +369,7 @@ async def identity(native, session, intent):
     return str(stamp)
 
 
-async def control_trace(native, session, selection, *, missed=None):
+async def control_trace(native, session, selection, *, missed=None, assess=compare_control):
     rows = []
     start = time.monotonic()
     for i in range(160):
@@ -394,7 +394,7 @@ async def control_trace(native, session, selection, *, missed=None):
         if (
             (i + 1) % 20 == 0
             and received >= 40
-            and compare_control(rows, selection, missed=missed)["status"] != "inconclusive"
+            and assess(rows, selection, missed=missed)["status"] != "inconclusive"
         ):
             break
         await asyncio.sleep(max(0.15, 0.65 - (received - requested)))
