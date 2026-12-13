@@ -2599,6 +2599,7 @@ def native_application_router(service):
         NativeBackupLifecycle,
     )
     from .native_monitor_return import ReturnApply, ReturnReview, apply_return, review_return
+    from .native_startup_clock import inspect_clock
 
     router = APIRouter(prefix="/api/bacnet/controller/native-application")
 
@@ -2674,6 +2675,10 @@ def native_application_router(service):
     @router.get("/status")
     def status():
         return service.status()
+
+    @router.post("/startup-clock/inspect")
+    async def check_startup_clock(body: NativeCapture):
+        return await inspect_clock(service, body)
 
     @router.post("/credentials")
     async def credentials(body: NativeCredentials):
