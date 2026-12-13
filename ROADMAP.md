@@ -8,6 +8,8 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 [Elapsed-counter inspection](docs/native-application-transfer.md#brief-interruptions-during-the-counter-check)
 can repeat an unanswered property read during verification and record the
 interruption without repeating a backup or clearing a storage discrepancy.
+An installed counter review can also request bounded recovery for its
+preflight property reads. The plan and dispatch event record the attempts.
 
 GitHub is the authoritative implementation baseline, including its newer field
 work and controller-centered interface. Future work starts from current `main`,

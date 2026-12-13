@@ -122,7 +122,10 @@ class ApplicationFiles:
             and expected is ReadPropertyACK
             and before_send is None
             and request.propertyArrayIndex is None
-            and int(request.propertyIdentifier) in (33, 75, 77, 81, 103, 112)
+            # Identity, health, priority array and elapsed history of the
+            # single binary point selected by counter_reads.
+            and int(request.propertyIdentifier)
+            in (15, 16, 33, 36, 75, 77, 81, 85, 87, 103, 111, 112, 114, 115)
             and session.get("elapsed_probe_property")
             == (str(request.objectIdentifier), int(request.propertyIdentifier))
         )
