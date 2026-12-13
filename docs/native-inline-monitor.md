@@ -304,6 +304,35 @@ result. A later incomplete or unsuccessful observation supersedes an earlier
 pass. The review for a grouped observation still requires successful returns
 to the original application.
 
+### Timing reads between countdown changes
+
+If a read catches the countdown changing before downstream arithmetic has
+finished, select `"method": "aligned"` on the monitor or grouped observation.
+The service first makes 18 requests for just the two clock readings and
+their quality. The two responses may arrive as separate objects or as four
+ordered properties on one object. Each needs its own value and quality.
+The service uses the request and reply times to estimate the start of
+each second. It initially aims 100 milliseconds into the estimated second.
+On a slow route a request can consume most of a second. If a reply takes
+600 milliseconds or more, the service varies the timing of the remaining
+clock reads to estimate when a new countdown value becomes available. It
+can move a request earlier to leave time for a second independent reading.
+After a cycle it can wait one more second to reach a missing clock position.
+These decisions depend only on clocks and timestamps.
+
+Once it observes a pair in the same second, the service aims 270 milliseconds
+into the estimated second. Every request leaves at least 150 milliseconds
+after the previous response. The same 480-request and seven-minute limits
+include alignment. Grouped valve observations use their existing timing.
+
+The service stores the clock brackets in `clock_alignment`. They count
+toward elapsed-time checks only. The same register comparison checks all
+subsequent responses, including any incorrect sample or mean. If the route
+cannot provide a repeated sample or all clock positions, the result remains
+inconclusive. An inconsistent clock or an interruption invalidates the
+observation. Timing changes cannot establish physical airflow or correct
+an error in the controller logic.
+
 ## Testing a grouped observation
 
 Use the native application API for this separate commissioning step. The

@@ -125,7 +125,7 @@ async def capture(service, target, mode):
     }
 
 
-async def trial(service, peer, target, mode, monkeypatch):
+async def trial(service, peer, target, mode, monkeypatch, *, method="registers"):
     source = await capture(service, target, mode)
     baseline = restore.merged(peer.files)[0]
     image, graph = compile_monitor(peer.files, FIRST, window_probe=mode, compact_window=True)
@@ -169,10 +169,11 @@ async def trial(service, peer, target, mode, monkeypatch):
         extended = await check.observe(
             service,
             check.ObserveWindow(
-                **target, operation_id="registers-" + mode, receipt_id=rid, method="registers"
+                **target, operation_id="registers-" + mode, receipt_id=rid, method=method
             ),
         )
         assert extended["comparison"]["status"] == "matched", extended["comparison"]
+        assert ("clock_alignment" in extended) is (method == "aligned")
         assert extended["comparison"]["register_positions"] == 30
         assert extended["comparison"]["cross_checks"] >= 30
         assert extended["read_only"] and extended["authorizes_transfer"] is False
@@ -181,7 +182,7 @@ async def trial(service, peer, target, mode, monkeypatch):
     return rid
 
 
-async def installed(native_link, monkeypatch):
+async def installed(native_link, monkeypatch, *, method="registers"):
     peer, _, _, service, target = native_link
     observation_peer(peer, "", first_instance=FIRST, allocated_count=1200)
     serve_inputs(peer)
@@ -189,8 +190,8 @@ async def installed(native_link, monkeypatch):
     peer.budget[863] = 210000
     peer.files = joined()
     collect_before_restore(service, monkeypatch)
-    clock = await trial(service, peer, target, "clock-30", monkeypatch)
-    flow = await trial(service, peer, target, "airflow-30", monkeypatch)
+    clock = await trial(service, peer, target, "clock-30", monkeypatch, method=method)
+    flow = await trial(service, peer, target, "airflow-30", monkeypatch, method=method)
     baseline = restore.merged(peer.files)[0]
     source = await capture(service, target, "grouped")
     options = draft.RetainedDraft(
@@ -252,15 +253,16 @@ async def installed(native_link, monkeypatch):
     return result, source, baseline
 
 
+@pytest.mark.parametrize("method", ["registers", "aligned"])
 async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_controls(
-    native_link, monkeypatch
+    native_link, monkeypatch, method
 ):
     from .test_native_inline_grouped_readback import check_receipt
 
     peer, _, _, service, target = native_link
-    result, source, baseline = await installed(native_link, monkeypatch)
+    result, source, baseline = await installed(native_link, monkeypatch, method=method)
 
-    await check_receipt(peer, service, target, monkeypatch, result)
+    await check_receipt(peer, service, target, monkeypatch, result, method=method)
     await original(service, peer, target, "grouped", source, baseline)
 
 
