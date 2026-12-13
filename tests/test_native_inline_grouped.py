@@ -1,6 +1,7 @@
 """Exercise two distinct diagnostic applications, return, and a separate output-free trial."""
 
 import gc
+from copy import deepcopy
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -115,6 +116,7 @@ async def original(service, peer, target, mode, source, image):
     )
     assert returned["result"]["status"] == "verified", returned["result"]
     assert peer.files[3] == image
+    return returned
 
 
 async def capture(service, target, mode):
@@ -323,6 +325,104 @@ async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_co
         assert (f"verify-monitor-{side}-sampling", extended) in observed
         assert (f"verify-grouped-{side}-sampling", extended) in observed
     await original(service, peer, target, "grouped", source, baseline)
+
+
+async def test_review_new_timing_after_verifying_the_exact_grouped_return(native_link, monkeypatch):
+    peer, _, _, service, target = native_link
+    trial_result, source, baseline = await installed(native_link, monkeypatch)
+    observed = trial_result["intent"]
+    returned = await original(service, peer, target, "grouped", source, baseline)
+    undo = returned["intent"]
+    fresh = await capture(service, target, "revised")
+    old = observed["grouped_request"]
+    local = draft.RetainedDraft(
+        **target,
+        **fresh,
+        first_instance=FIRST,
+        operation_id="revised-local",
+        prototype_source="built-in",
+        layout="ordered-activities",
+        sampling="guarded-second",
+        purpose="observe",
+        include_identifier_counts=True,
+    )
+    expected, review = draft.from_captures(service, local)
+    peer.decode_image(expected)
+    request = grouped.GroupedReview(
+        **target,
+        **fresh,
+        first_instance=FIRST,
+        operation_id="revised-grouped",
+        sampling="guarded-second",
+        draft_review_sha256=review["review_sha256"],
+        clock_receipt=old["clock_receipt"],
+        flow_receipt=old["flow_receipt"],
+        prior_observation_receipt=observed["id"],
+        prior_return_receipt=undo["id"],
+    )
+    changes = [
+        {"prior_observation_receipt": None, "prior_return_receipt": None},
+        {"prior_observation_receipt": None},
+        {"prior_return_receipt": None},
+        {"prior_observation_receipt": undo["id"]},
+        {"prior_return_receipt": observed["id"]},
+        {"flow_receipt": old["clock_receipt"]},
+        {"sampling": "completed-second"},
+    ]
+    mark = len(peer.events)
+    for change in changes:
+        with pytest.raises(ValueError, match="most recent|prior observation"):
+            proof.history(
+                service, request.model_copy(update=change), observed["identity"], peer.files
+            )
+    with pytest.raises(ValueError, match="prior observation"):
+        proof.history(service, request.model_copy(update=source), observed["identity"], peer.files)
+    history_rows = service.storage.receipts(include_events=False)
+    assert len(history_rows) == 6
+    for index, part, changed, expected_error in (
+        (0, "intent", {"connector_config": {}}, "prior observation"),
+        (1, "intent", {"target": {"address": "different-station"}}, "verification"),
+        (1, "intent", {"change_kind": "application-restore"}, "verification"),
+        (0, "result", {"operational": False}, "verification"),
+        (0, "result", {"preservation": {}}, "independent readback"),
+        (1, "result", {"preservation": {}}, "independent readback"),
+        (1, "result", {"observed_at": "2000-01-01T00:00:00+00:00"}, "prior observation"),
+    ):
+        rows = deepcopy(history_rows)
+        rows[index][part].update(changed)
+        with monkeypatch.context() as local:
+            local.setattr(service.storage, "receipts", lambda rows=rows, **kw: rows)
+            with pytest.raises(ValueError, match=expected_error):
+                proof.history(service, request, observed["identity"], peer.files)
+    plan = await grouped.review(service, request)
+    history = plan["compilation"]["sampling_proof"]
+    assert history["recovered_observation"]["monitor_receipt"] == observed["id"]
+    assert history["recovered_observation"]["recovery_receipt"] == undo["id"]
+    assert proof.recovery_matches(SimpleNamespace(), observed["compilation"]["sampling_proof"])
+    assert not proof.recovery_matches(SimpleNamespace(), history)
+    assert not proof.recovery_matches(request, observed["compilation"]["sampling_proof"])
+    assert not plan["compilation"]["controls_outputs"]
+    with pytest.raises(ValueError, match="verification"):
+        with monkeypatch.context() as local:
+            rows = deepcopy(history_rows)
+            rows[0]["pending"] = True
+            local.setattr(service.storage, "receipts", lambda **kw: rows)
+            grouped.fresh_compile(service, plan, peer.files)
+    assert ("state", "start-restore") not in peer.events[mark:]
+    options = grouped.GroupedApply(
+        operation_id="transfer-revised-timing",
+        token=plan["token"],
+        review_sha256=plan["review_sha256"],
+        application_transfer_confirmed=True,
+        grouped_observation_confirmed=True,
+    )
+    applied = await service.apply_reviewed(options, default_edit=False, inline_kind=grouped.KIND)
+    assert applied["result"]["status"] == "verified"
+    assert not applied["pending"] and peer.files[3] == expected
+    assert grouped.reconstruct(service, applied["intent"]) == expected
+    assert applied["result"]["preservation"]["existing_control_connections_preserved"]
+    assert not applied["result"]["preservation"]["runtime_sampling_verified"]
+    await original(service, peer, target, "revised", fresh, baseline)
 
 
 @pytest.mark.parametrize("model", ["MS-VMA1630-0", "FX-PCV1630-0"])

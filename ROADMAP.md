@@ -12,6 +12,12 @@ observation and valve review. The original method remains available.
 Commissioning still requires a verified restart and a running comparison
 before connecting the valve.
 
+The [review after a verified return](docs/native-inline-monitor.md#reviewing-a-timing-change-after-a-verified-return)
+can reuse both recent sampling trials for a new observation with separate
+stall timers. It requires the original output connections, exact recovery
+and a new controller backup. Any new timing method still needs a fresh
+runtime comparison.
+
 The [30-second observation](docs/native-inline-monitor.md#measuring-time-on-the-controller)
 can read two earlier sample slots when the route crosses clock changes.
 Both the diagnostic and grouped checks retain the same request size and
