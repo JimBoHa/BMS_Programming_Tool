@@ -398,6 +398,10 @@ The installed counter review can opt into one replacement read per backup
 for a lost file reply. A saved-value change still invalidates that review.
 It can separately allow a longer response time for identity reads of the
 selected Device. Other stations and subsequent operations retain their defaults.
+The [flow offset check](docs/native-application-transfer.md#flow-offset-check)
+can distinguish a new controller-calculated airflow offset from an
+unexpected change during elapsed counter verification. It requires an
+independent live match and preserves the original byte checks.
 
 The native editing prerequisite integration combines the supported local Real-default
 file-copy editor (`FMT-SIGNAL-DEFAULT-COPY-001`) with explicit backup/readback

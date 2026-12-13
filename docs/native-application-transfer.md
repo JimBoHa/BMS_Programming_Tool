@@ -180,8 +180,10 @@ on each device.
    argument. It never writes Present Value, requests a reset or transfers an
    application.
 3. Inspect the acknowledgement and verification separately. The service checks
-   the running counter, state history and new files. Only the four saved seconds
-   bytes and their checksum may change. A missing response, rejection or storage
+   the running counter, state history and new files. Of the original bytes,
+   only the four saved seconds bytes and their checksum may change. The
+   [flow offset check](#flow-offset-check) covers an entry the controller
+   adds during verification. A missing response, rejection or storage
    discrepancy calls for readback and investigation. Never repeat the write.
    Retain the pre-transfer backup and receipt even if the counter later matches.
 
@@ -218,10 +220,26 @@ to an acknowledged inline installation or retained application restore.
    `/api/bacnet/controller/native-application/installed/elapsed/apply` with
    `same_elapsed_seconds_confirmed=true`. The service checks the full backup
    again and reserves one write on the original receipt.
-4. Check the fresh files, history and operational status. Only the four
-   elapsed-time bytes and their checksum may change. A verified result
+4. Check the fresh files, history and operational status. Of the original
+   bytes, only the four elapsed-time bytes and their checksum may change. A verified result
    preserves the installed application and the original receipt history.
    An inconclusive result requires readback. Do not repeat the write.
+
+### Flow offset check
+
+While the tool verifies a saved elapsed counter, a controller can store
+its calculated airflow zero offset for the first time. In either counter
+workflow BMS Studio can accept one new Flow Primitive **Autocalibrate
+Offset** entry. This is a readback check. It sends no calibration command.
+
+The application and existing directory must match byte for byte. The
+added selector must resolve to the original class 570 flow object and
+property 3506. Its new four-byte Real and checksum must follow the
+existing values. The saved offset must agree with an independent live
+read of that object in the same verification. Inspect `runtime_calibration`
+for the live reading. If the value differs, a read is incomplete or
+another setting changed, retain the captures for review. Never repeat a
+counter write on the strength of a missing acknowledgement.
 
 ## Backup and verification effects
 

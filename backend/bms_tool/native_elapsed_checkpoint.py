@@ -14,6 +14,8 @@ from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, Object
 from pydantic import Field, StrictBool
 
 from . import native_monitor_return as recovery
+from . import native_runtime_calibration as calibration
+from .application_preservation import runtime_parameter_changes
 from .application_store import utc
 from .device_details import DeviceDetailsRequest
 from .instance_method import IDENTITY_FIELDS
@@ -448,7 +450,7 @@ async def apply(native, request, *, installed=False):
                     raise ValueError("The binary state history changed during verification.")
                 if observed.get("status") == ("verified" if installed else "recovered_original"):
                     _, post = recovery.captured(native, intent, observed["verification_capture_id"])
-                    confirm_saved(old, post, counter)
+                    confirm_saved(old, post, counter, live=observed.get("runtime_calibration"))
                 elif observed.get("status") != "unknown":
                     raise ValueError("Unexpected return status. Check the receipt.")
             except (ValueError, TimeoutError, OSError) as exc:
@@ -461,10 +463,68 @@ async def apply(native, request, *, installed=False):
             return native.storage.resolve(rid, observed)
 
 
-def confirm_saved(old, post, counter):
-    """Permit exactly the four elapsed seconds bytes and their checksum in dynamic storage."""
-    if old[3] != post[3] or old[11] != post[11] or len(old[12]) != len(post[12]):
+def _appended_offset(old, post, live):
+    """Recognize one new calculated offset only when the complete live read agrees."""
+    row = post[11][len(old[11]) :]
+    if (
+        not post[11].startswith(old[11])
+        or len(row) != 16
+        or row[:2] != b"\x00\x10"
+        or int.from_bytes(row[6:8], "big") != 3506
+        or row[8:10] != b"\x6f\x04"
+        or int.from_bytes(row[10:12], "big") != 570
+        or int.from_bytes(row[12:14], "big") != len(old[12])
+        or len(post[12]) != len(old[12]) + 5
+    ):
         raise ValueError("The application or saved parameter layout changed.")
+    # Parse all three original files as captured. Check duplicate selectors,
+    # exact storage coverage, types and checksums before interpreting any value.
+    observed = MoiIdentity(post[3])
+    saved = ParameterApplication(post[3], post[11], post[12])
+    summary, counters, calculated = runtime_parameter_changes(observed, saved)
+    oid = int.from_bytes(row[2:6], "big")
+    instance = oid & 4194303
+    obj = str(ObjectIdentifier((oid >> 22, instance)))
+    candidates = calibration.candidates(post[3])
+    selected = [field for field in candidates if field["object"] == obj]
+    if (
+        not isinstance(live, dict)
+        or live.get("profile") != calibration.PROFILE
+        or live.get("complete") is not True
+        or live.get("read_only") is not True
+        or live.get("field_writes") is not False
+        or not isinstance(live.get("fields"), list)
+        or len(live["fields"]) != live.get("total")
+        or len(live["fields"]) != len(candidates)
+        or len(selected) != 1
+        or counters
+        or len(summary["changed_parameters"]) != 1
+        or len(calculated) != 1
+    ):
+        raise ValueError("Incomplete evidence for a new calculated flow offset.")
+    value = calculated[0]
+    for expected, measured in zip(candidates, live["fields"], strict=True):
+        if (
+            not isinstance(measured, dict)
+            or measured.get("status") != "ok"
+            or any(measured.get(k) != v for k, v in expected.items())
+        ):
+            raise ValueError("Live flow offset identity differs from the application.")
+        if expected["object"] == obj and (
+            (value["class"], value["instance"], value["property"]) != (570, instance, 3506)
+            or value["application_value"] != expected["application_value"]
+            or type(measured.get("live_value")) is not float
+            or measured["live_value"] != value["current_saved_value"]
+        ):
+            raise ValueError("Live and saved flow offsets differ.")
+
+
+def confirm_saved(old, post, counter, *, live=None):
+    """Every original byte outside the elapsed field and its checksum must match."""
+    if old[3] != post[3]:
+        raise ValueError("The application or saved parameter layout changed.")
+    if old[11] != post[11] or len(old[12]) != len(post[12]):
+        _appended_offset(old, post, live)
     change, _ = recovery.discrepancy(old)
     before = MoiIdentity(old[3])
     ref = (change["class"] << 22) | change["instance"]
@@ -486,7 +546,7 @@ def confirm_saved(old, post, counter):
     pos = elapsed_location(old, change, counter["object"])
     if (
         old[12][:pos] != post[12][:pos]
-        or old[12][pos + 5 :] != post[12][pos + 5 :]
+        or old[12][pos + 5 :] != post[12][pos + 5 : len(old[12])]
         or post[12][pos : pos + 4] != counter["seconds"].to_bytes(4, "big")
     ):
         raise ValueError("The saved configuration did not change only at the elapsed selector.")
