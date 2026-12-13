@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from . import native_inline_activation as activation
 from . import native_inline_monitor_transfer as monitor
@@ -26,6 +26,17 @@ class ObserveWindow(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
     method: Literal["direct", "registers", "aligned", "controller-time"] = "direct"
+    recover_missing_file_reply: StrictBool = False
+
+
+async def compare_file(native, session, intent, limit, recovery, *, grouped=False):
+    """Compare File 3 to the accepted receipt with a single operation-wide allowance."""
+    options = {} if recovery is None else {"recovery": recovery}
+    stored = await native.files.read(session, 3, chunk=min(limit - 64, 384), **options)
+    if sha(MoiIdentity(stored).data) != intent["native_payload_sha256"]:
+        if grouped:
+            raise ValueError("Running program does not match the grouped receipt.")
+        raise ValueError("The installed monitor no longer matches this receipt.")
 
 
 def selected(native, options):
@@ -224,9 +235,8 @@ async def observe(native, options):
                 raise ValueError("Unsupported application read size.")
             if extended and limit < 480:
                 raise ValueError("The extended read requires a full sampling response.")
-            stored = await native.files.read(session, 3, chunk=min(limit - 64, 384))
-            if sha(MoiIdentity(stored).data) != intent["native_payload_sha256"]:
-                raise ValueError("The installed monitor no longer matches this receipt.")
+            recovery = [] if options.recover_missing_file_reply else None
+            await compare_file(native, session, intent, limit, recovery)
             native.phase("observe-sampling-window")
             started = utc()
             if extended:
@@ -275,6 +285,8 @@ async def observe(native, options):
                 evidence["clock_alignment"] = calibration
             if timing is not None:
                 evidence["controller_time"] = timing
+            if recovery is not None:
+                evidence["file_read_recovery"] = recovery
             proof = {**evidence, "evidence_sha256": seal(evidence)}
             history.finish(native.storage, attempt, proof)
             return proof

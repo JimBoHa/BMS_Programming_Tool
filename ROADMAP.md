@@ -5,6 +5,10 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+Both [read-only inline observations](docs/native-inline-monitor.md#measuring-time-on-the-controller)
+can retry one missing File 3 reply when explicitly requested. The receipt
+records the extra read. The grouped checks share the same allowance.
+
 The [inline sampling check](docs/native-inline-monitor.md#measuring-time-on-the-controller)
 now distinguishes station verification timeouts from gaps in the measurements.
 Controller-time reads bound the wait for the selected station's identity

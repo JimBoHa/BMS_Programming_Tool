@@ -17,6 +17,7 @@ from bms_tool import native_inline_grouped_readback as run
 from bms_tool import native_window_log as log
 from bms_tool import native_window_observation as sampler
 
+from .test_native_observation_file import lose_file_reply
 from .test_native_window_evidence import series, timed_items, timed_peer
 from .test_native_window_registers import history
 
@@ -124,7 +125,11 @@ async def check_receipt(
     original = peer.files.copy()
     keys = run.selection(original[3], intent["compilation"])
     opts = run.GroupedReadback(
-        **target, receipt_id=intent["id"], operation_id="read-grouped-evidence", method=method
+        **target,
+        receipt_id=intent["id"],
+        operation_id="read-grouped-evidence",
+        method=method,
+        recover_missing_file_reply=method == "controller-time",
     )
     with pytest.raises(ValueError, match="this station"):
         run.reviewed(service, opts.model_copy(update={"device": "device,303"}))
@@ -199,8 +204,27 @@ async def check_receipt(
         local.setattr(peer, "do_ReadPropertyMultipleRequest", MethodType(multiple, peer))
         local.setattr(run, "time", sampler.time)
         local.setattr(run, "asyncio", sampler.asyncio)
+        starts = []
+        ordinary = peer.do_AtomicReadFileRequest
+
+        async def ignore_closing_read(packet):
+            if packet.accessMethod.streamAccess.fileStartPosition == 0:
+                starts.append(packet.apduInvokeID)
+                if len(starts) == 2:
+                    return await lose_file_reply(peer, local, ordinary, packet)
+            return await ordinary(packet)
+
+        if method == "controller-time":
+            local.setattr(peer, "do_AtomicReadFileRequest", ignore_closing_read)
         gc.collect()
         proof = await run.observe(service, opts)
+        if method == "controller-time":
+            (event,) = proof["file_read_recovery"]
+            assert not peer.asap.serverTransactions
+            assert len(starts) == 3 and event["verified"] and event["offset"] == 0
+            assert starts[1:] == [event["original_invoke_id"], event["additional_invoke_id"]]
+        else:
+            assert "file_read_recovery" not in proof
         assert ("clock_alignment" in proof) is (method in ("aligned", "controller-time"))
         assert ("controller_time" in proof) is (method == "controller-time")
         assert proof["comparison"]["status"] == "matched", proof["comparison"]
