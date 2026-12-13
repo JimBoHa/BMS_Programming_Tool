@@ -212,14 +212,17 @@ class Clock:
         # A periodic route can return every countdown position but never
         # return twice in one second. After a full minute, alternate the
         # usual targeting with a minimum pause until a real pair arrives.
-        # Reserve the end of the minute for any outstanding rollover.
+        # When alternation also locks onto the route's cycle, vary the
+        # spacing again. Keep one targeted request in seven and preserve
+        # the usual pause after every read. Reserve the end of the minute
+        # for any outstanding rollover.
         if (
             focus
             and not self.late
             and not self.pair
             and self.tick >= 75
             and travel >= 0.60
-            and len(self.durations) % 2
+            and len(self.durations) % (2 if self.tick < 150 else 7)
             and (self.rolled_over or self.previous not in (0, 1, 2, 3))
         ):
             return cadence.PAUSE

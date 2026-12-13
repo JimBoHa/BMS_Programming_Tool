@@ -379,9 +379,14 @@ On a slow route the centered reader may see every countdown value once
 without ever getting two separate replies in the same second. If this
 continues for 75 countdown seconds and the recent median round trip is
 at least 600 milliseconds, the reader alternates targeted reads with a
-short pause of 150 milliseconds. It returns to its usual timing when it
-measures a repeat. The late sampling option retains its own timing. A
-planned repeat never counts as evidence.
+short pause of 150 milliseconds. If the reader still lacks a repeat
+after 150 countdown seconds, it uses the minimum pause after six of
+every seven reads outside the reserved rollover interval. This helps
+when alternating pauses always miss the link's quickest reply. The
+reader still waits for each reply and uses the same time and request
+limits. It returns to its usual timing when it measures a repeat.
+The late sampling option retains its own timing. A planned repeat
+never counts as evidence.
 
 The device must bracket a read within 100 milliseconds. The service waits
 for evidence of at least 150 milliseconds since the latest possible tick
