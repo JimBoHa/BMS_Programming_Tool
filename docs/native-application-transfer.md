@@ -196,12 +196,13 @@ to an acknowledged inline installation or retained application restore.
 1. Read the pending receipt back. Compare independent captures against the
    same receipt and reconstructed application. Confirm a single affected
    elapsed-time property, the same positive pre-transfer saved value and an
-   inactive, healthy, uncommanded binary value. A returned original uses the
+   inactive, healthy binary value. Check its priority array before review.
+   A returned original uses the
    separate clock-return procedure above.
 2. POST the same target, receipt ID and new operation ID to
    `/api/bacnet/controller/native-application/installed/elapsed/review`.
    Check that `image` is `installed`. Confirm the exact point, seconds and
-   history in the preview. A command or reset invalidates it.
+   history in the preview. A changed command or reset invalidates it.
    If the route occasionally loses a file reply, optionally include
    `recover_missing_file_reply=true` in this review. It permits one extra
    read of the same file and offset per backup during review, preflight
@@ -223,6 +224,22 @@ to an acknowledged inline installation or retained application restore.
    elapsed-time bytes and their checksum may change. A verified result
    preserves the installed application and the original receipt history.
    An inconclusive result requires readback. Do not repeat the write.
+
+### Verify an existing inactive priority during an elapsed-time review
+
+Both elapsed-time reviews normally require all 16 priority slots to be
+empty. When the only entry is an existing Enumerated zero in slot 16,
+confirm the point is inactive and that the entry should stay in place.
+Set `verify_inactive_priority_16=true` in the review only. This option
+requires that exact entry. It rejects an empty array, additional entries,
+a different value or data type, and an active binary point.
+
+Look for `history.inactive_priority_16` with type `enumerated` and value
+`0`. The service checks the same priority state before and after each
+backup and after the elapsed-time write. A change before dispatch stops
+the operation. A change after dispatch keeps the receipt pending for
+inspection. The only write remains the existing elapsed seconds. The
+tool never releases, issues or restores a priority command in this workflow.
 
 ## Backup and verification effects
 

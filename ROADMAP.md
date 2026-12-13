@@ -9,6 +9,9 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 supports both the FX-PCV1630-0 and MS-VMA1630-0 on 6.2.2.6. Repeated
 matching captures, inactive state and an unchanged command history are
 required before saving the existing seconds on either model.
+An [inactive priority check](docs/native-application-transfer.md#verify-an-existing-inactive-priority-during-an-elapsed-time-review)
+can also verify that an existing inactive command remains in slot 16
+throughout the operation. The default still requires an empty array.
 
 GitHub is the authoritative implementation baseline, including its newer field
 work and controller-centered interface. Future work starts from current `main`,

@@ -41,6 +41,14 @@ def attach(peer):
         priorities = [PriorityValue(null=()) for _ in range(16)]
         if self.case == "priority":
             priorities[14] = PriorityValue(enumerated=1)
+        if self.case in ("neutral", "other", "neutral-dropped", "active-16", "wrong-type"):
+            priorities[15] = PriorityValue(enumerated=int(self.case == "active-16"))
+            if self.case == "other":
+                priorities[11] = PriorityValue(enumerated=0)
+            if self.case == "neutral-dropped" and self.counters:
+                priorities[15] = PriorityValue(null=())
+            if self.case == "wrong-type":
+                priorities[15] = PriorityValue(unsigned=0)
         changed = self.case == "history" and self.counters
         stamp = DateTime(date=(125, 1, 6, 1), time=(12, 0, 1 if changed else 0, 0))
         value = {
@@ -239,6 +247,62 @@ async def test_installed_counter_can_recover_one_missing_read(native_link, monke
             assert len(set(calls)) == 2
         else:
             assert log["attempts"] == []
+
+
+@pytest.mark.parametrize("returned", [False, True])
+async def test_verify_inactive_priority_16_never_commands_a_value(native_link, returned):
+    peer, _, _, service, target = native_link
+    if returned:
+        service, peer, query = await setup(native_link, model="MS-VMA1630-0")
+    else:
+        options, _, _ = await pending_clock(native_link, model="MS-VMA1630-0")
+        attach(peer)
+        query = checkpoint.InstalledReview(
+            **target, receipt_id=options.receipt_id, operation_id="verify-inactive-counter"
+        )
+    original = service.storage.receipt(query.receipt_id)
+    peer.case = "neutral"
+    with pytest.raises(ValueError, match="command"):
+        await checkpoint.review(service, query)
+    query = query.model_copy(update={"verify_inactive_priority_16": True})
+    for condition in ("ok", "priority", "other", "active-16", "wrong-type", "active"):
+        peer.case = condition
+        with pytest.raises(ValueError, match="priority|inactive"):
+            await checkpoint.review(service, query)
+    peer.case = "neutral"
+    first = await checkpoint.review(service, query)
+    assert first["history"]["inactive_priority_16"] == {"type": "enumerated", "value": 0}
+    peer.case = "ok"
+    with pytest.raises(ValueError, match="priority"):
+        await checkpoint.apply(service, confirm(first), installed=not returned)
+    assert not peer.counters and service.storage.receipt(query.receipt_id) == original
+    peer.case = "neutral"
+    plan = await checkpoint.review(service, query)
+    result = await checkpoint.apply(service, confirm(plan), installed=not returned)
+    assert not result["pending"]
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+    assert result["latest_readback"]["status"] == ("recovered_original" if returned else "verified")
+
+
+async def test_verify_inactive_priority_16_retains_uncertain_change(native_link):
+    service, peer, query = await setup(native_link, model="MS-VMA1630-0")
+    peer.case = "neutral-dropped"
+    query = query.model_copy(update={"verify_inactive_priority_16": True})
+    plan = await checkpoint.review(service, query)
+    result = await checkpoint.apply(service, confirm(plan))
+    assert result["pending"] and result["events"][-1]["stage"] == "elapsed-checkpoint-review-required"
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+    with pytest.raises(ValueError):
+        await checkpoint.review(service, query)
+    assert len(peer.counters) == 1
+
+
+def test_verify_inactive_priority_16_needs_explicit_boolean():
+    for cls in (checkpoint.InstalledReview, checkpoint.CheckpointReview):
+        assert cls.model_fields["verify_inactive_priority_16"].default is False
+        with pytest.raises(ValueError, match="verify_inactive_priority_16"):
+            cls.model_validate({"verify_inactive_priority_16": 1})
+    assert "verify_inactive_priority_16" not in checkpoint.CheckpointApply.model_fields
 
 
 def test_only_installed_review_admits_a_strict_read_option():
