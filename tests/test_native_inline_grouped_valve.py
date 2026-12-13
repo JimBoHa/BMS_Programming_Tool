@@ -142,14 +142,21 @@ async def check_grouped_activation(native_link, monkeypatch, sampling):
             assert outcome["settled_reads"] >= 30
             assert not outcome["physical_position_verified"]
             assert "permissions" not in outcome
+            assert "network_inputs" not in recorded
             tick.permission_inputs = True
             detail = await running.observe(
                 service,
                 request.model_copy(
-                    update={"operation_id": "heating-permissions", "include_permission_inputs": True}
+                    update={
+                        "operation_id": "heating-permissions",
+                        "include_permission_inputs": True,
+                        "include_network_inputs": True,
+                    }
                 ),
             )
             assert detail["comparison"]["status"] == "matched"
+            assert detail["network_inputs"]["status"] == "not-coordinated"
+            assert detail["network_inputs"]["read_only"] and not detail["network_inputs"]["inputs"]
             assert not detail["comparison"]["permissions"]["inconsistent_reads"]
             assert detail["selectors"]["heat_enable"] == ["binary-value,21", 85]
             assert list(detail["selectors"])[-1] == "closing_clock"

@@ -4,6 +4,7 @@ from pydantic import Field, StrictBool
 
 from . import native_inline_grouped_readback as readback
 from . import native_inline_grouped_valve as valve
+from . import native_inline_handoff as handoff
 from . import native_observation_reads as reads
 from . import native_window_log as log
 from . import native_window_observation as observation
@@ -21,6 +22,7 @@ class ValveObservation(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
     include_permission_inputs: StrictBool = False
+    include_network_inputs: StrictBool = False
 
 
 def permission_selection(image, graph, ordered):
@@ -222,6 +224,11 @@ async def observe(native, options):
                 native, session, selection, missed=missed, assess=compare
             )
             finished = utc()
+            if options.include_network_inputs:
+                native.phase("check-valve-network-inputs")
+                inputs = await handoff.observe_grouped_inputs(
+                    native, session, intent, "valve_request"
+                )
             native.phase("verify-valve-after-observation")
             await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
             if await station() != restart or native.storage.receipt(intent["id"]) != record:
@@ -245,6 +252,8 @@ async def observe(native, options):
             "missed_control_polls": missed,
             "comparison": compare(rows, selection, missed),
         }
+        if options.include_network_inputs:
+            evidence["network_inputs"] = inputs
         proof = {**evidence, "evidence_sha256": seal(evidence)}
         log.finish(native.storage, attempt, proof)
         return proof

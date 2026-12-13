@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [grouped schedule and mode check](docs/native-inline-monitor.md#checking-the-schedule-and-mode-after-restart)
+reads the priorities selected during transfer on both the observation
+and connected valve programs. It distinguishes a missing command from its
+local fallback even when both produce the same value.
+
 The [running valve command check](docs/native-inline-monitor.md#checking-the-running-heating-valve-command)
 reports upstream heat demand, the limited command and the controller output
 separately after a verified grouped valve connection. It records gaps and

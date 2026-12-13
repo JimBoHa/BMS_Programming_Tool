@@ -11,6 +11,7 @@ from pydantic import Field, StrictBool
 
 from . import native_inline_activation as signals
 from . import native_inline_grouped as grouped
+from . import native_inline_handoff as handoff
 from . import native_inline_monitor_transfer as monitor
 from . import native_observation_reads as reads
 from . import native_window_cadence as cadence
@@ -36,6 +37,7 @@ class GroupedReadback(DeviceDetailsRequest):
     late_samples: StrictBool = False
     airflow_indication: StrictBool = False
     verify_timer_durations: StrictBool = False
+    include_network_inputs: StrictBool = False
 
 
 def reviewed(native, options):
@@ -459,6 +461,11 @@ async def observe(native, options):
                 native.phase("check-timer-durations-after-sampling")
                 final = await read_durations(native, session, timers)
             finished = utc()
+            if options.include_network_inputs:
+                native.phase("check-grouped-network-inputs")
+                inputs = await handoff.observe_grouped_inputs(
+                    native, session, intent, "grouped_request"
+                )
             native.phase("compare-grouped-after-sampling")
             await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
             native.phase("verify-grouped-after-sampling")
@@ -494,6 +501,8 @@ async def observe(native, options):
                 control_misses=missed,
             ),
         }
+        if options.include_network_inputs:
+            evidence["network_inputs"] = inputs
         if missed:
             evidence["missed_control_polls"] = missed
         if timers:
