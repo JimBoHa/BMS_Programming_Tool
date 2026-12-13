@@ -3,6 +3,7 @@
 import copy
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
 from pydantic import Field, StrictBool
@@ -42,6 +43,7 @@ class ValveReview(DeviceDetailsRequest):
     control_draft_sha256: restore.Hash
     scheduled_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
     auto_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
+    routed_valve_reads: StrictBool = False
 
 
 class ValveApply(StrictModel):
@@ -54,6 +56,8 @@ class ValveApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if not options.routed_valve_reads:
+        exclude.add("routed_valve_reads")
     if options.local_unoccupied_module is None:
         exclude.add("local_unoccupied_module")
     return {"valve_request": options.model_dump(exclude=exclude)}
@@ -283,6 +287,7 @@ def compile_valve(native, options, identity, files, *, history=None):
         "new_avs": graph["new_avs"],
         "identifier_counts": identifiers,
         "selectors": readback.selection(observation, base)["control"],
+        **({"routed_valve_reads": True} if options.routed_valve_reads else {}),
     }
 
 
@@ -305,10 +310,17 @@ async def guard(native, session, identity, compilation):
     await shadow.confirm_absence(native, session, compilation["added_objects"])
     selection = compilation["selectors"]
     misses = []
-    rows = await readback.control_trace(native, session, selection, missed=misses)
-    confirmation = readback.compare_control(rows, selection, missed=misses)
+    routed = compilation.get("routed_valve_reads") is True
+    assess = partial(readback.compare_control, routed=True) if routed else readback.compare_control
+    rows = await readback.control_trace(native, session, selection, missed=misses, assess=assess)
+    confirmation = assess(rows, selection, missed=misses)
     if confirmation["status"] != "matched" or confirmation["unfilled_reads"]:
-        raise ValueError("Confirm a complete healthy operating window and matching valve response.")
+        reasons = ", ".join(sorted(confirmation["errors"])) or confirmation["status"]
+        raise ValueError(
+            "Confirm a complete healthy operating window and matching valve response. "
+            f"Stable readings {confirmation['stable_reads']}, unfilled readings "
+            f"{confirmation['unfilled_reads']}, result {reasons}."
+        )
     current = await grouped.budget(native, session, identity, compilation)
     if any(current[k] != budget[k] for k in ("allocator", "maximum", "allocated")):
         raise ValueError("The live allocation changed during the controller review.")
@@ -322,6 +334,14 @@ async def guard(native, session, identity, compilation):
     return {
         "capacity": current,
         "response": confirmation,
+        **(
+            {
+                "routed_valve_reads": True,
+                "longest_poll_seconds": max(row["received"] - row["requested"] for row in rows),
+            }
+            if routed
+            else {}
+        ),
         "confirmed_absent": 1,
         "last_restore_time": evidence["last_restore_time"],
         **({"missed_control_polls": misses} if misses else {}),

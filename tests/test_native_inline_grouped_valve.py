@@ -52,7 +52,11 @@ async def test_alternating_pulses_observation_activation_and_recovery(native_lin
     await check_grouped_activation(native_link, monkeypatch, "alternating-pulses")
 
 
-async def check_grouped_activation(native_link, monkeypatch, sampling):
+async def test_routed_valve_review_apply_and_recovery(native_link, monkeypatch):
+    await check_grouped_activation(native_link, monkeypatch, "alternating-pulses", routed=True)
+
+
+async def check_grouped_activation(native_link, monkeypatch, sampling, *, routed=False):
     peer, _, _, service, target = native_link
     result, source, baseline = await installed(native_link, monkeypatch, sampling=sampling)
     peer.grouped_settings = {
@@ -79,6 +83,7 @@ async def check_grouped_activation(native_link, monkeypatch, sampling):
         **target,
         **source2,
         operation_id="valve-test-review",
+        routed_valve_reads=routed,
         observation_receipt_id=result["intent"]["id"],
         observation_sha256="0" * 64,
         control_draft_sha256=review["review_sha256"],
@@ -101,6 +106,13 @@ async def check_grouped_activation(native_link, monkeypatch, sampling):
             await valve.review(service, use)
         peer.changed_priority = False
         plan = await valve.review(service, use)
+        for part in ("compilation", "live_review", "valve_request"):
+            if routed:
+                assert plan[part]["routed_valve_reads"] is True
+            else:
+                assert "routed_valve_reads" not in plan[part]
+        if routed:
+            assert 0 < plan["live_review"]["longest_poll_seconds"] <= 5
         assert (
             plan["compilation"]["controls_outputs"] and plan["live_review"]["confirmed_absent"] == 1
         )
@@ -118,6 +130,7 @@ async def check_grouped_activation(native_link, monkeypatch, sampling):
             "result"
         ]
         assert receipt["result"]["preservation"]["controls_outputs"]
+        assert receipt["intent"]["valve_request"] == plan["valve_request"]
         assert not receipt["result"]["preservation"]["runtime_valve_response_verified"]
         assert MoiIdentity(peer.files[3]).data == MoiIdentity(expected).data
         assert valve.reconstruct(service, receipt["intent"]) == peer.files[3]
