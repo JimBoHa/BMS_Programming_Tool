@@ -150,14 +150,24 @@ async def sample(native, session, compilation):
     ]
     req = ReadPropertyMultipleRequest(listOfReadAccessSpecs=requests)
     ack = await native.files.exchange(session, req, ReadPropertyMultipleACK)
-    rows = ack.listOfReadAccessResults
+    rows = [(str(r.objectIdentifier), r.listOfResults) for r in ack.listOfReadAccessResults]
+    # Some responders group adjacent reads of the same object. Only split
+    # two complete clock pairs. Both responses still need independent
+    # attribute, array-index, type, framing and reliability checks below.
+    if (
+        list(selectors) == ["clock", "closing_clock"]
+        and selectors["clock"] == selectors["closing_clock"]
+        and len(rows) == 1
+        and len(rows[0][1]) == 4
+    ):
+        key, fields = rows[0]
+        rows = [(key, fields[:2]), (key, fields[2:])]
     if len(rows) != len(selectors):
         raise ValueError("Incomplete running sequence observations.")
     out = {}
-    for (name, (oid, pid)), row in zip(selectors.items(), rows, strict=True):
-        fields = row.listOfResults
+    for (name, (oid, pid)), (key, fields) in zip(selectors.items(), rows, strict=True):
         if (
-            str(row.objectIdentifier) != oid
+            key != oid
             or len(fields) != 2
             or [int(i.propertyIdentifier) for i in fields] != [pid, 103]
             or any(

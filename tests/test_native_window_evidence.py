@@ -147,7 +147,9 @@ def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge", registers=(
         tick.polls += 1
         results = []
         selected = dict(selectors)
-        if registers:
+        if len(request.listOfReadAccessSpecs) == 2:
+            selected = {k: selectors[k] for k in ("clock", "closing_clock")}
+        elif registers:
             last = selected.pop("closing_clock")
             for access in request.listOfReadAccessSpecs[len(selected) : -1]:
                 key = str(access.objectIdentifier)
@@ -178,6 +180,10 @@ def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge", registers=(
             results.append(
                 ReadAccessResult(objectIdentifier=access.objectIdentifier, listOfResults=entries)
             )
+        if len(request.listOfReadAccessSpecs) == 2:
+            assert results[0].objectIdentifier == results[1].objectIdentifier
+            results[0].listOfResults.extend(results[1].listOfResults)
+            results.pop()
         await self.response(
             ReadPropertyMultipleACK(context=request, listOfReadAccessResults=results)
         )

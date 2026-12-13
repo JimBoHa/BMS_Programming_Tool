@@ -471,6 +471,10 @@ verified returns on the same program. It preserves existing valve connections.
 The optional retained-register read can verify individual completed samples
 when a slow network prevents observing every second directly. It requires
 the same controller, an exact running drawing and a complete observed window.
+Optional clock alignment schedules those reads between countdown changes.
+It adjusts request timing on slow links to sample missed clock positions.
+It uses the same comparison for sampling monitors and the airflow history
+in grouped observations. The service retains the timing brackets for replay.
 Full-window and grouped observation reviews can overlap two independent
 identifier reads. Each identifier still needs its own verified response during
 review and again before transfer.

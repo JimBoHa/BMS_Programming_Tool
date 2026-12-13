@@ -8,6 +8,7 @@ from pydantic import Field
 
 from . import native_inline_activation as activation
 from . import native_inline_monitor_transfer as monitor
+from . import native_window_cadence as cadence
 from . import native_window_log as history
 from . import native_window_registers as retained
 from .application_store import utc
@@ -21,7 +22,7 @@ from .property_evidence import PropertyEvidence
 class ObserveWindow(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
-    method: Literal["direct", "registers"] = "direct"
+    method: Literal["direct", "registers", "aligned"] = "direct"
 
 
 def selected(native, options):
@@ -101,24 +102,48 @@ async def trace(native, session, selectors):
     return observations
 
 
-async def trace_registers(native, session, mode, selectors, registers):
+async def trace_registers(native, session, mode, selectors, registers, *, calibration=None):
     start = time.monotonic()
     observations = []
     hint = None
+    plan = cadence.Cadence() if calibration is not None else None
     for i in range(retained.MAX_REQUESTS):
-        lookup = retained.request(selectors, registers, hint)
+        aligning = plan is not None and i < cadence.CALIBRATION
+        lookup = (
+            {k: selectors[k] for k in ("clock", "closing_clock")}
+            if aligning
+            else retained.request(selectors, registers, hint)
+        )
         requested = time.monotonic() - start
         if requested >= retained.MAX_SECONDS:
             break
         values = await activation.sample(native, session, {"selectors": lookup})
         received = time.monotonic() - start
-        observations.append({"requested": requested, "received": received, **values})
+        row = {"requested": requested, "received": received, **values}
+        if plan is not None:
+            plan.add(row, calibrating=aligning)
+        if aligning:
+            calibration.append(row)
+            delay = (
+                plan.delay(allow_pair=False)
+                if len(calibration) == cadence.CALIBRATION
+                else plan.calibrate(received - requested)
+            )
+            await asyncio.sleep(delay)
+            continue
+        observations.append(row)
         hint = retained.countdown(values["closing_clock"])
-        if (i + 1) % 20 == 0 and received >= 65:
+        if len(observations) % 20 == 0 and received >= 65:
             outcome = retained.compare(mode, observations, selectors, registers)
             if outcome["status"] != "inconclusive":
                 break
-        await asyncio.sleep(max(0.15, 0.65 - (received - requested)))
+        await asyncio.sleep(
+            plan.delay(allow_pair=True)
+            if plan is not None
+            else max(0.15, 0.65 - (received - requested))
+        )
+    if plan is not None:
+        cadence.validate(calibration, observations)
     return observations
 
 
@@ -128,7 +153,8 @@ async def observe(native, options):
         intent = selected(native, options)
         selectors = selection(intent["compilation"])
         mode = intent["compilation"]["window_probe"]["mode"]
-        extended = options.method == "registers"
+        extended = options.method in ("registers", "aligned")
+        calibration = [] if options.method == "aligned" else None
         registers = retained.slots(intent["compilation"]) if extended else None
         attempt = history.begin(native.storage, intent["id"])
         async with native.path._path(options) as session:
@@ -148,7 +174,9 @@ async def observe(native, options):
             native.phase("observe-sampling-window")
             started = utc()
             if extended:
-                rows = await trace_registers(native, session, mode, selectors, registers)
+                rows = await trace_registers(
+                    native, session, mode, selectors, registers, calibration=calibration
+                )
             else:
                 rows = await trace(native, session, selectors)
             if await identity(native, session, intent) != restart:
@@ -175,6 +203,8 @@ async def observe(native, options):
             }
             if extended:
                 evidence["registers"] = registers
+            if calibration is not None:
+                evidence["clock_alignment"] = calibration
             proof = {**evidence, "evidence_sha256": seal(evidence)}
             history.finish(native.storage, attempt, proof)
             return proof

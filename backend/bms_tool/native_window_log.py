@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
+from . import native_window_cadence as cadence
 from . import native_window_registers as retained
 from .application_store import PROFILE, checked, encoded, evidence, identifier, utc
 from .moi_identity import seal
@@ -100,6 +101,8 @@ def latest(storage, intent, selectors):
         registers = retained.slots(intent["compilation"])
         if check.get("registers") != registers:
             raise ValueError("The retained register addresses have changed.")
+        if "clock_alignment" in check:
+            cadence.validate(check["clock_alignment"], check["observations"])
         computed = retained.compare(mode, check["observations"], selectors, registers)
     else:
         computed = compare_trace(mode, check["observations"])

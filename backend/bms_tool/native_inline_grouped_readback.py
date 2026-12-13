@@ -5,12 +5,14 @@ import math
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from pydantic import Field
 
 from . import native_inline_activation as signals
 from . import native_inline_grouped as grouped
 from . import native_inline_monitor_transfer as monitor
+from . import native_window_cadence as cadence
 from . import native_window_log as log
 from . import native_window_observation as observation
 from . import native_window_registers as registers
@@ -26,6 +28,7 @@ PROFILE = "native-grouped-readback/1"
 class GroupedReadback(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
+    method: Literal["registers", "aligned"] = "registers"
 
 
 def reviewed(native, options):
@@ -294,8 +297,14 @@ async def observe(native, options):
             await same_program()
             started = utc()
             native.phase("observe-sampling-window")
+            calibration = [] if options.method == "aligned" else None
             window = await observation.trace_registers(
-                native, session, "airflow-30", selectors["window"], selectors["registers"]
+                native,
+                session,
+                "airflow-30",
+                selectors["window"],
+                selectors["registers"],
+                calibration=calibration,
             )
             native.phase("observe-proposed-valve")
             control = await control_trace(native, session, selectors["control"])
@@ -324,6 +333,8 @@ async def observe(native, options):
             "control": control,
             "comparison": compare(selectors, window, control),
         }
+        if calibration is not None:
+            evidence["clock_alignment"] = calibration
         proof = {**evidence, "evidence_sha256": seal(evidence)}
         log.finish(native.storage, attempt, proof)
         return proof
@@ -364,4 +375,6 @@ def latest(native, intent, image):
         or compare(selectors, proof["window"], proof["control"]) != proof["comparison"]
     ):
         raise ValueError("The latest grouped observation is incomplete, inconsistent or expired.")
+    if "clock_alignment" in proof:
+        cadence.validate(proof["clock_alignment"], proof["window"])
     return proof

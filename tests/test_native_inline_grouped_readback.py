@@ -117,12 +117,14 @@ def test_invalid_signals_never_verify():
             run.compare_control(rows, limits(0))
 
 
-async def check_receipt(peer, service, target, monkeypatch, result, *, after_proof=None):
+async def check_receipt(
+    peer, service, target, monkeypatch, result, *, after_proof=None, method="registers"
+):
     intent = result["intent"]
     original = peer.files.copy()
     keys = run.selection(original[3], intent["compilation"])
     opts = run.GroupedReadback(
-        **target, receipt_id=intent["id"], operation_id="read-grouped-evidence"
+        **target, receipt_id=intent["id"], operation_id="read-grouped-evidence", method=method
     )
     with pytest.raises(ValueError, match="this station"):
         run.reviewed(service, opts.model_copy(update={"device": "device,303"}))
@@ -152,6 +154,8 @@ async def check_receipt(peer, service, target, monkeypatch, result, *, after_pro
                 second = int(tick.now)
                 current = dict(readings[second * 2])
                 lookups = dict(keys["window"])
+                if len(items) == 2:
+                    lookups = {k: lookups[k] for k in ("clock", "closing_clock")}
                 last = lookups.pop("closing_clock")
                 for item in items[len(lookups) : -1]:
                     key = str(item.objectIdentifier)
@@ -193,6 +197,7 @@ async def check_receipt(peer, service, target, monkeypatch, result, *, after_pro
         local.setattr(run, "asyncio", sampler.asyncio)
         gc.collect()
         proof = await run.observe(service, opts)
+        assert ("clock_alignment" in proof) is (method == "aligned")
         assert proof["comparison"]["status"] == "matched", proof["comparison"]
         assert (
             proof["read_only"]
