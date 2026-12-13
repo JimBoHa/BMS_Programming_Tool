@@ -100,6 +100,26 @@ def stream_request(file_id, offset, chunk):
     )
 
 
+def _guard_dispatch(deadline, before_send):
+    """Exclude only synchronous, local pre-dispatch work from the I/O watchdog."""
+    if before_send is None:
+        return None
+
+    def prepare(packet):
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        limit = deadline.when()
+        if deadline.expired() or limit is None or start >= limit:
+            raise TimeoutError("The file exchange expired before dispatch.")
+        before_send(packet)
+        # confirmed_exchange starts its response clock after this callback.
+        # Preserve time already spent on asynchronous setup, and leave the
+        # enclosing operation deadline, cancellation and APDU timeout alone.
+        deadline.reschedule(limit + (loop.time() - start))
+
+    return prepare
+
+
 class ApplicationFiles:
     def __init__(self, path, *, writable_files, timeout=4, gap=0.02):
         self.path = path
@@ -133,17 +153,15 @@ class ApplicationFiles:
         dispatch = ReadDispatch() if elapsed or track_file else None
         try:
             async with self.wire.receive(session, request) as proof:
-                reply = await asyncio.wait_for(
-                    confirmed_exchange(
+                async with asyncio.timeout(self.timeout + 2) as deadline:
+                    reply = await confirmed_exchange(
                         session["app"],
                         request,
                         single_attempt=True,
-                        before_send=before_send,
+                        before_send=_guard_dispatch(deadline, before_send),
                         response_timeout=self.timeout,
                         **({"observer": dispatch} if dispatch else {}),
-                    ),
-                    self.timeout + 2,
-                )
+                    )
             session["last_application_wire"] = self.wire.validate(reply, session, request, proof)
         except (ErrorRejectAbortNack, TimeoutError) as exc:
             if elapsed and _unanswered(request, proof, exc, dispatch):
