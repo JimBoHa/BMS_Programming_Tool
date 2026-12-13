@@ -16,6 +16,75 @@ def commands():
     return rows
 
 
+def routed_commands(duration=1.25):
+    rows = []
+    for index in range(48):
+        start = index * 1.5
+        if index > 20:
+            start += max(0, duration - 1.25)
+        row = limits(start)
+        row.update(
+            requested=start,
+            received=start + (duration if index == 20 else 1.25),
+            mean=75,
+            duct=120,
+            permit=True,
+            proposed_valve=50,
+            actual_valve=50,
+        )
+        rows.append(row)
+    return rows
+
+
+@pytest.mark.parametrize("duration", [1.0, 5.0])
+def test_connected_output_uses_controller_brackets_on_slow_route(duration):
+    rows = routed_commands(duration)
+    result = running.compare(rows, limits(0), [])
+    assert result["status"] == "matched"
+    assert result["settled_reads"] == 45
+    assert result["protection"]["stable_reads"] == 48
+    assert result["protection"]["taper_reads"] == 48
+    assert not result["physical_position_verified"]
+    # No relaxed timing in a review that can authorize a connection.
+    original = running.readback.compare_control(rows, limits(0))
+    assert original["stable_reads"] == 0 and original["status"] != "matched"
+
+
+def test_slow_reply_with_changed_countdown_is_not_evidence():
+    rows = routed_commands()
+    rows[20]["closing_clock"] -= 1
+    result = running.compare(rows, limits(0), [])
+    assert result["changing_reads"] == [20]
+    assert result["protection"]["stable_reads"] == 47
+    assert result["settled_reads"] == 44
+
+
+def test_slow_reply_over_five_seconds_is_an_interruption():
+    result = running.compare(routed_commands(5.001), limits(0), [])
+    assert result["status"] == "mismatch"
+    assert result["protection"]["errors"] == {"observation_interruption": 1}
+    assert result["changing_reads"] == [20]
+
+
+def test_slow_read_detects_command_and_limiter_faults():
+    rows = routed_commands()
+    rows[12]["actual_valve"] = 51
+    rows[20]["duct"] = 125
+    result = running.compare(rows, limits(0), [])
+    assert result["status"] == "mismatch"
+    assert result["command_mismatches"] == [12]
+    assert result["protection"]["errors"]["above_allowed"] == 1
+
+
+def test_repeated_frozen_countdown_cannot_prove_progress():
+    rows = routed_commands()
+    for row in rows:
+        row.update(clock=40, closing_clock=40)
+    result = running.compare(rows, limits(0), [])
+    assert result["status"] == "mismatch"
+    assert result["protection"]["errors"]["clock_disagreement"] > 0
+
+
 def test_controller_command_and_limiter_are_independent():
     result = running.compare(commands(), limits(0), [])
     assert result["status"] == "matched"

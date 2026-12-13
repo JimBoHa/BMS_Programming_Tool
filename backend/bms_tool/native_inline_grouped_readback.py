@@ -214,7 +214,18 @@ def replay_durations(image, intent, record):
         check_durations(plan, record[stage])
 
 
-def compare_control(rows, selectors, *, missed=None):
+CONNECTED_POLL_SECONDS = 5.0
+
+
+def same_countdown(row, *, connected):
+    """A routed response can be slow even when both sampled ticks agree."""
+    duration = row["received"] - row["requested"]
+    return row["clock"] == row["closing_clock"] and (
+        duration <= CONNECTED_POLL_SECONDS if connected else duration < 1
+    )
+
+
+def compare_control(rows, selectors, *, missed=None, connected=False):
     """Check each stable controller observation against instantaneous protection limits."""
     errors = Counter()
     stable = 0
@@ -242,7 +253,7 @@ def compare_control(rows, selectors, *, missed=None):
         if (
             not 0 <= previous_end <= start < end <= 125
             or (previous_end and start - previous_end > 2.5 and index not in gaps)
-            or end - start > 2.5
+            or end - start > (CONNECTED_POLL_SECONDS if connected else 2.5)
         ):
             errors["observation_interruption"] += 1
         previous_end = end
@@ -259,7 +270,7 @@ def compare_control(rows, selectors, *, missed=None):
             upper = min(upper, end - elapsed)
         if lower >= upper:
             errors["clock_disagreement"] += 1
-        if row["clock"] != row["closing_clock"] or end - start >= 1:
+        if not same_countdown(row, connected=connected):
             # A transition during transmission can conceal a recovery.
             reset_required = False
             waiting_since = None
