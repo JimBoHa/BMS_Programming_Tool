@@ -22,6 +22,7 @@ from . import native_inline_grouped_valve as grouped_valve
 from . import native_inline_heat_transfer as inline_heat
 from . import native_inline_monitor_transfer as inline_monitor
 from . import native_inline_shadow as inline_shadow
+from . import native_preflight_reads as preflight
 from . import native_window_observation as window_observation
 from .application_files import ApplicationFiles
 from .application_preservation import verify_preservation
@@ -2063,7 +2064,12 @@ class NativeApplications(
                     )
                 async with self.path._path(options) as session:
                     PropertyEvidence.pin(session, options.router)
-                    actual, _ = await self.identity(session, options.device)
+                    grouped_reads = inline_operation in (inline_grouped, grouped_valve)
+                    preflight_misses = []
+                    with preflight.scope(
+                        session, "apply identity", preflight_misses, enabled=grouped_reads
+                    ):
+                        actual, _ = await self.identity(session, options.device)
                     if actual != body["identity"]:
                         raise ValueError("Controller identity changed after review.")
                     if point_name_edit:
@@ -2191,18 +2197,34 @@ class NativeApplications(
                             "Compiled application exceeds the controller-reported application capacity."
                         )
                     if inline_operation:
-                        if inline_operation in (inline_monitor, inline_grouped) and getattr(
-                            options, "paired_allocation_reads", False
+                        if grouped_reads:
+                            self.phase("checking grouped station and allocation before transfer")
+                        with preflight.scope(
+                            session,
+                            "apply station and allocation",
+                            preflight_misses,
+                            enabled=grouped_reads,
                         ):
-                            await inline_operation.guard(
-                                self, session, actual, compilation, paired=True
-                            )
-                        else:
-                            await inline_operation.guard(self, session, actual, compilation)
+                            if inline_operation in (inline_monitor, inline_grouped) and getattr(
+                                options, "paired_allocation_reads", False
+                            ):
+                                await inline_operation.guard(
+                                    self, session, actual, compilation, paired=True
+                                )
+                            else:
+                                await inline_operation.guard(self, session, actual, compilation)
                         if inline_operation in (inline_monitor, inline_grouped, grouped_valve):
-                            fallback = await inline_operation.guard_network_commands(
-                                self, session, actual, files, compilation["root"], options
-                            )
+                            if grouped_reads:
+                                self.phase("checking grouped input priorities before transfer")
+                            with preflight.scope(
+                                session,
+                                "apply network inputs",
+                                preflight_misses,
+                                enabled=grouped_reads,
+                            ):
+                                fallback = await inline_operation.guard_network_commands(
+                                    self, session, actual, files, compilation["root"], options
+                                )
                             if fallback != body["live_review"].get("local_fallback"):
                                 raise ValueError("The reviewed local fallback has changed.")
                     if input_edit:
@@ -2288,6 +2310,11 @@ class NativeApplications(
                             **(
                                 {
                                     "operation_profile": inline_operation.PROFILE,
+                                    **(
+                                        {"missed_preflight_reads": preflight_misses}
+                                        if preflight_misses
+                                        else {}
+                                    ),
                                     **inline_operation.receipt_fields(options),
                                     inline_operation.CONFIRMATION: True,
                                 }

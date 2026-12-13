@@ -12,6 +12,7 @@ from . import native_inline_grouped as grouped
 from . import native_inline_grouped_readback as readback
 from . import native_inline_monitor_transfer as monitor
 from . import native_inline_shadow as shadow
+from . import native_preflight_reads as preflight
 from . import native_snapshot_restore as restore
 from .application_preservation import runtime_parameter_changes
 from .application_store import PROFILE as APPLICATION_PROFILE
@@ -350,10 +351,17 @@ async def review(native, options):
         config, app = copy.deepcopy(native.bacnet.config), native.bacnet.require()
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
-            live = await guard(native, session, identity, graph)
-            fallback = await guard_network_commands(
-                native, session, identity, files, graph["root"], options
-            )
+            lost = []
+            native.phase("checking grouped valve response and station identity")
+            with preflight.scope(session, "valve and station review", lost):
+                live = await guard(native, session, identity, graph)
+            native.phase("checking valve network input names and command priorities")
+            with preflight.scope(session, "valve network input review", lost):
+                fallback = await guard_network_commands(
+                    native, session, identity, files, graph["root"], options
+                )
+            if lost:
+                live["missed_preflight_reads"] = lost
             if fallback:
                 live["local_fallback"] = fallback
         device = int(ObjectIdentifier(options.device)[1])

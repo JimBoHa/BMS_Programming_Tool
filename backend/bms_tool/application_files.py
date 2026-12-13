@@ -17,8 +17,10 @@ from bacpypes3.apdu import (
     AtomicWriteFileACK,
     AtomicWriteFileRequest,
     ErrorRejectAbortNack,
+    ReadPropertyACK,
     ReadPropertyMultipleACK,
     ReadPropertyMultipleRequest,
+    ReadPropertyRequest,
     ReinitializeDeviceRequest,
     SimpleAckPDU,
 )
@@ -29,6 +31,7 @@ from bacpypes3.basetypes import (
     AtomicWriteFileRequestAccessMethodChoiceStreamAccess,
 )
 
+from . import native_preflight_reads as preflight
 from .application_wire import ApplicationWire
 from .bacnet_exchange import confirmed_exchange
 
@@ -124,7 +127,15 @@ class ApplicationFiles:
             and before_send is None
         )
         track_file = track_read and isinstance(request, AtomicReadFileRequest)
-        dispatch = ReadDispatch() if poll or track_file else None
+        station_read = (
+            preflight.KEY in session
+            and isinstance(request, ReadPropertyRequest)
+            and expected is ReadPropertyACK
+            and before_send is None
+            and request.propertyArrayIndex is None
+            and int(request.propertyIdentifier) in preflight.ATOMIC
+        )
+        dispatch = ReadDispatch() if poll or track_file or station_read else None
         try:
             async with self.wire.receive(session, request) as proof:
                 reply = await asyncio.wait_for(
@@ -140,6 +151,8 @@ class ApplicationFiles:
                 )
             session["last_application_wire"] = self.wire.validate(reply, session, request, proof)
         except (ErrorRejectAbortNack, TimeoutError) as exc:
+            if station_read and _unanswered(request, proof, exc, dispatch):
+                raise preflight.NoPropertyReply("Unanswered station property read.") from exc
             if poll and _unanswered(request, proof, exc, dispatch):
                 raise MissingPollReply("No reply to this observation poll.") from exc
             if local_read_silence(request, proof, exc, dispatch):

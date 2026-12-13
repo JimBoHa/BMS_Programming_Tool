@@ -581,6 +581,29 @@ flow for review. Consider stack effect, exhaust, leakage and sensor
 accuracy. Keep the reported CFM in the calculation. A sensor fault,
 test mode or unsafe heat proposal still requires investigation.
 
+#### Recovering a preflight read
+
+Grouped observation and proportional valve reviews can check many proposed
+identifiers before inspecting the network inputs. If the route misses a
+priority or status reply, the tool can repeat that property read at the
+same station. This avoids repeating the whole identifier check for one
+late input. The same rules apply when checking the station again before
+the transfer. Each review and each final check has its own retry budget.
+
+The reader waits up to four seconds for selected station metadata. It can
+make up to two more attempts for an unanswered read, with pauses of 250
+and 500 milliseconds. At most four extra reads are available per preflight.
+For typed input and capacity properties the reader also requires evidence
+that the original request was dispatched and no reply or rejected candidate
+was observed. Existing identifier checks have their own limits.
+
+The live review and transfer intent each record their own recovered reads
+in `missed_preflight_reads`, including the phase, object, property and
+time. An exhausted read budget identifies the property that could not be
+confirmed. Inspect the route and repeat Review. A route mismatch, changed
+identity, unexpected priority or invalid reply still stops the check. No
+write, restore request, controller command or whole transfer is retried.
+
 ### Reviewing a timing change after a verified return
 
 If the first grouped observation used `completed-second` and the controller
