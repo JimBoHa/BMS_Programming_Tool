@@ -179,3 +179,51 @@ def test_stationary_flow_cannot_qualify_even_with_exact_registers_and_mean():
     result = reg.compare("airflow-30", rows, s, c)
     assert result["compared_means"] > 10 and result["status"] == "inconclusive"
     assert result["distinct_samples"] == 1
+
+
+def late_registers(tick):
+    """Omit two readings. The first poll after the gap cannot see the last missed slot."""
+    source = series("airflow-30", 130)
+    selectors = {k: [k, 85] for k in source[0] if k not in {"requested", "received"}}
+    cells = [f"reg-{i}" for i in range(30)]
+    rows = []
+    for i, sample in enumerate(source):
+        now = i // 2
+        if now in (tick - 2, tick - 1):
+            continue
+        row = dict(sample)
+        if rows:
+            # The first poll after the gap addresses tick - 5 through tick - 2.
+            # The next poll addresses tick - 1 as well.
+            previous = int(rows[-1]["closing_clock"])
+            for offset in (2, 1, 0, -1):
+                slot = (previous + offset) % 30
+                written = now - (slot + now) % 30
+                row[f"slot_{slot}"] = source[2 * written]["sample"] if written >= 0 else 0.0
+        rows.append(row)
+    return rows, selectors, cells, 2 * (tick - 2), source[2 * (tick - 1)]["mean"]
+
+
+@pytest.mark.parametrize("tick", [38, 61, 95])
+def test_later_register_exposes_a_stale_mean_at_an_earlier_poll(tick):
+    rows, selectors, cells, index, stale = late_registers(tick)
+    frames = [True] * len(rows)
+
+    def replay():
+        return reg.compare(
+            "airflow-30", rows, selectors, cells, device_frames=frames, centered=True
+        )
+
+    good = replay()
+    assert good["status"] == "matched", good
+    # Only the first of two polls in this second reports the old mean.
+    current = rows[index]["mean"]
+    assert rows[index + 1]["mean"] == current != stale
+    rows[index]["mean"] = stale
+    bad = replay()
+    assert bad["status"] == "mismatch", bad
+    assert bad["errors"] == {"recovered_mean": 1}
+    assert bad["maximum_mean_error"] == pytest.approx(abs(current - stale))
+    assert bad["compared_means"] == good["compared_means"]
+    frames[index] = False
+    assert replay()["status"] == "matched"
