@@ -80,6 +80,161 @@ def read_only():
     return source, SimpleNamespace(identity=who, path=SimpleNamespace(_read=read)), identity
 
 
+def grouped_input_peer(kind="grouped_request"):
+    from bms_tool.device_details import DeviceDetails
+
+    source, native, identity = read_only()
+    intent = {
+        "identity": identity,
+        "compilation": {
+            "points": dict.fromkeys(
+                ("pressure", "duct", "flow", "valve", "damper"), "analog-input,1"
+            )
+        },
+        kind: OPTIONS.copy(),
+    }
+    calls = []
+
+    async def once(session, oid, prop, index):
+        assert index is None
+        calls.append((oid, prop))
+        return source[oid][prop]
+
+    native.path._guard = lambda session: None
+    native.path._read_once = once
+    native.path._read = MethodType(DeviceDetails._read, native.path)
+    return native, intent, source, calls
+
+
+@pytest.mark.parametrize("request_key", ["grouped_request", "valve_request"])
+async def test_grouped_readback_reports_each_actual_slot(request_key):
+    from bms_tool.native_inline_handoff import observe_grouped_inputs
+
+    native, intent, source, calls = grouped_input_peer(request_key)
+    source[MODE]["priority-array"] = array(0)
+    intent["auto_reissue_object"] = "multi-state-value,900"
+    out = await observe_grouped_inputs(native, {}, intent, request_key)
+    assert out["read_only"] and out["status"] == "owner-check-required"
+    assert [v["status"] for v in out["inputs"]] == ["present", "cleared"]
+    assert out["inputs"][1]["present_value"] == out["inputs"][1]["default"] == 6
+    assert out["inputs"][1]["active_priorities"] == []
+    assert {obj for obj, _ in calls} == {SCHEDULE, MODE}
+
+
+async def test_grouped_readback_cannot_infer_inputs():
+    from bms_tool.native_inline_handoff import observe_grouped_inputs
+
+    native, intent, source, calls = grouped_input_peer()
+    intent["grouped_request"] = {}
+    out = await observe_grouped_inputs(native, {}, intent, "grouped_request")
+    assert out["status"] == "not-coordinated" and out["inputs"] == [] and not calls
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+async def test_grouped_handoff_recovers_only_missed_property_and_clears_budget(permanent):
+    from bms_tool.native_inline_handoff import observe_grouped_inputs
+
+    native, intent, _, calls = grouped_input_peer()
+    original = native.path._read_once
+    count = 0
+
+    async def miss(session, obj, key, index):
+        nonlocal count
+        if (obj, key) == (MODE, "priority-array"):
+            count += 1
+            if count == 1 or permanent:
+                raise TimeoutError
+        return await original(session, obj, key, index)
+
+    native.path._read_once = miss
+    session = {"slow_identity_properties": frozenset(), "observation_identity_misses": []}
+    before = session.copy()
+    out = await observe_grouped_inputs(native, session, intent, "grouped_request")
+    assert session == before and calls.count((SCHEDULE, "priority-array")) == 1
+    assert count == (3 if permanent else 2)
+    assert len(out["missed_reads"]) == count - 1
+    assert out["status"] == ("unconfirmed" if permanent else "present")
+    assert len(out["inputs"]) == (0 if permanent else 2)
+
+
+async def test_grouped_handoff_does_not_retry_wrong_name():
+    from bms_tool.native_inline_handoff import observe_grouped_inputs
+
+    native, intent, source, calls = grouped_input_peer()
+    source[SCHEDULE]["object-name"] = "OTHER"
+    out = await observe_grouped_inputs(native, {}, intent, "grouped_request")
+    assert out["status"] == "unconfirmed" and not out["inputs"]
+    assert calls == [(SCHEDULE, "object-name")] and not out["missed_reads"]
+
+
+@pytest.mark.parametrize("when", ["opening", "closing"])
+async def test_grouped_handoff_checks_both_identities(when):
+    from bms_tool.native_inline_handoff import observe_grouped_inputs
+
+    native, intent, _, calls = grouped_input_peer()
+
+    async def changed(session, device):
+        if when == "closing" and not calls:
+            return intent["identity"].copy(), None
+        return {"device": "device,201"}, None
+
+    native.identity = changed
+    out = await observe_grouped_inputs(native, {}, intent, "grouped_request")
+    assert out["status"] == "unconfirmed" and not out["inputs"] and "identity" in out["error"]
+    assert bool(calls) == (when == "closing")
+
+
+async def test_grouped_inputs_drop_prior_values_on_route_change():
+    from bms_tool.native_inline_handoff import observe_grouped_inputs
+
+    native, intent, _, _ = grouped_input_peer()
+    session = {"ignored_router_packets": 1}
+    with pytest.raises(ValueError, match="route"):
+        await observe_grouped_inputs(native, session, intent, "grouped_request")
+    assert set(session) == {"ignored_router_packets"}
+
+
+async def test_grouped_handoff_requires_verified_effective_unoccupied():
+    from bms_tool.native_inline_handoff import observe_grouped_inputs
+
+    from .test_native_inline_local_occupancy import MOD, OUT, drawing, peer
+
+    points, attrs, native, identity, _ = peer()
+    _, intent, _, _ = grouped_input_peer("valve_request")
+    intent["identity"] = identity
+    intent["target"] = {"address": "example"}
+    intent["backup_id"] = "before"
+    intent["compilation"]["root"] = ROOT
+    intent["valve_request"] = {
+        "scheduled_reissue_object": SCHEDULE,
+        "local_unoccupied_module": MOD,
+    }
+    files = drawing()
+    native.storage = SimpleNamespace(
+        load=lambda key: ({"target": intent["target"], "identity": identity}, files)
+    )
+    native.path._guard = lambda session: None
+    points[SCHEDULE].update({"present-value": 4, "priority-array": array(None)})
+    attrs[50208] = 3
+    report = await observe_grouped_inputs(native, {}, intent, "valve_request")
+    assert report["status"] == "owner-check-required"
+    (row,) = report["inputs"]
+    assert row["status"] == "cleared" and row["effective"] == "Unoccupied"
+    points[OUT]["present-value"] = 1
+    report = await observe_grouped_inputs(native, {}, intent, "valve_request")
+    assert not report["inputs"] and report["status"] == "unconfirmed"
+
+
+async def test_grouped_input_selection_rejects_duplicate_objects():
+    from bms_tool.native_inline_handoff import observe_grouped_inputs
+
+    native, intent, _, calls = grouped_input_peer()
+    intent["grouped_request"]["auto_reissue_object"] = SCHEDULE
+    with pytest.raises(ValueError, match="distinct"):
+        await observe_grouped_inputs(native, {}, intent, "grouped_request")
+    assert not calls
+
+
 async def test_handoff_needs_distinct_local_inputs_and_auto_fallback():
     files = original()
     source, native, identity = read_only()

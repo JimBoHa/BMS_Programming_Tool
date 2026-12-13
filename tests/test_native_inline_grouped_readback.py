@@ -199,6 +199,7 @@ async def check_receipt(
         recover_missing_file_reply=method == "controller-time",
         centered_registers=centered,
         verify_timer_durations=check_timers,
+        include_network_inputs=check_timers,
     )
     with pytest.raises(ValueError, match="this station"):
         run.reviewed(service, opts.model_copy(update={"device": "device,303"}))
@@ -345,6 +346,15 @@ async def check_receipt(
             local.setattr(peer, "do_AtomicReadFileRequest", ignore_closing_read)
         gc.collect()
         proof = await run.observe(service, opts)
+        if check_timers:
+            assert proof["network_inputs"] == {
+                "read_only": True,
+                "inputs": [],
+                "missed_reads": [],
+                "status": "not-coordinated",
+            }
+        else:
+            assert "network_inputs" not in proof
         if check_timers:
             assert len(duration_requests) == 2 and duration_requests[0] == duration_requests[1]
             measured = proof["timer_durations"]

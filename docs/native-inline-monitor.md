@@ -640,6 +640,29 @@ test. Studio checks the controller identity, operating conditions, restore
 time and complete running application before and after the observations.
 It reads no addresses supplied by the caller beyond the selected route.
 
+#### Checking the schedule and mode after restart
+
+Set `include_network_inputs` to true in either grouped observation request
+(`inline-sequence/grouped/observe` or `inline-sequence/grouped/valve/observe`).
+The service reads the exact occupancy and mode objects selected in the
+transfer receipt. It checks the controller identity before and after
+reading the priority arrays. The original file and restart checks still run.
+
+Read `network_inputs` separately from the valve comparison. A station can
+show Unoccupied because that is its local default while the scheduled
+command has disappeared. The field value alone cannot prove ownership.
+
+| Result | Operator check |
+|---|---|
+| `present` | The selected inputs match the coordinated commands and defaults. |
+| `owner-check-required` | Inspect the individual rows for a cleared slot or a changed priority, value or owner. Check the current schedule before taking any action. |
+| `unconfirmed` | Check the error and repeat the read when the connection is stable. |
+| `not-coordinated` | The receipt selected no inputs. No input addresses were inferred. |
+
+The service retains missed property reads under `missed_reads`. It repeats
+only unanswered reads within the observation budget. This check cannot
+write a command, release an override or change a shared schedule.
+
 #### Checking the timer durations
 
 Add `"verify_timer_durations": true` to the grouped observation request

@@ -3,6 +3,58 @@
 from .native_inline_window import check_unoccupied
 
 
+async def observe_grouped_inputs(native, session, intent, request_key):
+    """Read only the inputs selected in a verified grouped transfer receipt."""
+    from .native_window_observation import identity_budget
+
+    if request_key not in ("grouped_request", "valve_request"):
+        raise ValueError("Select the network inputs of the reviewed grouped application.")
+    request = intent[request_key]
+    schedule = request.get("scheduled_reissue_object")
+    auto = request.get("auto_reissue_object")
+    local = request.get("local_unoccupied_module")
+    if (auto or local) and (not schedule or auto == schedule):
+        raise ValueError("The receipt must identify distinct coordinated inputs.")
+    if not schedule:
+        return {"read_only": True, "status": "not-coordinated", "inputs": [], "missed_reads": []}
+    bound = {
+        **intent,
+        "scheduled_reissue_object": schedule,
+        "auto_reissue_object": auto,
+        "local_unoccupied_module": local,
+    }
+    properties = (
+        "object-name",
+        "priority-array",
+        "present-value",
+        "relinquish-default",
+        "reliability",
+        "out-of-service",
+        "state-text",
+    )
+    missed = []
+    identity = intent["identity"]
+    with identity_budget(session, intent, "controller-time", missed=missed):
+        session["slow_identity_properties"] |= frozenset(
+            (obj, key) for obj in (schedule, auto) if obj for key in properties
+        )
+        try:
+            if (await native.identity(session, identity["device"]))[0] != identity:
+                raise ValueError("The controller identity changed before command verification.")
+            report = await observe_coordinated_inputs(native, session, bound)
+        except (ValueError, TimeoutError, OSError) as exc:
+            report = {
+                "read_only": True,
+                "status": "unconfirmed",
+                "inputs": [],
+                "error": (str(exc) or type(exc).__name__)[:200],
+            }
+        native.path._guard(session)
+        if session.get("ignored_router_packets", 0):
+            raise ValueError("The route changed while checking network inputs.")
+    return {**report, "missed_reads": missed}
+
+
 async def check_auto(native, session, oid, name, slots):
     """Only a single Auto command and the same labeled local fallback qualify."""
     read = native.path._read
