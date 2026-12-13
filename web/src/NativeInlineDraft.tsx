@@ -35,6 +35,7 @@ export function NativeInlineDraft({
   edgeSampling,
   completedSampling,
   guardedSampling,
+  alternatingPulses,
   catalogue,
   identifierCounts = false,
   groupedLayout = "activities",
@@ -44,6 +45,7 @@ export function NativeInlineDraft({
   edgeSampling?: boolean;
   completedSampling?: boolean;
   guardedSampling?: boolean;
+  alternatingPulses?: boolean;
   catalogue?: string;
   identifierCounts?: boolean;
   groupedLayout?: "activities" | "positioned-activities" | "ordered-activities";
@@ -86,6 +88,7 @@ export function NativeInlineDraft({
     layout,
     sampling,
     guardedSampling,
+    alternatingPulses,
     first,
     identifierCounts,
   ]);
@@ -107,7 +110,10 @@ export function NativeInlineDraft({
     Number(first) >= 1 &&
     Number(first) <= 4194302 &&
     (builtIn || Boolean(donor)) &&
-    (sampling !== "guarded-second" || Boolean(edgeSampling && guardedSampling));
+    (sampling !== "guarded-second" ||
+      Boolean(edgeSampling && guardedSampling)) &&
+    (sampling !== "alternating-pulses" ||
+      Boolean(edgeSampling && alternatingPulses));
   function reset(change: () => void) {
     epoch.current++;
     setReview(null);
@@ -235,6 +241,9 @@ export function NativeInlineDraft({
                   Last reading, stall check
                 </option>
               )}
+              {alternatingPulses && (
+                <option value="alternating-pulses">Alternating pulses</option>
+              )}
               <option value="paired">Existing paired-clock drawing</option>
             </select>
             {sampling === "completed-second" && (
@@ -243,6 +252,13 @@ export function NativeInlineDraft({
                 seconds. Verify the sampler on the controller before using it to
                 control heat.
               </small>
+            )}
+            {sampling === "alternating-pulses" && (
+              <span>
+                Keeps the last airflow reading from each of the past 30 seconds.
+                The two pulse timers can update in either order. A stalled clock
+                or sensor fault restarts the wait for airflow.
+              </span>
             )}
             {sampling === "guarded-second" && (
               <span>

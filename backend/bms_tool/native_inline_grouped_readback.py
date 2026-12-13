@@ -129,7 +129,7 @@ def selection(image, graph):
 def duration_plan(image, intent):
     """Select only timers in the receipt's reconstructed observation drawing."""
     sampling = intent["grouped_request"].get("sampling", "completed-second")
-    if sampling not in ("completed-second", "guarded-second"):
+    if sampling not in ("completed-second", "guarded-second", "alternating-pulses"):
         raise ValueError("Unknown grouped sampling method for timer duration checks.")
     definitions = {
         "elapsed time clock": ("clock", 60.0),

@@ -51,7 +51,13 @@ def main():
     )
     inline.add_argument(
         "--sampling",
-        choices=("paired", "clock-edge", "completed-second", "guarded-second"),
+        choices=(
+            "paired",
+            "clock-edge",
+            "completed-second",
+            "guarded-second",
+            "alternating-pulses",
+        ),
         default="paired",
     )
     inline.add_argument("--output", type=Path)

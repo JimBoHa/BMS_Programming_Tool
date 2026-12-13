@@ -265,7 +265,7 @@ async def installed(
     assert grouped.reconstruct(service, result["intent"]) == expected
     intent = result["intent"]
     fields = intent["grouped_request"]
-    if sampling == "guarded-second":
+    if sampling in ("guarded-second", "alternating-pulses"):
         assert fields["sampling"] == sampling
         altered = {k: v for k, v in fields.items() if k != "sampling"}
         with pytest.raises(ValueError, match="differs"):
@@ -328,6 +328,14 @@ async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_co
 
 
 async def test_review_new_timing_after_verifying_the_exact_grouped_return(native_link, monkeypatch):
+    await review_after_return(native_link, monkeypatch, "guarded-second")
+
+
+async def test_review_alternating_pulses_after_an_exact_return(native_link, monkeypatch):
+    await review_after_return(native_link, monkeypatch, "alternating-pulses")
+
+
+async def review_after_return(native_link, monkeypatch, sampling):
     peer, _, _, service, target = native_link
     trial_result, source, baseline = await installed(native_link, monkeypatch)
     observed = trial_result["intent"]
@@ -342,7 +350,7 @@ async def test_review_new_timing_after_verifying_the_exact_grouped_return(native
         operation_id="revised-local",
         prototype_source="built-in",
         layout="ordered-activities",
-        sampling="guarded-second",
+        sampling=sampling,
         purpose="observe",
         include_identifier_counts=True,
     )
@@ -353,7 +361,7 @@ async def test_review_new_timing_after_verifying_the_exact_grouped_return(native
         **fresh,
         first_instance=FIRST,
         operation_id="revised-grouped",
-        sampling="guarded-second",
+        sampling=sampling,
         draft_review_sha256=review["review_sha256"],
         clock_receipt=old["clock_receipt"],
         flow_receipt=old["flow_receipt"],
@@ -435,6 +443,12 @@ def test_output_independent_layout_on_both_releases(model, firmware):
 @pytest.mark.parametrize("firmware", ["6.2.2.6", "6.2.0.1054"])
 def test_guarded_layout_on_both_releases(model, firmware):
     check_output_independent_layout(model, firmware, "guarded-second")
+
+
+@pytest.mark.parametrize("model", ["MS-VMA1630-0", "FX-PCV1630-0"])
+@pytest.mark.parametrize("firmware", ["6.2.2.6", "6.2.0.1054"])
+def test_alternating_pulses_on_both_releases(model, firmware):
+    check_output_independent_layout(model, firmware, "alternating-pulses")
 
 
 def check_output_independent_layout(model, firmware, sampling):

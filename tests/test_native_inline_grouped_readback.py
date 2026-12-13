@@ -175,7 +175,9 @@ async def check_receipt(
     original = peer.files.copy()
     keys = run.selection(original[3], intent["compilation"])
     guarded = intent["grouped_request"].get("sampling") == "guarded-second"
-    check_timers = guarded or centered
+    check_timers = (
+        guarded or centered or intent["grouped_request"].get("sampling") == "alternating-pulses"
+    )
     duration_requests = []
     actual = MoiIdentity(original[3])
     programmed = {}

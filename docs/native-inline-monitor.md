@@ -489,6 +489,32 @@ within 24 hours. Studio independently recomputes the comparisons. This API
 does not accept a client-supplied trace. The standard review requires the two
 trials and their recoveries to be the most recent four transfers for the target.
 
+### Using alternating pulses
+
+On a supported native backup, open **Program → Native backup defaults**.
+In **Draft an inline reheat program**, choose **Alternating pulses** under
+**Airflow sampling**. For a local file use `--sampling alternating-pulses`.
+Start with **Observe existing controls** and review the original output
+connections and both valve settings before any transfer.
+
+Some controllers decrement the active pulse as it starts, then decrement
+it again before publishing the next clock phase. Requiring four seconds
+remaining at that instant can restart the 30-second wait despite a normal
+countdown. This option requires both five-second pulses to be active and
+at least three seconds left on the newer one. It uses the same timers,
+one-second sample spacing and 30 stored values as **Last reading each second**.
+The time taken to detect a frozen clock depends on the order of timer
+updates. With the modeled timer behavior the drawing detects a stall
+within three seconds. A skipped phase or a sensor fault still invalidates
+the window. The controller needs a fresh history before reopening heat.
+
+Use `"sampling": "alternating-pulses"` on the grouped review. Verify
+the configured and effective timer durations during readback. The tool
+reconstructs the selected method for the subsequent valve review. Selecting
+a different method invalidates the local review. The existing options
+retain their original thresholds. The airflow decision check below is
+independent of this choice.
+
 ### Checking the airflow decision
 
 For an airflow observation or a grouped readback, use

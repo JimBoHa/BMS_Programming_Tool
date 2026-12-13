@@ -14,6 +14,7 @@ from .moi_identity import MoiIdentity, seal, sha
 from .native_inline_monitor import MODELS, sources
 from .native_inline_monitor_transfer import MonitorReview
 from .native_inline_sequence_62 import (
+    AlternatingPulseInlineCompiler,
     CompletedSecondInlineCompiler,
     EdgeTimedInlineSequenceCompiler,
     GuardedSecondInlineCompiler,
@@ -62,6 +63,7 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
         "clock-edge": EdgeTimedInlineSequenceCompiler,
         "completed-second": CompletedSecondInlineCompiler,
         "guarded-second": GuardedSecondInlineCompiler,
+        "alternating-pulses": AlternatingPulseInlineCompiler,
     }
     if sampling not in compilers:
         raise ValueError("Unknown inline sampling method.")
@@ -104,7 +106,9 @@ class RetainedDraft(MonitorReview):
     layout: Literal["activities", "positioned-activities", "ordered-activities", "flat"] = (
         "activities"
     )
-    sampling: Literal["paired", "clock-edge", "completed-second", "guarded-second"] = "paired"
+    sampling: Literal[
+        "paired", "clock-edge", "completed-second", "guarded-second", "alternating-pulses"
+    ] = "paired"
     include_identifier_counts: StrictBool = False
 
     @model_validator(mode="after")

@@ -14,6 +14,7 @@ from bms_tool.native_inline_sequence import (
     InlineSequenceCompiler,
 )
 from bms_tool.native_inline_sequence_62 import (
+    AlternatingPulseInlineCompiler,
     CompletedSecondInlineCompiler,
     EdgeTimedInlineSequenceCompiler,
     GuardedSecondInlineCompiler,
@@ -32,12 +33,15 @@ class PhasePeer:
         edge=False,
         completed=False,
         guarded=False,
+        alternating=False,
         model="FX-PCV1630-0",
     ):
         source = authored_source(model=model)
         library = authored_source(catalog=True, model=model, wide=legacy)[3]
         compiler = (
-            GuardedSecondInlineCompiler(source, library, 200)
+            AlternatingPulseInlineCompiler(source, library, 200)
+            if alternating
+            else GuardedSecondInlineCompiler(source, library, 200)
             if guarded
             else CompletedSecondInlineCompiler(source, library, 200)
             if completed
@@ -390,6 +394,53 @@ def test_guarded_window_keeps_continuity_across_independent_timer_updates(model)
         assert mean == pytest.approx(sum(recent) / 30 if ready else 0)
         assert (output > 0) == ready
         recent.append(flow)
+
+
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+@pytest.mark.parametrize("tick", [0, 1])
+def test_alternating_pulses_prove_start_and_stop_without_new_timers(model, tick):
+    peer = PhasePeer(legacy=True, alternating=True, model=model)
+    assert sorted(
+        properties[1080] for kind, properties in peer.blocks.values() if kind == "timer"
+    ) == [5, 5, 30, 60]
+    history = deque(maxlen=30)
+    for second in range(165):
+        flow = 110 if 43 <= second < 95 else 0
+        if second:
+            peer.run(second, history[-1], phase=(1 - second) % 60, first_tick=tick)
+        mean, ready, output = peer.run(second + 0.125, flow, first_tick=tick)
+        assert ready == (second >= 31)
+        if ready:
+            assert mean == pytest.approx(sum(history) / 30)
+        assert (output > 0) == (ready and mean >= 30)
+        history.append(flow)
+
+
+@pytest.mark.parametrize("tick", [0, 1])
+@pytest.mark.parametrize("gap", [2, 3, 59, 60, 61, 3601])
+def test_alternating_pulses_restart_after_an_interruption(tick, gap):
+    peer = PhasePeer(legacy=True, alternating=True)
+    for second in range(61):
+        sample = peer.run(second, 85, first_tick=tick)
+    assert sample == (85, True, 100)
+    assert peer.run(60 + gap, 50, first_tick=tick) == (0, False, 0)
+    for i in range(1, 30):
+        assert peer.run(60 + gap + i, 50, first_tick=tick)[2] == 0
+    for i in range(30, 35):
+        sample = peer.run(60 + gap + i, 50, first_tick=tick)
+    assert sample[:2] == (50, True)
+    assert peer.run(95 + gap, 90, healthy=False, first_tick=tick) == (0, False, 0)
+
+
+@pytest.mark.parametrize("tick", [0, 1])
+def test_alternating_pulses_expire_on_a_stalled_countdown(tick):
+    peer = PhasePeer(legacy=True, alternating=True)
+    for second in range(64):
+        sample = peer.run(second, 85, first_tick=tick)
+    assert sample == (85, True, 100)
+    for i in range(1, 25):
+        sample = peer.run(63 + i / 8, 130, phase=(-63) % 60, first_tick=tick)
+    assert sample == (0, False, 0)
 
 
 @pytest.mark.parametrize("tick", [0, 1])

@@ -124,7 +124,7 @@ def recovery_matches(options, trials):
         observation
         and returned
         and observation != returned
-        and options.sampling == "guarded-second"
+        and options.sampling in ("guarded-second", "alternating-pulses")
         and isinstance(record, dict)
         and record.get("monitor_receipt") == observation
         and record.get("recovery_receipt") == returned
@@ -228,7 +228,7 @@ def history(native, options, identity, files):
     if prior:
         if (
             len(station) != 6
-            or options.sampling != "guarded-second"
+            or options.sampling not in ("guarded-second", "alternating-pulses")
             or station[0]["intent"]["id"] != options.prior_return_receipt
             or station[1]["intent"]["id"] != options.prior_observation_receipt
             or len({r["intent"]["id"] for r in station}) != 6
