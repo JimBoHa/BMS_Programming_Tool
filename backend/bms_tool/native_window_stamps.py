@@ -15,6 +15,7 @@ DAY = 24 * 3600 * 100
 LOCAL_TIME = 57
 MAX_SPAN = 10  # Hundredths of a second between controller timestamps.
 SETTLE = 15
+LATE = 45
 SKEW = 5
 
 
@@ -60,17 +61,24 @@ async def sample(native, session, device, selectors):
 
 def prepare(options, mode):
     """Validate the layout before starting an attempt or opening a device connection."""
+    late = getattr(options, "late_samples", False)
+    if late and not options.centered_registers:
+        raise ValueError("Late sampling requires centered registers and controller timing.")
     if options.centered_registers and (
         options.method != "controller-time" or mode not in ("airflow-30", "clock-30")
     ):
         raise ValueError("Centered reads require 30 registers and controller timing.")
     if options.method == "controller-time":
-        return begin(options.device, centered=options.centered_registers)
+        return begin(options.device, centered=options.centered_registers, late=late)
     return None
 
 
-def begin(device, *, centered=False):
+def begin(device, *, centered=False, late=False):
     evidence = {"profile": PROFILE, "device": device, "bounds": []}
+    if late:
+        if not centered:
+            raise ValueError("Late sampling requires centered registers.")
+        evidence["late_check"] = LATE
     if centered:
         evidence["register_layout"] = "centered"
     return evidence
@@ -84,8 +92,9 @@ class Clock:
     Never consult a sampled signal, an individual register or the mean here.
     """
 
-    def __init__(self, *, target_rollover=False):
+    def __init__(self, *, target_rollover=False, late=False):
         self.target_rollover = target_rollover
+        self.late = late
         self.rolled_over = False
         self.previous = None
         self.last = None
@@ -141,16 +150,19 @@ class Clock:
         # At the leading edge the countdown can already be new while the
         # computed outputs still describe the previous second. The guard
         # applies to every frame, even one whose measurements happen to fit.
-        settled = (
-            row["clock"] == row["closing_clock"]
-            and self.seconds - self.tick * 100 >= self.high + SETTLE
-        )
+        settled = self.stable(row, LATE if self.late else SETTLE)
         if settled:
             self.covered.add(self.tick % 60)
             self.pair |= self.previous_observed == self.tick
             self.rolled_over |= self.previous == 59 and self.previous_observed == self.tick - 1
             self.previous_observed = self.tick
         return settled
+
+    def stable(self, row, hundredths):
+        return (
+            row["clock"] == row["closing_clock"]
+            and self.seconds - self.tick * 100 >= self.high + hundredths
+        )
 
     def delay(self, *, calibrating=False):
         if calibrating:
@@ -164,6 +176,11 @@ class Clock:
         origin = ((self.low + self.high) / 2 - self.min_offset) / 100
         focus = self.target_rollover and len(recent) >= 6
         arrival = 0.56 if self.pair else (0.54 if focus else 0.44)
+        if self.late and recent:
+            # Aim at the later part of the interval using only the clock and
+            # measured travel time. Actual replies still face both checks.
+            origin = (self.high - self.min_offset) / 100
+            arrival = 0.80
         aim = origin + arrival - min(1.15, max(0.15, travel))
         # On a slow route the same pair of positions can be skipped every
         # minute. Try to observe zero and follow promptly with a separate
@@ -205,6 +222,9 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
     keys = {"profile", "device", "bounds"}
     if centered:
         keys.add("register_layout")
+    late = centered and type(evidence.get("late_check")) is int and evidence["late_check"] == LATE
+    if late:
+        keys.add("late_check")
     if (
         not isinstance(evidence, dict)
         or set(evidence) != keys
@@ -216,14 +236,25 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
         raise ValueError("Missing, extra or mismatched controller time brackets.")
     clock = Clock()
     measured = []
+    later = []
     for i, (row, times) in enumerate(zip(calibration + rows, evidence["bounds"], strict=True)):
         aligning = i < len(calibration)
         stable = clock.add(row, times, calibration=aligning)
         if not aligning:
             measured.append(stable)
+            if late:
+                later.append(clock.stable(row, LATE))
     checked = registers.compare(
         mode, rows, selectors, slots, device_frames=measured, centered=centered
     )
+    if late:
+        # Preserve all normal comparisons, including faults involving early
+        # samples. The second independent replay can only make this stricter.
+        second = registers.compare(mode, rows, selectors, slots, device_frames=later, centered=True)
+        checked["standard_status"] = checked["status"]
+        checked["late_replay"] = {**second, "settling_hundredths": LATE}
+        if second["status"] == "mismatch" or checked["status"] == "matched":
+            checked["status"] = second["status"]
     return {
         **checked,
         "time_source": PROFILE,

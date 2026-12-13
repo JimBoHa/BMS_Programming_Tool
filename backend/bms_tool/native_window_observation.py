@@ -28,6 +28,7 @@ class ObserveWindow(DeviceDetailsRequest):
     method: Literal["direct", "registers", "aligned", "controller-time"] = "direct"
     recover_missing_file_reply: StrictBool = False
     centered_registers: StrictBool = False
+    late_samples: StrictBool = False
 
 
 async def compare_file(native, session, intent, limit, recovery, *, grouped=False):
@@ -152,7 +153,11 @@ async def trace_registers(
     hint = None
     plan = cadence.Cadence() if calibration is not None else None
     centered = timing is not None and timing.get("register_layout") == "centered"
-    clock = stamps.Clock(target_rollover=centered) if timing is not None else None
+    clock = (
+        stamps.Clock(target_rollover=centered, late="late_check" in timing)
+        if timing is not None
+        else None
+    )
     if clock is not None and plan is None:
         raise ValueError("Controller timing requires initial clock observations.")
     for i in range(retained.MAX_REQUESTS):

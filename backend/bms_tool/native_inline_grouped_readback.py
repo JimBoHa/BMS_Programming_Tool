@@ -32,6 +32,7 @@ class GroupedReadback(DeviceDetailsRequest):
     method: Literal["registers", "aligned", "controller-time"] = "registers"
     recover_missing_file_reply: StrictBool = False
     centered_registers: StrictBool = False
+    late_samples: StrictBool = False
 
 
 def reviewed(native, options):

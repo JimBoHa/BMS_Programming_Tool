@@ -13,9 +13,11 @@ from bacpypes3.basetypes import (
 from bacpypes3.constructeddata import Any
 from bacpypes3.primitivedata import Real, Time
 from bms_tool import native_window_cadence as cadence
+from bms_tool import native_window_observation as sampler
 from bms_tool import native_window_stamps as timing
 from bms_tool.native_window_registers import MAX_REQUESTS, MAX_SECONDS
 
+from .test_native_window_evidence import series
 from .test_native_window_registers import history
 
 DEVICE = "device,12"
@@ -195,6 +197,114 @@ def test_centered_option_requires_a_clock_and_a_full_window(method):
     else:
         with pytest.raises(ValueError, match="controller timing"):
             timing.prepare(options, "airflow-30")
+
+
+def late_capture(mode):
+    data = centered_capture(mode)
+    rows, evidence = data[1], data[5]
+    evidence["late_check"] = 45
+    # Independent clock. Almost every second contains two late readings.
+    # Once per eight seconds the first one is earlier, still after 150 ms.
+    for i, row in enumerate(rows):
+        second, repeat = divmod(i, 2)
+        stamp = 100 * second + (90 if repeat else (25 if second % 8 == 0 else 58))
+        row["requested"] = cadence.CALIBRATION + stamp / 100 - 0.07
+        row["received"] = row["requested"] + 0.15
+        evidence["bounds"][i + cadence.CALIBRATION] = [stamp, stamp + 1]
+    return data
+
+
+@pytest.mark.parametrize("mode", ["clock-30", "airflow-30"])
+def test_late_check_retains_standard_checks_and_independently_replays_means(mode):
+    args = late_capture(mode)
+    before = copy.deepcopy(args)
+    result = timing.compare(*args)
+    late = result["late_replay"]
+    assert result["status"] == result["standard_status"] == late["status"] == "matched"
+    assert result["settling_hundredths"] == 15 and late["settling_hundredths"] == 45
+    assert late["clock_positions"] == 60 and late["register_positions"] == 30
+    assert late["same_second_pairs"] > 0 and late["rollovers"] > 0
+    assert late["stable_reads"] < result["stable_reads"]
+    assert late["compared_means"] >= 100 and before == args
+    # Exactly the early frame fails. A successful late reading cannot clear it.
+    args[1][2 * 40]["mean"] += 1
+    failure = timing.compare(*args)
+    assert failure["status"] == failure["standard_status"] == "mismatch"
+    assert failure["errors"] == {"mean": 1}
+    assert failure["late_replay"]["status"] == "matched"
+    before[1][2 * 40 + 1]["mean"] += 1
+    failure = timing.compare(*before)
+    assert failure["status"] == failure["late_replay"]["status"] == "mismatch"
+
+
+@pytest.mark.parametrize("mode", ["airflow-30", "clock-30"])
+async def test_late_acquisition_uses_measured_time_at_the_peer(monkeypatch, mode):
+    data = series(mode, 500)
+    cells = [f"history-{i}" for i in range(30)]
+    signals = {k: [k, 85] for k in data[0] if k not in ("requested", "received")}
+    stamp = SimpleNamespace(now=0.0, calls=0)
+    trip = (0.30, 0.18, 0.67, 0.33, 0.62, 0.54, 0.19)
+
+    async def pause(delay):
+        assert 0.15 <= delay <= 2.5
+        stamp.now += delay
+
+    async def peer(native, session, device, keys):
+        assert device == DEVICE
+        stamp.now += trip[stamp.calls % len(trip)]
+        stamp.calls += 1
+        read = int(100 * (stamp.now + 0.54 - 0.07))
+        second = read // 100
+        row = data[2 * second].copy()
+        for key, (obj, attribute) in keys.items():
+            if obj in cells:
+                assert attribute == 85
+                written = second - (cells.index(obj) + second) % 30
+                row[key] = data[2 * written]["sample"]
+        return {k: row[k] for k in keys}, [read, read + 1]
+
+    monkeypatch.setattr(sampler, "time", SimpleNamespace(monotonic=lambda: stamp.now))
+    monkeypatch.setattr(sampler, "asyncio", SimpleNamespace(sleep=pause))
+    monkeypatch.setattr(timing, "sample", peer)
+    evidence = timing.begin(DEVICE, centered=True, late=True)
+    calibration = []
+    rows = await sampler.trace_registers(
+        None, None, mode, signals, cells, calibration=calibration, timing=evidence
+    )
+    assert stamp.calls == len(rows) + len(calibration) == len(evidence["bounds"])
+    result = timing.compare(mode, rows, signals, cells, calibration, evidence, DEVICE)
+    assert result["status"] == "matched", result
+    assert result["late_replay"]["status"] == "matched"
+
+
+def test_late_check_cannot_borrow_a_pair_from_the_standard_check():
+    args = centered_capture("airflow-30")
+    args[5]["late_check"] = 45
+    result = timing.compare(*args)
+    assert result["standard_status"] == "matched"
+    assert result["status"] == result["late_replay"]["status"] == "inconclusive"
+    assert not result["late_replay"]["same_second_pairs"]
+
+
+def test_late_sampling_is_a_fixed_controller_time_option():
+    config = SimpleNamespace(
+        device=DEVICE, method="controller-time", centered_registers=True, late_samples=True
+    )
+    assert timing.prepare(config, "airflow-30")["late_check"] == 45
+    config.centered_registers = False
+    with pytest.raises(ValueError, match="centered registers"):
+        timing.prepare(config, "airflow-30")
+    with pytest.raises(ValueError, match="centered registers"):
+        timing.begin(DEVICE, late=True)
+    args = late_capture("airflow-30")
+    for invalid in (None, False, 45.0, 1, 44, 46, "45"):
+        args[5]["late_check"] = invalid
+        with pytest.raises(ValueError, match="controller time brackets"):
+            timing.compare(*args)
+    regular = capture()
+    regular[5]["late_check"] = 45
+    with pytest.raises(ValueError, match="controller time brackets"):
+        timing.compare(*regular)
 
 
 def test_timing_is_blind_to_the_value_and_rejects_an_interior_error():
