@@ -56,6 +56,11 @@ def _slot_matches(slot, expected):
     return actual == expected
 
 
+# A proxy can acknowledge a command before its priority array reflects it.
+# Poll only the previous value. Never repeat the write or wait out a competing value.
+_SLOT_DELAYS = (0.25, 0.5, 1.0, 2.0, 3.0)
+
+
 class Bacnet:
     def __init__(self, store):
         self.store = store
@@ -545,6 +550,28 @@ class Bacnet:
             "operation": "BACnet present-value command; not a controller program modification",
         }
 
+    async def _observe_slot_change(self, plan, previous):
+        async def read_slot():
+            return json_value(
+                await self._read(
+                    plan["address"], plan["object_id"], "priority-array", plan["priority"]
+                )
+            )
+
+        try:
+            async with asyncio.timeout(15):
+                slot = await read_slot()
+                for pause in _SLOT_DELAYS:
+                    if slot != previous:
+                        break
+                    await asyncio.sleep(pause)
+                    slot = await read_slot()
+                return slot
+        except TimeoutError as exc:
+            raise ValueError(
+                "Priority-slot verification timed out. The command is retained for inspection."
+            ) from exc
+
     async def apply_write(self, token):
         async with self.lock:
             plan = self.plans.pop(token, None)
@@ -583,7 +610,7 @@ class Bacnet:
                 )
                 if isinstance(response, ErrorRejectAbortNack):
                     raise ValueError("BACnet write rejected: " + str(response))
-                slot = json_value(await self._read(address, obj, "priority-array", priority))
+                slot = await self._observe_slot_change(plan, slot)
                 if not _slot_matches(slot, plan["value"]):
                     raise ValueError(
                         "Priority-slot readback differs from the requested command. The command remains uncertain; inspect before relinquishing."
@@ -636,6 +663,8 @@ class Bacnet:
                     raise ValueError("The selected priority is occupied. The command is retained.")
 
             await verify_target_and_slot()
+            if await self._observe_slot_change(plan, empty) != empty:
+                raise ValueError("The selected priority is occupied. The command is retained.")
             present = json_value(await self._read(address, obj))
             await verify_target_and_slot()
             result = {
@@ -665,48 +694,60 @@ class Bacnet:
             plan = self.commands.get(command)
             if not plan:
                 raise ValueError("Owned command not found.")
+            if self.config is None or self.config != plan.get("config"):
+                raise ValueError("Reconnect the original interface to verify the owned slot.")
             address, obj, priority = (
                 plan["address"],
                 plan["object_id"],
                 plan["priority"],
             )
+            empty = {"type": "null", "value": None}
+            if str(await self._read(address, obj, "object-name")) != plan.get("name"):
+                raise ValueError("Point name differs from the original command review.")
             slot = json_value(await self._read(address, obj, "priority-array", priority))
-            if slot != {"type": "null", "value": None} and plan.get("slot") is None:
-                current = slot.get("value") if isinstance(slot, dict) else slot
-                if current != plan["value"]:
+            if slot == empty:
+                if await self._observe_slot_change(plan, empty) != empty:
+                    raise ValueError("The empty slot became occupied. Inspect it before releasing.")
+            else:
+                if plan.get("slot") is None and not _slot_matches(slot, plan["value"]):
                     raise ValueError(
                         "The uncertain command does not match the priority slot. Inspect with the vendor tool; automatic release cannot establish ownership."
                     )
-            if (
-                plan.get("slot") is not None
-                and slot != plan["slot"]
-                and slot != {"type": "null", "value": None}
-            ):
-                raise ValueError(
-                    "Priority slot was changed by another client. Inspect it before releasing."
+                if plan.get("slot") is not None and slot != plan["slot"]:
+                    raise ValueError(
+                        "Priority slot was changed by another client. Inspect it before releasing."
+                    )
+                response = await asyncio.wait_for(
+                    write_property(
+                        self.require(),
+                        self.target_address(address),
+                        obj,
+                        "present-value",
+                        Null(()),
+                        priority=priority,
+                    ),
+                    6,
                 )
-            response = await asyncio.wait_for(
-                write_property(
-                    self.require(),
-                    self.target_address(address),
-                    obj,
-                    "present-value",
-                    Null(()),
-                    priority=priority,
-                ),
-                6,
-            )
-            if isinstance(response, ErrorRejectAbortNack):
-                raise ValueError(str(response))
-            slot = json_value(await self._read(address, obj, "priority-array", priority))
-            if slot != {"type": "null", "value": None}:
-                raise ValueError("Relinquish did not clear the selected priority slot.")
+                if isinstance(response, ErrorRejectAbortNack):
+                    raise ValueError(str(response))
+                if await self._observe_slot_change(plan, slot) != empty:
+                    raise ValueError("Relinquish did not clear the selected priority slot.")
+            present = json_value(await self._read(address, obj))
+            if str(await self._read(address, obj, "object-name")) != plan.get("name"):
+                raise ValueError("Point name differs from the original command review.")
+            if json_value(await self._read(address, obj, "priority-array", priority)) != empty:
+                raise ValueError("The released slot became occupied. The command is retained.")
             del self.commands[command]
-            self._persist()
+            try:
+                self._persist()
+            except OSError:
+                self.commands[command] = plan
+                raise
             result = {
                 "command": command,
                 "released": True,
-                "present_value": json_value(await self._read(address, obj)),
+                "present_value": present,
+                "write_sent": slot != empty,
             }
             self.store.record("bacnet.release", result)
             return result
