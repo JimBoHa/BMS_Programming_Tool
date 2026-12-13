@@ -246,6 +246,19 @@ to an acknowledged inline installation or retained application restore.
    preserves the installed application and the original receipt history.
    An inconclusive result requires readback. Do not repeat the write.
 
+#### File exchange deadline
+
+Before sending a command, the tool checks the reviewed application and
+records the intended operation. Large applications can take several seconds
+to check. The file exchange watchdog excludes only the time spent in that
+synchronous callback. The time spent preparing the connection still counts.
+The controller response timer starts at dispatch. The overall operation
+deadline and the single-attempt rule stay in effect.
+
+If an acknowledgment is missing, verify the original receipt and read back
+the controller. An absent acknowledgment cannot tell you whether the write
+took effect.
+
 ### Verify an existing inactive priority during an elapsed-time review
 
 Both elapsed-time reviews normally require all 16 priority slots to be

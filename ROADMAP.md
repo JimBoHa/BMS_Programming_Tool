@@ -19,6 +19,9 @@ An installed counter review can also request bounded recovery for its
 preflight property reads. The plan and dispatch event record the attempts.
 The same limits apply when the operator also verifies an existing
 inactive command at priority 16 on either supported controller.
+The [file exchange deadline](docs/native-application-transfer.md#file-exchange-deadline)
+accounts for synchronous pre-dispatch verification and recording so a
+local delay cannot consume the controller's response window.
 
 GitHub is the authoritative implementation baseline, including its newer field
 work and controller-centered interface. Future work starts from current `main`,
