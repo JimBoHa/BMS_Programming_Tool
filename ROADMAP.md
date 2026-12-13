@@ -491,6 +491,8 @@ Optional controller timestamps bracket the calculation reads at the device
 and separate network latency from elapsed controller time.
 The centered option also schedules independent reads around the minute
 boundary. It still requires evidence of an actual countdown rollover.
+The optional late sampling check requires two complete comparisons at
+150 and 450 milliseconds. Each uses the same recorded time brackets.
 It uses the same comparison for sampling monitors and the airflow history
 in grouped observations. The service retains the timing brackets for replay.
 Full-window and grouped observation reviews can overlap two independent

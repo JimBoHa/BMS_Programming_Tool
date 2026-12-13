@@ -386,6 +386,23 @@ short, settled read. The report gives the number of long round trips and
 the maximum span on the device. The host interruption, total time and
 request limits still apply.
 
+For a calculation that updates in stages after a countdown change,
+add `"late_samples": true` to a centered controller-time observation.
+The tool aims later in the second and checks the same raw evidence twice.
+The standard check still uses the 150 millisecond threshold. A second
+replay uses only frames measured at least 450 milliseconds after the
+latest possible tick. Both thresholds are fixed. Each replay must see
+all 60 positions, a same-second repeat, a minute rollover and enough
+complete mean comparisons. The two replays cannot borrow samples from
+one another. Either mismatch blocks the observation.
+
+The report keeps the standard measurements and records their decision
+under `standard_status`. Inspect `late_replay` for the second comparison.
+The outer `status` covers both. A late match cannot clear an earlier
+error. If late readings are too sparse, the result remains inconclusive
+even when every standard check passes. This option changes read timing
+only. It cannot change the program or establish physical valve behavior.
+
 On both the diagnostic and grouped observation paths, controller-time
 mode allows four seconds for each standard identity or operating-state
 property at the beginning and end of the check. This applies to the
