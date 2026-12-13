@@ -51,6 +51,19 @@ service. It does not start restore or send application File writes. **Apply** is
 the separate reviewed application-transfer operation and includes its own fresh
 backup and verification phases.
 
+### Final identity check after backup
+
+After the controller acknowledges the end of backup mode, the tool confirms
+the device identity against the opening check. It allows up to four seconds
+for an individual standard identity read. A timeout can trigger up to two
+extra reads of the same property, with at most four extra reads for the group.
+The capture records those interruptions in `closing_identity_misses`. The
+verification result includes them when the capture follows a transfer.
+
+The controller must still answer all six identity fields. An unexpected
+response or an identity change fails verification. Recovery never sends a
+second backup request or repeats a file transfer.
+
 The interface explains backup-mode transitions beside these actions. New status,
 review, capture and verification data include `backup_effects`, profile
 `jci-native-backup-effects/1`. `possible_state_commands` and `file_reads` declare

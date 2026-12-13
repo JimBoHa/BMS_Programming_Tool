@@ -105,6 +105,20 @@ def identity_budget(session, intent, method, *, missed=None):
     for key in ("valve", "damper"):
         for prop in ("device-type", "priority-array"):
             allowed.add((points[key], prop))
+    with identity_properties(session, allowed, missed):
+        yield
+
+
+@contextmanager
+def closing_identity(session, device, missed):
+    """Limit post-backup retries to standard identity properties on the selected device."""
+    allowed = {(device, prop) for prop in ("object-identifier", *IDENTITY_FIELDS)}
+    with identity_properties(session, allowed, missed):
+        yield
+
+
+@contextmanager
+def identity_properties(session, allowed, missed):
     missing = object()
     previous = session.get("slow_identity_properties", missing)
     original = session.get("observation_identity_misses", missing)
