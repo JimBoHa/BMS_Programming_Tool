@@ -209,6 +209,11 @@ to an acknowledged inline installation or retained application restore.
    reply or a changed image still stops verification. The service never
    repeats a state command or elapsed-time write. If a backup ends
    without confirmation, check the controller status before continuing.
+   For slow routes, `slow_identity_reads=true` allows four seconds for each
+   standard Device identity property on this station during the review and
+   its matching confirmation. The plan reports `identity_read_seconds`.
+   A longer configured wait stays in force. The option issues no retries
+   and leaves the overall operation limit and write timeouts unchanged.
 3. POST the one-use token, review digest and a new operation ID to
    `/api/bacnet/controller/native-application/installed/elapsed/apply` with
    `same_elapsed_seconds_confirmed=true`. The service checks the full backup
