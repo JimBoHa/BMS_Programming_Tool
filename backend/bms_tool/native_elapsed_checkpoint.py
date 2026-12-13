@@ -31,6 +31,7 @@ CHECKPOINT_MODELS = frozenset({"FX-PCV1630-0", "MS-VMA1630-0"})
 class CheckpointReview(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
+    verify_inactive_priority_16: StrictBool = False
 
 
 class CheckpointApply(StrictModel):
@@ -259,7 +260,24 @@ def confirmed_source(native, intent, tip, recalls, live, payload, *, installed):
     )
 
 
-async def point(native, session, intent, bound):
+def priority_state(priorities, *, verify_inactive_priority_16):
+    if len(priorities) != 16:
+        raise ValueError("The binary counter has an incomplete priority array.")
+    if verify_inactive_priority_16:
+        last = priorities[15]
+        if (
+            not all(getattr(p, "_choice", None) == "null" for p in priorities[:15])
+            or getattr(last, "_choice", None) != "enumerated"
+            or int(last.enumerated) != 0
+        ):
+            raise ValueError("Expected only inactive Enumerated zero at priority 16.")
+        return {"inactive_priority_16": {"type": "enumerated", "value": 0}}
+    if any(getattr(p, "_choice", None) != "null" for p in priorities):
+        raise ValueError("The binary counter has a command or an incomplete priority array.")
+    return {}
+
+
+async def point(native, session, intent, bound, *, verify_inactive_priority_16=False):
     obj = bound["object"]
     device = intent["identity"]["device"]
 
@@ -278,8 +296,9 @@ async def point(native, session, intent, bound):
     ):
         raise ValueError("The station or counter identity or health changed.")
     priorities = list(await read(87, PriorityArray))
-    if len(priorities) != 16 or any(getattr(p, "_choice", None) != "null" for p in priorities):
-        raise ValueError("The binary counter has a command or an incomplete priority array.")
+    ownership = priority_state(
+        priorities, verify_inactive_priority_16=verify_inactive_priority_16
+    )
     timestamps = {}
     for pid in (16, 114, 115):
         stamp = await read(pid, DateTime)
@@ -289,14 +308,15 @@ async def point(native, session, intent, bound):
         raise ValueError(
             "The binary point is no longer inactive at the exact current elapsed time."
         )
-    return {"timestamps": timestamps, "change_count": count}
+    return {"timestamps": timestamps, "change_count": count, **ownership}
 
 
 async def prepare(native, options, session, recovery_info):
     intent, tip, current, bound = source(native, options)
     wait = identity_scope(native, options, session)
     native.phase("checking the inactive counter before backup")
-    before = await point(native, session, intent, bound)
+    check = {"verify_inactive_priority_16": options.verify_inactive_priority_16}
+    before = await point(native, session, intent, bound, **check)
     extra = {}
     if recovery_info:
         extra["file_recovery"] = recovery_info["file_read_recovery"]["attempts"]
@@ -306,7 +326,7 @@ async def prepare(native, options, session, recovery_info):
     native.phase("checking saved data and the inactive counter after backup")
     if not capture["source_identity_matches"] or files != current:
         raise ValueError("The returned program or saved data changed. Read back again.")
-    if await point(native, session, intent, bound) != before:
+    if await point(native, session, intent, bound, **check) != before:
         raise ValueError("Binary state history changed during preflight.")
     if source(native, options)[1] != tip:
         raise ValueError("The stored counter readback changed during review.")
@@ -387,6 +407,8 @@ async def apply(native, request, *, installed=False):
                 "identity_read_seconds" in body
             ):
                 raise ValueError("The reviewed device identity timing changed.")
+            if options.verify_inactive_priority_16 != ("inactive_priority_16" in body["history"]):
+                raise ValueError("The reviewed priority confirmation changed.")
             _, fresh, files, proof = await prepare(native, options, session, reads)
             if files != old or any(body[k] != v for k, v in proof.items()):
                 raise ValueError("The counter, binary history or returned configuration changed.")
@@ -439,13 +461,14 @@ async def apply(native, request, *, installed=False):
             # Even a lost reply can be followed by an independent read. Never retry the write.
             try:
                 native.phase("checking the inactive counter after dispatch")
-                state = await point(native, session, intent, counter)
+                check = {"verify_inactive_priority_16": options.verify_inactive_priority_16}
+                state = await point(native, session, intent, counter, **check)
                 if state != proof["history"]:
                     raise ValueError("The state count or a reset timestamp changed.")
                 kwargs = {"recover_missing_file_reply": True} if reads else {}
                 observed = await native.verify(session, intent, **kwargs)
                 native.phase("checking counter history after independent verification")
-                if await point(native, session, intent, counter) != state:
+                if await point(native, session, intent, counter, **check) != state:
                     raise ValueError("The binary state history changed during verification.")
                 if observed.get("status") == ("verified" if installed else "recovered_original"):
                     _, post = recovery.captured(native, intent, observed["verification_capture_id"])
