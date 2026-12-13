@@ -735,6 +735,12 @@ interval after a communication gap. A steady limiter output gets two seconds
 to reach the output object. A difference above 0.1 percentage point after
 settling is reported with the row index. A match requires the existing
 protection checks, a filled history and at least 30 settled readings.
+For a connected output, a response taking up to five seconds can count when
+the controller reports the same countdown on both sides of the signals.
+The countdown must still advance consistently across the recording. A
+changed tick is excluded and a longer poll is an interruption. This timing
+allowance applies only to read-only observations after connection. It leaves
+the original pre-transfer review and controller timing unchanged.
 Changing and settling readings stay in the record. This read-only request
 neither commands the valve nor modifies the transfer receipt. A matching
 output value cannot establish valve travel, hot water flow or heat delivery.

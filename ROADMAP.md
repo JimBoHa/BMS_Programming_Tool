@@ -560,6 +560,9 @@ can route those two signals to a proportional program after checking the
 live observation again. It checks the extra port, saved parameters, original
 destinations and command owners. The transfer receipt documents application
 preservation. Operating response still requires a separate field check.
+The connected output check accepts routed replies up to five seconds
+when the controller countdown agrees before and after the signals. The
+pre-connection timing criteria and the minimum settled count stay in place.
 The [inline monitor](docs/native-inline-monitor.md) also checks an explicitly
 selected Unoccupied module behind a Not Set schedule on supported full
 windows. Commissioning still requires independent confirmation of the

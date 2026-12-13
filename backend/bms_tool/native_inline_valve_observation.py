@@ -63,7 +63,7 @@ def reviewed(native, options):
 
 def compare(rows, selectors, missed):
     """Report upstream demand, limiter output and the output object's present value separately."""
-    protection = readback.compare_control(rows, selectors, missed=missed)
+    protection = readback.compare_control(rows, selectors, missed=missed, connected=True)
     gaps = reads.gaps(rows, missed, 160)
     settled = []
     changing = []
@@ -76,7 +76,7 @@ def compare(rows, selectors, missed):
         if index in gaps:
             previous = None
             unsettled = True
-        if row["clock"] != row["closing_clock"] or row["received"] - row["requested"] >= 1:
+        if not readback.same_countdown(row, connected=True):
             changing.append(index)
             continue
         desired = row["proposed_valve"]
