@@ -51,6 +51,7 @@ class GroupedApply(StrictModel):
     review_sha256: restore.Hash
     grouped_observation_confirmed: StrictBool
     application_transfer_confirmed: StrictBool
+    recover_missing_file_reply: StrictBool = False
 
 
 def receipt_fields(options):

@@ -280,6 +280,15 @@ class NativeInstanceRecoveryPreview(NativePreview):
     recovery_origin_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+def _confirmed_restore(receipt):
+    stages = [event["stage"] for event in receipt["events"]]
+    return (
+        stages.count("application-file-acknowledged") == 1
+        and stages.count("ack-end-restore") == 1
+        and stages.index("application-file-acknowledged") < stages.index("ack-end-restore")
+    )
+
+
 class NativeCredentials(StrictModel):
     backup: SecretStr
     restore: SecretStr
@@ -560,7 +569,7 @@ class NativeApplications(
             raise ValueError("Native and standard controller identities disagree.")
         return identity, info
 
-    async def capture_session(self, options, session, *, identity=None):
+    async def capture_session(self, options, session, *, identity=None, file_recovery=None):
         self.storage.require_capture_capacity()
         self.phase("capturing original application and saved parameters")
         if identity is None:
@@ -583,7 +592,8 @@ class NativeApplications(
             started = True
             for file_id in (11, 12, 3):
                 self.phase(f"capturing backup File {file_id}")
-                files[file_id] = await self.files.read(session, file_id, chunk=chunk)
+                extra = {} if file_recovery is None else {"recovery": file_recovery}
+                files[file_id] = await self.files.read(session, file_id, chunk=chunk, **extra)
         except (ValueError, TimeoutError, OSError, sqlite3.Error, asyncio.CancelledError) as exc:
             capture_error = exc
             raise
@@ -1437,7 +1447,7 @@ class NativeApplications(
                 max(0, min(RESTORE_READINESS_INTERVAL, deadline - time.monotonic()))
             )
 
-    async def verify(self, session, intent):
+    async def verify(self, session, intent, *, recover_missing_file_reply=False):
         self.phase("reading back the physical station")
         change_kind = intent.get("change_kind", "instance")
         if change_kind not in (
@@ -1591,8 +1601,12 @@ class NativeApplications(
             return result
         options = DeviceDetailsRequest(**intent["target"], device=identity["device"])
         try:
+            extra = {}
+            if recover_missing_file_reply:
+                result["file_read_recovery"] = {"maximum_extra_reads": 1, "attempts": []}
+                extra["file_recovery"] = result["file_read_recovery"]["attempts"]
             backup, files, _ = await self.capture_session(
-                options, session, identity=observed["identity"]
+                options, session, identity=observed["identity"], **extra
             )
             digest = sha(MoiIdentity(files[3]).data)
             result.update(
@@ -1831,6 +1845,13 @@ class NativeApplications(
             self.plans.pop(request.token, None)
             raise ValueError(inline_shadow.TRANSFER_HOLD)
         inline_operation = INLINE_OPERATIONS.get(inline_kind)
+        recover_reply = (
+            (
+                inline_kind == inline_grouped.KIND
+                and isinstance(request, inline_grouped.GroupedApply)
+            )
+            or (inline_kind == grouped_valve.KIND and isinstance(request, grouped_valve.ValveApply))
+        ) and request.recover_missing_file_reply
         if (
             sum(
                 (
@@ -2436,6 +2457,7 @@ class NativeApplications(
                                 request, "name_change_confirmed", False
                             ),
                             "application_transfer_confirmed": True,
+                            **({"recover_missing_file_reply": True} if recover_reply else {}),
                             **recovery,
                         }
                     )
@@ -2496,7 +2518,20 @@ class NativeApplications(
                     readiness = await self.wait_for_restore_readiness(session, intent)
                     result["restore_readiness"] = readiness
                     if readiness["ready"]:
-                        result.update(await self.verify(session, intent))
+                        extra = {}
+                        if recover_reply:
+                            active = self.storage.receipt(receipt_id)
+                            if (
+                                active["intent"] != intent
+                                or not active["pending"]
+                                or active["result"] is not None
+                                or not _confirmed_restore(active)
+                            ):
+                                raise ValueError(
+                                    "Confirm the transfer receipt before verification."
+                                )
+                            extra["recover_missing_file_reply"] = True
+                        result.update(await self.verify(session, intent, **extra))
                     else:
                         result["readback"] = readiness["observation"]
                         latest = next(

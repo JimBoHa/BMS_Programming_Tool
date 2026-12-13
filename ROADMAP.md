@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+[Grouped post-transfer verification](docs/native-inline-monitor.md#recovering-a-verification-read)
+can repeat one unanswered file read after the controller acknowledges
+the image and ends the restore. The backup still needs to match the
+reviewed application.
+
 [Grouped transfer checks](docs/native-inline-monitor.md#recovering-a-preflight-read)
 can repeat an unanswered station or priority read before a download.
 The tool records recovered reads and keeps the original checks for a

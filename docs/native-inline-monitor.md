@@ -581,6 +581,25 @@ flow for review. Consider stack effect, exhaust, leakage and sensor
 accuracy. Keep the reported CFM in the calculation. A sensor fault,
 test mode or unsafe heat proposal still requires investigation.
 
+#### Recovering a verification read
+
+For a grouped observation or valve connection, the caller can set
+`recover_missing_file_reply` to `true` on that Apply request. It defaults
+to `false`. This option only affects the first verification backup. The
+original backup, review and write procedure stay the same.
+
+After the application and end of restore are acknowledged in that order,
+the tool checks readiness and the pending receipt. If one file request
+receives no reply, the tool may read the same offset and length once
+more with a different transaction ID. Files 11, 12 and 3 share one extra
+read. An explicit error or an unexpected reply remains a failure.
+
+Inspect `result.file_read_recovery.attempts` for the file, offset,
+transaction IDs and result of the extra read. The tool still checks the
+complete application and saved settings. When verification is uncertain,
+use the original receipt to check the controller. Avoid a second download.
+Confirm valve behavior separately with live measurements.
+
 #### Recovering a preflight read
 
 Grouped observation and proportional valve reviews can check many proposed
