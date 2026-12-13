@@ -20,6 +20,11 @@ can repeat an unanswered station or priority read before a download.
 The tool records recovered reads and keeps the original checks for a
 changed device, active command or occupied identifier.
 
+The [valve connection review](docs/native-inline-monitor.md#connecting-the-observed-proportional-valve)
+can also qualify slower routed replies when the controller reports the same
+countdown before and after reading the proposal. The option remains bound
+to the reviewed transfer. The airflow, temperature and valve checks still apply.
+
 The [airflow communication checks](docs/native-inline-monitor.md#brief-communication-outages)
 can recover from a brief loss of replies on a busy serial trunk. Evidence
 retains the missed polls, timing and all received values. No controller

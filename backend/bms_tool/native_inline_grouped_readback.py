@@ -227,9 +227,10 @@ def same_countdown(row, *, connected):
     )
 
 
-def compare_control(rows, selectors, *, missed=None, connected=False):
+def compare_control(rows, selectors, *, missed=None, connected=False, routed=False):
     """Check each stable controller observation against instantaneous protection limits."""
     errors = Counter()
+    extended = connected or routed
     stable = 0
     low = at_limit = taper = positive = unfilled = 0
     previous = None
@@ -257,7 +258,7 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
         if (
             not 0 <= previous_end <= start < end <= 125
             or (previous_end and start - previous_end > 2.5 and index not in gaps)
-            or end - start > (CONNECTED_POLL_SECONDS if connected else 2.5)
+            or end - start > (CONNECTED_POLL_SECONDS if extended else 2.5)
         ):
             errors["observation_interruption"] += 1
         previous_end = end
@@ -274,7 +275,7 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
             upper = min(upper, end - elapsed)
         if lower >= upper:
             errors["clock_disagreement"] += 1
-        if not same_countdown(row, connected=connected):
+        if not same_countdown(row, connected=extended):
             # A transition during transmission can conceal a recovery.
             reset_required = False
             waiting_since = None

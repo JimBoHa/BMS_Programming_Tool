@@ -719,6 +719,14 @@ and a fresh backup of the running observation.
    inputs as in the grouped review. Inspect the two existing destinations,
    the additional output port and the fresh response trace. A later grouped
    observation, restart, modified tuning or changed source requires review.
+   For a slow routed connection, you can include `"routed_valve_reads": true`
+   in this review. The review and the last check before transfer will count
+   a reply taking up to five seconds only when both controller ticks match.
+   A change of tick excludes that reading. A longer reply fails the check.
+   The review reports the longest poll in seconds. At least 30 stable reads,
+   35 seconds of controller progress, full airflow history and all output
+   checks are still required. Omitting the option preserves the original
+   timing rules and receipt format. This setting never retries a write.
 3. POST the one-use token, review digest and new operation ID to
    `inline-sequence/grouped/valve/apply` with both `valve_connection_confirmed`
    and `application_transfer_confirmed`. Studio repeats the checks, backs up
