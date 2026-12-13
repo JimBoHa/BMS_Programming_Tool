@@ -30,6 +30,8 @@ scope = monitor.allocation_scope
 
 class GroupedReview(monitor.MonitorReview):
     sampling: Literal["completed-second", "guarded-second"] = "completed-second"
+    prior_observation_receipt: restore.Identifier | None = None
+    prior_return_receipt: restore.Identifier | None = None
     local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
     paired_allocation_reads: StrictBool = False
     clock_receipt: restore.Identifier
@@ -49,6 +51,8 @@ class GroupedApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if options.prior_observation_receipt is None and options.prior_return_receipt is None:
+        exclude.update(("prior_observation_receipt", "prior_return_receipt"))
     if options.sampling == "completed-second":
         exclude.add("sampling")
     if options.local_unoccupied_module is None:
@@ -111,6 +115,7 @@ def compile_grouped(identity, files, options, trials):
         trials["airflow"]["monitor_receipt"] != options.flow_receipt
         or trials["clock"]["monitor_receipt"] != options.clock_receipt
         or trials["original_shape"] != proof.application_shape(restore.merged(files)[1])
+        or not proof.recovery_matches(options, trials)
     ):
         raise ValueError("The observed sampling trials do not match this program.")
     return payload, {

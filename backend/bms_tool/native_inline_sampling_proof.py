@@ -112,13 +112,132 @@ def pair(native, target, identity, mode, trial, returned, shape):
     }
 
 
+def recovery_matches(options, trials):
+    # Earlier drawing-only callers provide the compilation fields without
+    # either receipt. They must never accept a proof that uses recovery.
+    observation = getattr(options, "prior_observation_receipt", None)
+    returned = getattr(options, "prior_return_receipt", None)
+    if observation is None and returned is None:
+        return "recovered_observation" not in trials
+    record = trials.get("recovered_observation")
+    return bool(
+        observation
+        and returned
+        and observation != returned
+        and options.sampling == "guarded-second"
+        and isinstance(record, dict)
+        and record.get("monitor_receipt") == observation
+        and record.get("recovery_receipt") == returned
+    )
+
+
+def checked_capture(storage, key, identity, target):
+    backup, files = storage.load(key)
+    if (
+        backup["id"] != key
+        or backup["identity"] != identity
+        or backup["target"] != target
+        or backup.get("source_identity_matches") is not True
+        or set(files) != {3, 11, 12}
+    ):
+        raise ValueError("The prior observation needs a complete capture of this controller.")
+    return backup, files
+
+
+def recovered(native, target, identity, files, trials, station, options):
+    """Recheck one output-free installation and its exact verified return."""
+    from . import native_inline_grouped as grouped
+
+    recovery, observed, last_trial = station[:3]
+    intent, result = completed(observed, identity, target, grouped.KIND, grouped.PROFILE)
+    undo, post = completed(recovery, identity, target, "application-restore", restore.PROFILE)
+    _, last = completed(last_trial, identity, target, "application-restore", restore.PROFILE)
+    req = intent["grouped_request"]
+    request = undo["restore_source"]["request"]
+    if (
+        req.get("sampling", "completed-second") != "completed-second"
+        or intent["compilation"]["sampling_proof"] != trials
+        or intent["compilation"]["controls_outputs"] is not False
+        or not (
+            datetime.fromisoformat(last["observed_at"])
+            <= datetime.fromisoformat(intent["created_at"])
+            <= datetime.fromisoformat(result["observed_at"])
+            <= datetime.fromisoformat(undo["created_at"])
+            <= datetime.fromisoformat(post["observed_at"])
+        )
+        or request["restore_capture_id"] != intent["review_capture_id"]
+        or request["restore_capture_id"] != req["capture_id"]
+    ):
+        raise ValueError(
+            "The prior observation did not follow these trials and return to its original."
+        )
+    store = native.storage
+    source, original = checked_capture(store, req["capture_id"], identity, target)
+    current, current_files = checked_capture(store, options.capture_id, identity, target)
+    if (
+        source["evidence_sha256"] != req["snapshot_sha256"]
+        or source["evidence_sha256"] != request["restore_snapshot_sha256"]
+        or sha(restore.merged(original)[1].data) != undo["native_payload_sha256"]
+        or current["evidence_sha256"] != options.snapshot_sha256
+        or options.capture_id in (req["capture_id"], post["verification_capture_id"])
+        or not (
+            datetime.fromisoformat(last["observed_at"])
+            <= datetime.fromisoformat(source["captured_at"])
+            <= datetime.fromisoformat(intent["created_at"])
+        )
+        or datetime.fromisoformat(current["captured_at"])
+        < datetime.fromisoformat(post["observed_at"])
+    ):
+        raise ValueError("The prior observation return identifies a different original.")
+    _, start = checked_capture(store, intent["backup_id"], identity, target)
+    restore.fresh_current(original, start)
+    _, installed = checked_capture(store, result["verification_capture_id"], identity, target)
+    _, before_return = checked_capture(store, undo["backup_id"], identity, target)
+    _, restored = checked_capture(store, post["verification_capture_id"], identity, target)
+    if (
+        grouped.verify(native, intent, installed) != result["preservation"]
+        or sha(MoiIdentity(before_return[3]).data) != intent["native_payload_sha256"]
+        or restore.verify_restore(store, undo, restored) != post["preservation"]
+    ):
+        raise ValueError("The prior observation or its recovery failed independent readback.")
+    restore.fresh_current(installed, before_return)
+    restore.fresh_current(restored, current_files)
+    restore.fresh_current(current_files, files)
+    return {
+        "monitor_receipt": intent["id"],
+        "recovery_receipt": undo["id"],
+        "observation_intent_sha256": intent["evidence_sha256"],
+        "recovery_intent_sha256": undo["evidence_sha256"],
+        "observation_readback_sha256": result["evidence_sha256"],
+        "recovery_readback_sha256": post["evidence_sha256"],
+    }
+
+
 def history(native, options, identity, files):
     target = native.target(options)
+    prior = (
+        options.prior_observation_receipt is not None or options.prior_return_receipt is not None
+    )
     station = [
         record
         for record in native.storage.receipts(include_events=False)
         if record["intent"]["target"] == target
-    ][:4]
+        or (prior and record["intent"].get("identity") == identity)
+    ][:6]
+    history_rows = station
+    if prior:
+        if (
+            len(station) != 6
+            or options.sampling != "guarded-second"
+            or station[0]["intent"]["id"] != options.prior_return_receipt
+            or station[1]["intent"]["id"] != options.prior_observation_receipt
+            or len({r["intent"]["id"] for r in station}) != 6
+            or any(r["intent"]["connector_config"] != native.bacnet.config for r in station)
+        ):
+            raise ValueError("Select the prior observation and its immediate verified return.")
+        station = station[2:]
+    else:
+        station = station[:4]
     if len(station) != 4:
         raise ValueError("First verify both full windows and return each to its original program.")
     flow_return, flow, clock_return, clock = station
@@ -129,8 +248,13 @@ def history(native, options, identity, files):
     ):
         raise ValueError("Select the two most recent full trials and their completed recoveries.")
     shape = application_shape(restore.merged(files)[1])
-    return {
+    trials = {
         "original_shape": shape,
         "clock": pair(native, target, identity, "clock-30", clock, clock_return, shape),
         "airflow": pair(native, target, identity, "airflow-30", flow, flow_return, shape),
     }
+    if prior:
+        trials["recovered_observation"] = recovered(
+            native, target, identity, files, trials, history_rows, options
+        )
+    return trials

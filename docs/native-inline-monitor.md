@@ -486,8 +486,26 @@ Studio records each attempted observation in its private local database.
 A failed or incomplete check leaves the previous result in the history and
 prevents it from qualifying a new transfer. Both latest results must match
 within 24 hours. Studio independently recomputes the comparisons. This API
-does not accept a client-supplied trace. The two trials and their recoveries
-must be the most recent four transfers for the target.
+does not accept a client-supplied trace. The standard review requires the two
+trials and their recoveries to be the most recent four transfers for the target.
+
+### Reviewing a timing change after a verified return
+
+If the first grouped observation used `completed-second` and the controller
+has already returned to the exact original, you can review a second observation
+with `guarded-second` without reinstalling both diagnostics. Capture the
+restored controller again and review a fresh local observation as in step 2.
+Include the first grouped transfer ID as `prior_observation_receipt` and its
+verified return ID as `prior_return_receipt` in step 3. Supply both IDs along
+with the clock and airflow trial IDs.
+
+Studio checks the six consecutive transfers, their order, route, controller,
+interface and recorded results. It replays both unexpired window comparisons,
+reconstructs the earlier drawing and original return, and checks both readbacks
+and the current saved configuration. An intervening operation, changed program,
+unresolved transfer or missing backup prevents reuse. A failed valve proposal
+from the old observation remains a failed proposal. The new drawing needs its
+own live comparison and a separate review before connecting a valve.
 
 The historical comparison allows the flow module's calculated autocalibration
 offset to vary. Every new review and its fresh backup must still agree.
