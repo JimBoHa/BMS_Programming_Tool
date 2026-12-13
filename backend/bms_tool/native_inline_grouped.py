@@ -38,6 +38,7 @@ class GroupedReview(monitor.MonitorReview):
     prior_return_receipt: restore.Identifier | None = None
     local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
     paired_allocation_reads: StrictBool = False
+    combine_clock_observations: StrictBool = False
     clock_receipt: restore.Identifier
     flow_receipt: restore.Identifier
     draft_review_sha256: restore.Hash
@@ -63,6 +64,8 @@ def receipt_fields(options):
         exclude.add("local_unoccupied_module")
     if not options.paired_allocation_reads:
         exclude.add("paired_allocation_reads")
+    if not options.combine_clock_observations:
+        exclude.add("combine_clock_observations")
     return {"grouped_request": options.model_dump(exclude=exclude)}
 
 

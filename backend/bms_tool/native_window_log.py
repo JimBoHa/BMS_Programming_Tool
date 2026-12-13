@@ -68,6 +68,10 @@ def latest(storage, intent, selectors):
     """Only the service can create a qualification record. Never import a client trace."""
     with storage.store.connect() as db:
         row = _latest(db, intent["id"])
+    return _validate(row, intent, selectors, status="matched")
+
+
+def _validate(row, intent, selectors, *, status):
     if not row or not row[1]:
         raise ValueError("Run a complete observation of the installed sampling monitor.")
     wrapper = checked(row[1])
@@ -95,7 +99,7 @@ def latest(storage, intent, selectors):
         or check["authorizes_transfer"] is not False
         or not check["last_restore_time"]
         or check["selectors"] != selectors
-        or check["comparison"]["status"] != "matched"
+        or check["comparison"]["status"] != status
     ):
         raise ValueError("The latest sampling evidence is expired, inconsistent or inconclusive.")
     if check["profile"] == retained.PROFILE:
@@ -123,3 +127,102 @@ def latest(storage, intent, selectors):
     if computed != check["comparison"]:
         raise ValueError("The latest sampling evidence is inconsistent with the measured values.")
     return check
+
+
+def paired_clock(storage, intent, selectors):
+    """Reopen the last two clock runs without altering either observation."""
+    if intent["compilation"]["window_probe"]["mode"] != "clock-30":
+        raise ValueError("Only the deterministic clock diagnostic supports paired observations.")
+    with storage.store.connect() as db:
+        rows = db.execute(
+            "SELECT sequence,body FROM application_window_observations "
+            "WHERE receipt_id=? ORDER BY sequence DESC LIMIT 2",
+            (identifier(intent["id"]),),
+        ).fetchall()
+    if len(rows) != 2:
+        raise ValueError("Two consecutive clock observations are required.")
+
+    runs = [_validate(row, intent, selectors, status="inconclusive") for row in reversed(rows)]
+    first, last = runs
+    if (
+        first["last_restore_time"] != last["last_restore_time"]
+        or datetime.fromisoformat(first["finished_at"])
+        >= datetime.fromisoformat(last["started_at"])
+        or first["evidence_sha256"] == last["evidence_sha256"]
+    ):
+        raise ValueError("Clock runs must be separate and on the same restart.")
+    comparison = _coverage(runs)
+    return evidence(
+        {
+            "profile": "native-paired-clock-coverage/1",
+            "receipt_id": intent["id"],
+            "target": intent["target"],
+            "identity": intent["identity"],
+            "native_sha256": intent["native_payload_sha256"],
+            "started_at": first["started_at"],
+            "finished_at": last["finished_at"],
+            "last_restore_time": last["last_restore_time"],
+            "read_only": True,
+            "authorizes_transfer": False,
+            "observations_sha256": [run["evidence_sha256"] for run in runs],
+            "comparison": comparison,
+        }
+    )
+
+
+def _coverage(runs):
+    phases = set()
+    counts = []
+    rollovers = repeats = comparisons = 0
+    for run in runs:
+        timing = run.get("controller_time") or {}
+        result = run["comparison"]
+        standard = result.get("standard_replay", {})
+        if (
+            timing.get("profile") != stamps.CLOCK_SETTLING
+            or result["errors"]
+            or standard.get("errors") != {}
+            or result["early_previous_mean_reads"]
+            or result["countdown_advance"] < 60
+            or result["compared_means"] < 30
+            or result["register_positions"] != 30
+            or result["cross_checks"] < 30
+        ):
+            raise ValueError("Each clock run needs consistent settled means and all registers.")
+        # Replay timing separately. Never compare separated runs as adjacent
+        # seconds, and never choose a sample based on the value it returned.
+        rows, alignment = run["observations"], run["clock_alignment"]
+        gaps = cadence.validate(
+            alignment, rows, missed=timing.get("missed_polls"), controller_time=True
+        )
+        clock = stamps.Clock(indication=True)
+        covered = set()
+        for index, (row, bounds) in enumerate(zip(alignment + rows, timing["bounds"], strict=True)):
+            valid = clock.add(
+                row, bounds, calibration=index < len(alignment), recovered=index in gaps
+            )
+            if valid and clock.stable(row, stamps.LATE):
+                covered.add(retained.countdown(row["clock"]))
+        if len(covered) != result["clock_positions"]:
+            raise ValueError("Inconsistent settled clock positions.")
+        phases.update(covered)
+        counts.append(len(covered))
+        # Both passes have veto power. The rollover must be observed directly
+        # within a standard replay, and the repeat within a settled replay.
+        rollovers += standard["rollovers"]
+        repeats += result["same_second_pairs"]
+        comparisons += result["compared_means"]
+    if len(phases) != 60 or not rollovers or not repeats:
+        raise ValueError("Clock coverage still lacks a position, rollover or repeated reading.")
+    return {
+        "mode": "clock-30",
+        "status": "matched",
+        "errors": {},
+        "clock_positions": len(phases),
+        "settled_positions_by_run": counts,
+        "standard_rollovers": rollovers,
+        "same_second_pairs": repeats,
+        "compared_means": comparisons,
+        "controls_outputs": False,
+        "physical_operation_verified": False,
+    }
