@@ -282,9 +282,18 @@ class DeviceDetails:
         timeout = self.timeout
         if index is None and (obj, prop) in session.get("slow_identity_properties", ()):
             timeout = max(timeout, 4.0)
-        value = await asyncio.wait_for(
-            read_property(session["app"], session["target"], obj, prop, index), timeout
-        )
+
+        async def read():
+            return await asyncio.wait_for(
+                read_property(session["app"], session["target"], obj, prop, index), timeout
+            )
+
+        recover = session.get("elapsed_identity_reads")
+        if recover and index is None and (obj, prop) in recover[0]:
+            timeout = max(timeout, 4.0)
+            value = await recover[1](obj, prop, read)
+        else:
+            value = await read()
         self._guard(session)
         return value
 

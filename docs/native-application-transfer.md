@@ -119,6 +119,20 @@ operational state around two point reads. Both reads must agree and pass the
 object identifier, name, service and reliability checks. A changing counter or
 failed check yields `unconfirmed`.
 
+#### Brief interruptions during the counter check
+
+During post-transfer verification the tool allows four seconds for each
+standard identity property in the counter check. It can repeat a timed-out
+identity read or a confirmed, unanswered status or counter property read
+once. Two extra reads cover the entire check. The receipt keeps the missed
+properties, times and recovery results under `elapsed_read_recovery`, separate
+from the measured values in `counter_readback`.
+
+A rejection, invalid response, changed route or conflicting reading stops
+the check. The retry never starts a second backup or writes an object. The
+original storage discrepancy still requires verification. Recovery reviews
+and counter writes have their own unchanged checks.
+
 An exact live match can also support an independent clock observation on a
 diagnostic application. It does not certify the saved counter, clear the
 pending receipt, or show that the airflow calculation works. Use **Read back
@@ -216,6 +230,13 @@ to an acknowledged inline installation or retained application restore.
    its matching confirmation. The plan reports `identity_read_seconds`.
    A longer configured wait stays in force. The option issues no retries
    and leaves the overall operation limit and write timeouts unchanged.
+   Set `recover_missing_counter_reply=true` on the installed review to repeat
+   an unanswered identity or counter property once. Review and confirmation
+   each allow two extra property reads shared by their checks before and
+   after the backup. Inspect `counter_read_recovery.attempts` in the plan
+   and dispatch event for the property and outcome. Rejections, uncertain
+   routes and changed health or history still stop the checkpoint. This
+   option leaves the file-read allowance and the single write unchanged.
 3. POST the one-use token, review digest and a new operation ID to
    `/api/bacnet/controller/native-application/installed/elapsed/apply` with
    `same_elapsed_seconds_confirmed=true`. The service checks the full backup
@@ -240,6 +261,13 @@ backup and after the elapsed-time write. A change before dispatch stops
 the operation. A change after dispatch keeps the receipt pending for
 inspection. The only write remains the existing elapsed seconds. The
 tool never releases, issues or restores a priority command in this workflow.
+
+On an installed application, you can combine this check with
+`recover_missing_counter_reply=true` on either supported model. If the
+first reply is missing, the next reply still has to confirm the reviewed
+state. A transition to active or a change to the priority array stops
+the operation. The confirmation shares its two extra property reads
+across the checks on both sides of the backup.
 
 ## Backup and verification effects
 
