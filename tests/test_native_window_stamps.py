@@ -57,6 +57,38 @@ def test_centered_schedule_observes_both_sides_of_a_rollover_on_a_variable_route
     assert clock.pair and clock.rolled_over
 
 
+@pytest.mark.parametrize(
+    ("latency", "origin"),
+    [
+        ((0.25, 1.0, 0.4, 0.85), 0.4),
+        ((0.95, 1.1, 1.05, 0.35, 0.3), 0.45),
+        ((0.4, 1.05, 0.75, 0.75, 0.65, 0.95), 0.65),
+    ],
+)
+def test_repeating_route_supplies_two_distinct_reads_in_one_second(latency, origin):
+    clock = timing.Clock(target_rollover=True)
+    send = 0.0
+    measured = []
+    for index in range(MAX_REQUESTS):
+        if send >= MAX_SECONDS:
+            break
+        received = send + latency[index % len(latency)]
+        stamp = int((received + origin - 0.07) * 100)
+        phase = -(stamp // 100) % 60 or 60
+        row = dict(requested=send, received=received, clock=phase, closing_clock=phase)
+        if clock.add(row, [stamp, stamp + 1], calibration=index < cadence.CALIBRATION):
+            measured.append(stamp)
+        observed = [stamp // 100 for stamp in measured]
+        assert clock.pair == (len(observed) > len(set(observed)))
+        pause = clock.delay(calibrating=index + 1 < cadence.CALIBRATION)
+        assert cadence.PAUSE <= pause <= 2.5
+        send = received + pause
+
+    assert len({s % 60 for s in observed}) == 60
+    assert any(a % 60 == 0 and b == a + 1 for a, b in pairwise(observed))
+    assert any(a < b and a // 100 == b // 100 for a, b in pairwise(measured))
+
+
 def test_planning_a_rollover_never_counts_as_observing_one():
     clock = timing.Clock(target_rollover=True)
     # Skip count zero each minute. Planning and repeated calls to delay

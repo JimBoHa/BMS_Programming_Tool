@@ -9,6 +9,8 @@ The [30-second observation](docs/native-inline-monitor.md#measuring-time-on-the-
 can read two earlier sample slots when the route crosses clock changes.
 Both the diagnostic and grouped checks retain the same request size and
 verify the selected addresses again on replay.
+Centered observations on slower routes also vary their timing to
+obtain a second independent reading within one countdown second.
 
 Both [read-only inline observations](docs/native-inline-monitor.md#measuring-time-on-the-controller)
 can retry one missing File 3 reply when explicitly requested. The receipt

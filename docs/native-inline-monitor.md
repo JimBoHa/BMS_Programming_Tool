@@ -375,6 +375,14 @@ earlier gap. Existing observations without the field use the original
 layout. The option is unavailable on single-edge probes and on other timing
 methods.
 
+On a slow route the centered reader may see every countdown value once
+without ever getting two separate replies in the same second. If this
+continues for 75 countdown seconds and the recent median round trip is
+at least 600 milliseconds, the reader alternates targeted reads with a
+short pause of 150 milliseconds. It returns to its usual timing when it
+measures a repeat. The late sampling option retains its own timing. A
+planned repeat never counts as evidence.
+
 The device must bracket a read within 100 milliseconds. The service waits
 for evidence of at least 150 milliseconds since the latest possible tick
 before counting a frame. During this interval a new countdown may be
