@@ -1,0 +1,192 @@
+"""Read-only timing on the device that evaluates the sampling drawing."""
+
+import math
+import statistics
+
+from bacpypes3.apdu import ReadPropertyMultipleACK, ReadPropertyMultipleRequest
+from bacpypes3.basetypes import PropertyReference, ReadAccessSpecification
+from bacpypes3.primitivedata import ObjectIdentifier, Time
+
+from . import native_window_cadence as cadence
+from . import native_window_registers as registers
+
+PROFILE = "controller-window-time/1"
+DAY = 24 * 3600 * 100
+LOCAL_TIME = 57
+MAX_SPAN = 10  # Hundredths of a second between controller timestamps.
+SETTLE = 15
+SKEW = 5
+
+
+def _stamp(row, device):
+    if str(row.objectIdentifier) != device or len(row.listOfResults) != 1:
+        raise ValueError("Missing the selected device's time witness.")
+    field = row.listOfResults[0]
+    if (
+        int(field.propertyIdentifier) != LOCAL_TIME
+        or field.propertyArrayIndex is not None
+        or field.readResult.propertyValue is None
+    ):
+        raise ValueError("Missing the requested controller time.")
+    try:
+        value = field.readResult.propertyValue.cast_out(Time)
+        hour, minute, second, fraction = value
+    except Exception as exc:
+        raise ValueError("Expected one BACnet Time value.") from exc
+    if any(not 0 <= part < limit for part, limit in zip(value, (24, 60, 60, 100), strict=True)):
+        raise ValueError("A controller time field is missing or out of range.")
+    return ((hour * 60 + minute) * 60 + second) * 100 + fraction
+
+
+async def sample(native, session, device, selectors):
+    from .native_inline_activation import sample_requests, sample_values
+
+    def time_read():
+        return ReadAccessSpecification(
+            objectIdentifier=ObjectIdentifier(device),
+            listOfPropertyReferences=[PropertyReference(propertyIdentifier=LOCAL_TIME)],
+        )
+
+    request = ReadPropertyMultipleRequest(
+        listOfReadAccessSpecs=[time_read(), *sample_requests(selectors), time_read()]
+    )
+    reply = await native.files.exchange(session, request, ReadPropertyMultipleACK)
+    if len(reply.listOfReadAccessResults) < 3:
+        raise ValueError("Incomplete controller time brackets.")
+    first, *results, last = reply.listOfReadAccessResults
+    bounds = [_stamp(first, device), _stamp(last, device)]
+    return sample_values(selectors, results), bounds
+
+
+def begin(device):
+    return {"profile": PROFILE, "device": device, "bounds": []}
+
+
+class Clock:
+    """Intersect countdown intervals using only device clocks and host times.
+
+    The device can reply well after evaluating a read. Host timestamps still
+    bound all requests and interruptions. Both clocks must remain consistent.
+    Never consult a sampled signal, an individual register or the mean here.
+    """
+
+    def __init__(self):
+        self.previous = None
+        self.last = None
+        self.tick = 0
+        self.low, self.high = -math.inf, math.inf
+        self.min_offset, self.max_offset = -math.inf, math.inf
+        self.covered = set()
+        self.durations = []
+        self.pair = False
+        self.trying = False
+        self.previous_observed = None
+        self.elapsed = 0
+        self.seconds = 0
+        self.host_end = None
+
+    def add(self, row, bounds, *, calibration):
+        if (
+            not isinstance(bounds, list)
+            or len(bounds) != 2
+            or any(type(t) is not int or t < 0 or t >= DAY for t in bounds)
+        ):
+            raise ValueError("Invalid controller time witness.")
+        stamp, end = bounds
+        start, stop = row["requested"], row["received"]
+        self.host_end = stop
+        span = (end - stamp) % DAY
+        if span > MAX_SPAN or span > (stop - start) * 100 + SKEW:
+            raise ValueError("Controller time brackets are too far apart.")
+        if self.last is not None:
+            gap = (stamp - self.last) % DAY
+            if not 0 < gap <= 500:
+                raise ValueError("Controller time stopped, reversed or jumped.")
+            self.elapsed += gap
+        self.last = end
+        self.seconds = self.elapsed
+        self.elapsed += span
+        self.min_offset = max(self.min_offset, self.elapsed - 100 * stop)
+        self.max_offset = min(self.max_offset, self.seconds - 100 * start)
+        if self.min_offset > self.max_offset + SKEW:
+            raise ValueError("Host and controller clocks disagree.")
+        for name in ("clock", "closing_clock"):
+            phase = registers.countdown(row[name])
+            if self.previous is not None:
+                self.tick += (self.previous - phase) % 60
+            self.previous = phase
+            self.low = max(self.low, self.seconds - 100 * (self.tick + 1))
+            self.high = min(self.high, self.elapsed - 100 * self.tick)
+        if self.low > self.high + SKEW:
+            raise ValueError("Controller clock and countdown disagree.")
+        if calibration:
+            return False
+        self.durations.append(stop - start)
+        # At the leading edge the countdown can already be new while the
+        # computed outputs still describe the previous second. The guard
+        # applies to every frame, even one whose measurements happen to fit.
+        settled = (
+            row["clock"] == row["closing_clock"]
+            and self.seconds - self.tick * 100 >= self.high + SETTLE
+        )
+        if settled:
+            self.covered.add(self.tick % 60)
+            self.pair |= self.previous_observed == self.tick
+            self.previous_observed = self.tick
+        return settled
+
+    def delay(self, *, calibrating=False):
+        if calibrating:
+            # Vary the request spacing even on an almost one-second link.
+            return cadence.PAUSE + (self.tick % 4) * 0.055
+        recent = self.durations[-24:]
+        travel = statistics.median(recent) if recent else 0.8
+        earliest = self.host_end + cadence.PAUSE
+        # Local time at the end of an attributed reply gives a lower
+        # bound for the offset, independent of the host's wall clock.
+        origin = ((self.low + self.high) / 2 - self.min_offset) / 100
+        if (
+            not self.trying
+            and not self.pair
+            and self.previous_observed == self.tick
+            and recent
+            and earliest + min(recent) < origin + self.tick + 1
+        ):
+            self.trying = True
+            return cadence.PAUSE
+        self.trying = False
+        arrival = 0.56 if self.pair else 0.44
+        aim = origin + arrival - min(1.15, max(0.15, travel))
+        tick = math.ceil(earliest - aim)
+        if self.tick >= 60 and tick % 60 in self.covered and (tick + 1) % 60 not in self.covered:
+            tick += 1
+        return max(cadence.PAUSE, aim + tick - self.host_end)
+
+
+def compare(mode, rows, selectors, slots, calibration, evidence, device):
+    """Replay the raw time brackets before interpreting any measurements."""
+    cadence.validate(calibration, rows)
+    if (
+        not isinstance(evidence, dict)
+        or set(evidence) != {"profile", "device", "bounds"}
+        or evidence["profile"] != PROFILE
+        or evidence["device"] != device
+        or not isinstance(evidence["bounds"], list)
+        or len(evidence["bounds"]) != len(calibration) + len(rows)
+    ):
+        raise ValueError("Missing, extra or mismatched controller time brackets.")
+    clock = Clock()
+    measured = []
+    for i, (row, times) in enumerate(zip(calibration + rows, evidence["bounds"], strict=True)):
+        aligning = i < len(calibration)
+        stable = clock.add(row, times, calibration=aligning)
+        if not aligning:
+            measured.append(stable)
+    checked = registers.compare(mode, rows, selectors, slots, device_frames=measured)
+    return {
+        **checked,
+        "time_source": PROFILE,
+        "settling_hundredths": SETTLE,
+        "long_host_reads": sum(r["received"] - r["requested"] >= 1 for r in rows),
+        "max_device_span_hundredths": max((b - a) % DAY for a, b in evidence["bounds"]),
+    }

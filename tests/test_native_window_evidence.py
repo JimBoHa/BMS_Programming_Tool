@@ -117,6 +117,29 @@ def test_invalid_order_and_nonfinite_readings():
             compare_trace("clock-30", changed)
 
 
+def timed_items(request, now):
+    """An authored controller returns its own clock on both sides of the data."""
+    items = request.listOfReadAccessSpecs
+    if int(items[0].listOfPropertyReferences[0].propertyIdentifier) != 57:
+        return items, None
+    assert items[0].objectIdentifier == items[-1].objectIdentifier
+    assert str(items[0].objectIdentifier).startswith("device,")
+    for item in (items[0], items[-1]):
+        assert [int(r.propertyIdentifier) for r in item.listOfPropertyReferences] == [57]
+    sec, fraction = divmod(int(now * 100), 100)
+    value = Time((11, sec // 60, sec % 60, fraction))
+    stamp = ReadAccessResult(
+        objectIdentifier=items[0].objectIdentifier,
+        listOfResults=[
+            ReadAccessResultElement(
+                propertyIdentifier=57,
+                readResult=ReadAccessResultElementChoice(propertyValue=Any(value)),
+            )
+        ],
+    )
+    return items[1:-1], stamp
+
+
 def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge", registers=()):
     before = peer.do_ReadPropertyRequest
     tick = SimpleNamespace(now=0.0, restarted=False, quality=0, invalid_parity=False, polls=0)
@@ -147,11 +170,12 @@ def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge", registers=(
         tick.polls += 1
         results = []
         selected = dict(selectors)
-        if len(request.listOfReadAccessSpecs) == 2:
+        items, stamp = timed_items(request, tick.now)
+        if len(items) == 2:
             selected = {k: selectors[k] for k in ("clock", "closing_clock")}
         elif registers:
             last = selected.pop("closing_clock")
-            for access in request.listOfReadAccessSpecs[len(selected) : -1]:
+            for access in items[len(selected) : -1]:
                 key = str(access.objectIdentifier)
                 index = registers.index(key)
                 # Derive the active sample by clock time, independently of the
@@ -160,9 +184,7 @@ def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge", registers=(
                 row[key] = (-when) % 60 if mode == "clock-30" else 2 + (when * 19) % 157
                 selected[key] = [key, 85]
             selected["closing_clock"] = last
-        for (key, (oid, _)), access in zip(
-            selected.items(), request.listOfReadAccessSpecs, strict=True
-        ):
+        for (key, (oid, _)), access in zip(selected.items(), items, strict=True):
             assert str(access.objectIdentifier) == oid
             assert [int(p.propertyIdentifier) for p in access.listOfPropertyReferences] == [85, 103]
             value = (
@@ -180,10 +202,12 @@ def timed_peer(peer, selectors, monkeypatch, *, mode="airflow-edge", registers=(
             results.append(
                 ReadAccessResult(objectIdentifier=access.objectIdentifier, listOfResults=entries)
             )
-        if len(request.listOfReadAccessSpecs) == 2:
+        if len(items) == 2:
             assert results[0].objectIdentifier == results[1].objectIdentifier
             results[0].listOfResults.extend(results[1].listOfResults)
             results.pop()
+        if stamp is not None:
+            results = [stamp, *results, stamp]
         await self.response(
             ReadPropertyMultipleACK(context=request, listOfReadAccessResults=results)
         )

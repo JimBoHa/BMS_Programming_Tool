@@ -16,6 +16,7 @@ from . import native_window_cadence as cadence
 from . import native_window_log as log
 from . import native_window_observation as observation
 from . import native_window_registers as registers
+from . import native_window_stamps as stamps
 from .application_store import checked, utc
 from .device_details import DeviceDetailsRequest
 from .moi_identity import MoiIdentity, seal, sha
@@ -28,7 +29,7 @@ PROFILE = "native-grouped-readback/1"
 class GroupedReadback(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
-    method: Literal["registers", "aligned"] = "registers"
+    method: Literal["registers", "aligned", "controller-time"] = "registers"
 
 
 def reviewed(native, options):
@@ -223,8 +224,20 @@ def compare_control(rows, selectors):
     }
 
 
-def compare(signals, window, control):
-    means = registers.compare("airflow-30", window, signals["window"], signals["registers"])
+def compare(signals, window, control, *, calibration=None, timing=None, device=None):
+    means = (
+        registers.compare("airflow-30", window, signals["window"], signals["registers"])
+        if timing is None
+        else stamps.compare(
+            "airflow-30",
+            window,
+            signals["window"],
+            signals["registers"],
+            calibration,
+            timing,
+            device,
+        )
+    )
     outputs = compare_control(control, signals["control"])
     states = {means["status"], outputs["status"]}
     return {
@@ -297,7 +310,8 @@ async def observe(native, options):
             await same_program()
             started = utc()
             native.phase("observe-sampling-window")
-            calibration = [] if options.method == "aligned" else None
+            calibration = [] if options.method in ("aligned", "controller-time") else None
+            timing = stamps.begin(options.device) if options.method == "controller-time" else None
             window = await observation.trace_registers(
                 native,
                 session,
@@ -305,6 +319,7 @@ async def observe(native, options):
                 selectors["window"],
                 selectors["registers"],
                 calibration=calibration,
+                timing=timing,
             )
             native.phase("observe-proposed-valve")
             control = await control_trace(native, session, selectors["control"])
@@ -331,10 +346,19 @@ async def observe(native, options):
             "finished_at": finished,
             "window": window,
             "control": control,
-            "comparison": compare(selectors, window, control),
+            "comparison": compare(
+                selectors,
+                window,
+                control,
+                calibration=calibration,
+                timing=timing,
+                device=options.device,
+            ),
         }
         if calibration is not None:
             evidence["clock_alignment"] = calibration
+        if timing is not None:
+            evidence["controller_time"] = timing
         proof = {**evidence, "evidence_sha256": seal(evidence)}
         log.finish(native.storage, attempt, proof)
         return proof
@@ -372,7 +396,16 @@ def latest(native, intent, image):
         or proof["comparison"]["status"] != "matched"
         or proof["evidence_sha256"]
         != seal({k: v for k, v in proof.items() if k != "evidence_sha256"})
-        or compare(selectors, proof["window"], proof["control"]) != proof["comparison"]
+        or ("controller_time" in proof and not isinstance(proof["controller_time"], dict))
+        or compare(
+            selectors,
+            proof["window"],
+            proof["control"],
+            calibration=proof.get("clock_alignment"),
+            timing=proof.get("controller_time"),
+            device=intent["identity"]["device"],
+        )
+        != proof["comparison"]
     ):
         raise ValueError("The latest grouped observation is incomplete, inconsistent or expired.")
     if "clock_alignment" in proof:

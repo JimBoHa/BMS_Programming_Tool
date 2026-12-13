@@ -473,6 +473,8 @@ when a slow network prevents observing every second directly. It requires
 the same controller, an exact running drawing and a complete observed window.
 Optional clock alignment schedules those reads between countdown changes.
 It adjusts request timing on slow links to sample missed clock positions.
+Optional controller timestamps bracket the calculation reads at the device
+and separate network latency from elapsed controller time.
 It uses the same comparison for sampling monitors and the airflow history
 in grouped observations. The service retains the timing brackets for replay.
 Full-window and grouped observation reviews can overlap two independent
