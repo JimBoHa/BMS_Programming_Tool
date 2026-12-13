@@ -362,6 +362,15 @@ short, settled read. The report gives the number of long round trips and
 the maximum span on the device. The host interruption, total time and
 request limits still apply.
 
+On both the diagnostic and grouped observation paths, controller-time
+mode allows four seconds for each standard identity or operating-state
+property at the beginning and end of the check. This applies to the
+selected Device and the five points in its verified drawing. Indexed
+reads, the samples themselves and all other targets retain their usual
+limits. The phase label distinguishes a missing final identity reply
+from an interruption in the sampling window. Either failure leaves
+the attempt unqualified. Repeat the read-only check in full.
+
 A missing timestamp, time reversal or clock disagreement stops the read.
 Normal midnight rollover is supported. Coarse clocks can make the result
 inconclusive. Choose another method explicitly in that case. Clock coverage,

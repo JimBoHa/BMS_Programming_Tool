@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from contextlib import contextmanager
 from typing import Literal
 
 from pydantic import Field
@@ -14,6 +15,7 @@ from . import native_window_registers as retained
 from . import native_window_stamps as stamps
 from .application_store import utc
 from .device_details import DeviceDetailsRequest
+from .instance_method import IDENTITY_FIELDS
 from .moi_identity import MoiIdentity, seal, sha
 from .native_snapshot_restore import Identifier
 from .native_window_evidence import compare_trace
@@ -71,6 +73,33 @@ def selection(graph):
     # the values from a single ReadPropertyMultiple request.
     points["closing_clock"] = points["clock"]
     return {key: [obj, 85] for key, obj in points.items()}
+
+
+@contextmanager
+def identity_budget(session, intent, method):
+    """Keep slow station verification separate from the timing of actual samples."""
+    if method != "controller-time":
+        yield
+        return
+    device = intent["identity"]["device"]
+    points = intent["compilation"]["points"]
+    fields = ("object-identifier", *IDENTITY_FIELDS, "system-status", "last-restore-time")
+    allowed = {(device, field) for field in fields}
+    for key in ("pressure", "duct", "flow", "valve", "damper"):
+        allowed.add((points[key], "object-name"))
+    for key in ("valve", "damper"):
+        for prop in ("device-type", "priority-array"):
+            allowed.add((points[key], prop))
+    missing = object()
+    previous = session.get("slow_identity_properties", missing)
+    session["slow_identity_properties"] = frozenset(allowed)
+    try:
+        yield
+    finally:
+        if previous is missing:
+            session.pop("slow_identity_properties", None)
+        else:
+            session["slow_identity_properties"] = previous
 
 
 async def identity(native, session, intent):
@@ -184,7 +213,9 @@ async def observe(native, options):
         attempt = history.begin(native.storage, intent["id"])
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
-            restart = await identity(native, session, intent)
+            native.phase("verify-monitor-before-sampling")
+            with identity_budget(session, intent, options.method):
+                restart = await identity(native, session, intent)
             native.phase("compare-running-file")
             limit = int(
                 await native.path._read(session, options.device, "max-apdu-length-accepted")
@@ -210,8 +241,10 @@ async def observe(native, options):
                 )
             else:
                 rows = await trace(native, session, selectors)
-            if await identity(native, session, intent) != restart:
-                raise ValueError("The controller restarted during the sampling check.")
+            native.phase("verify-monitor-after-sampling")
+            with identity_budget(session, intent, options.method):
+                if await identity(native, session, intent) != restart:
+                    raise ValueError("The controller restarted during the sampling check.")
             native.phase("compare-elapsed-history")
             evidence = {
                 "profile": retained.PROFILE if extended else "native-completed-second-readback/1",

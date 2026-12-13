@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [inline sampling check](docs/native-inline-monitor.md#measuring-time-on-the-controller)
+now distinguishes station verification timeouts from gaps in the measurements.
+Controller-time reads bound the wait for the selected station's identity
+at both ends of each observation.
+
 GitHub is the authoritative implementation baseline, including its newer field
 work and controller-centered interface. Future work starts from current `main`,
 preserves its graphics and behavior, and adds one reviewed feature or small
