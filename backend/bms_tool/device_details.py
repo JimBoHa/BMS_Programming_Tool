@@ -20,6 +20,7 @@ from bacpypes3.pdu import PCI, Address, IPv4Address
 from bacpypes3.primitivedata import Null, ObjectIdentifier
 from pydantic import Field, field_validator, model_validator
 
+from . import native_preflight_reads as preflight
 from .bacnet_read import read_property
 from .bacnet_values import json_value
 from .models import StrictModel
@@ -273,6 +274,10 @@ class DeviceDetails:
                         restore_attribute(nsap, name, previous, _MISSING)
 
     async def _read(self, session, obj, prop, index=None):
+        if preflight.KEY in session and index is None and prop in preflight.FIELDS:
+            return await preflight.checked(
+                self, session, obj, prop, lambda: self._read_once(session, obj, prop, index)
+            )
         missed = session.get("observation_identity_misses")
         if (
             missed is None
@@ -301,7 +306,10 @@ class DeviceDetails:
         self._guard(session)
         session["last_request"] = asyncio.get_running_loop().time()
         timeout = self.timeout
-        if index is None and (obj, prop) in session.get("slow_identity_properties", ()):
+        if index is None and (
+            (obj, prop) in session.get("slow_identity_properties", ())
+            or (preflight.KEY in session and prop in preflight.FIELDS)
+        ):
             timeout = max(timeout, 4.0)
         value = await asyncio.wait_for(
             read_property(session["app"], session["target"], obj, prop, index), timeout

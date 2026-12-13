@@ -14,6 +14,7 @@ from bacpypes3.object import (
 from bacpypes3.pdu import PDUData
 from bacpypes3.primitivedata import Boolean, Enumerated, ObjectIdentifier, Real, TagList, Unsigned
 
+from . import native_preflight_reads as preflight
 from .application_store import PROFILE as TRANSFER_PROFILE
 from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
@@ -121,9 +122,11 @@ class NativeInputOperations:
         ):
             raise ValueError("Encoded analog archive and captured controller identity disagree.")
         return {
-            **compiler.source(), "capture_id": capture["id"],
+            **compiler.source(),
+            "capture_id": capture["id"],
             "snapshot_sha256": capture["evidence_sha256"],
-            "target": capture["target"], "identity": capture["identity"],
+            "target": capture["target"],
+            "identity": capture["identity"],
         }
 
     def input_allocation_origin(self, edit, capture):
@@ -185,6 +188,18 @@ class NativeInputOperations:
         return output, body
 
     async def input_atomic(self, session, obj, pid, datatype):
+        if preflight.KEY in session and pid in preflight.ATOMIC:
+            return await preflight.checked(
+                self.path,
+                session,
+                obj,
+                pid,
+                lambda: self._input_once(session, obj, pid, datatype),
+                atomic=True,
+            )
+        return await self._input_once(session, obj, pid, datatype)
+
+    async def _input_once(self, session, obj, pid, datatype):
         request = ReadPropertyRequest(objectIdentifier=obj, propertyIdentifier=pid)
         reply = await self.files.exchange(session, request, ReadPropertyACK)
         if (

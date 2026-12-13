@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+[Grouped transfer checks](docs/native-inline-monitor.md#recovering-a-preflight-read)
+can repeat an unanswered station or priority read before a download.
+The tool records recovered reads and keeps the original checks for a
+changed device, active command or occupied identifier.
+
 The [airflow communication checks](docs/native-inline-monitor.md#brief-communication-outages)
 can recover from a brief loss of replies on a busy serial trunk. Evidence
 retains the missed polls, timing and all received values. No controller

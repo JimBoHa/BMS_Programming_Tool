@@ -12,6 +12,7 @@ from . import native_inline_monitor_transfer as monitor
 from . import native_inline_primitives as primitives
 from . import native_inline_sampling_proof as proof
 from . import native_inline_shadow as shadow
+from . import native_preflight_reads as preflight
 from . import native_snapshot_restore as restore
 from . import native_window_observation as observation
 from .application_preservation import runtime_parameter_changes
@@ -223,7 +224,11 @@ async def review(native, options):
             PropertyEvidence.pin(session, options.router)
             lost = []
             station = {"identity": identity, "compilation": compilation}
-            with observation.identity_budget(session, station, "controller-time", missed=lost):
+            native.phase("checking grouped controller identity and allocation")
+            with (
+                preflight.scope(session, "station and allocation review", lost),
+                observation.identity_budget(session, station, "controller-time"),
+            ):
                 if (await native.identity(session, options.device))[0] != identity:
                     raise ValueError(
                         "The controller identity differs from the grouped draft source."
@@ -231,11 +236,13 @@ async def review(native, options):
                 live = await guard(
                     native, session, identity, compilation, paired=options.paired_allocation_reads
                 )
+            native.phase("checking grouped network input names and command priorities")
+            with preflight.scope(session, "network input review", lost):
+                fallback = await guard_network_commands(
+                    native, session, identity, files, compilation["root"], options
+                )
             if lost:
-                live["missed_identity_reads"] = lost
-            fallback = await guard_network_commands(
-                native, session, identity, files, compilation["root"], options
-            )
+                live["missed_preflight_reads"] = lost
             if fallback:
                 live["local_fallback"] = fallback
         instance = int(ObjectIdentifier(options.device)[1])
