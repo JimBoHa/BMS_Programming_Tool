@@ -119,6 +119,20 @@ operational state around two point reads. Both reads must agree and pass the
 object identifier, name, service and reliability checks. A changing counter or
 failed check yields `unconfirmed`.
 
+#### Brief interruptions during the counter check
+
+During post-transfer verification the tool allows four seconds for each
+standard identity property in the counter check. It can repeat a timed-out
+identity read or a confirmed, unanswered status or counter property read
+once. Two extra reads cover the entire check. The receipt keeps the missed
+properties, times and recovery results under `elapsed_read_recovery`, separate
+from the measured values in `counter_readback`.
+
+A rejection, invalid response, changed route or conflicting reading stops
+the check. The retry never starts a second backup or writes an object. The
+original storage discrepancy still requires verification. Recovery reviews
+and counter writes have their own unchanged checks.
+
 An exact live match can also support an independent clock observation on a
 diagnostic application. It does not certify the saved counter, clear the
 pending receipt, or show that the airflow calculation works. Use **Read back

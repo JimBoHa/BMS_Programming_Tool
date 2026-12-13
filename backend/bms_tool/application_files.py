@@ -17,6 +17,8 @@ from bacpypes3.apdu import (
     AtomicWriteFileACK,
     AtomicWriteFileRequest,
     ErrorRejectAbortNack,
+    ReadPropertyACK,
+    ReadPropertyRequest,
     ReinitializeDeviceRequest,
     SimpleAckPDU,
 )
@@ -38,6 +40,10 @@ class MissingFileReply(ValueError):
     """Local read timeout without an observed matching response or rejected candidate."""
 
 
+class MissingElapsedReply(TimeoutError):
+    """A dispatched elapsed-counter property read received no candidate response."""
+
+
 class ReadDispatch:
     """Only an already dispatched read waiting for its reply can qualify."""
 
@@ -57,9 +63,14 @@ class ReadDispatch:
 
 
 def local_read_silence(request, proof, error, dispatch):
+    return isinstance(request, AtomicReadFileRequest) and _unanswered(
+        request, proof, error, dispatch
+    )
+
+
+def _unanswered(request, proof, error, dispatch):
     if (
-        not isinstance(request, AtomicReadFileRequest)
-        or not proof
+        not proof
         or proof.get("response") is not None
         or proof.get("ignored_candidates") != 0
         or request.apduInvokeID is None
@@ -106,9 +117,17 @@ class ApplicationFiles:
         request.pduDestination = session["target"]
         session["last_file_request"] = time.monotonic()
         proof = None
-        dispatch = (
-            ReadDispatch() if track_read and isinstance(request, AtomicReadFileRequest) else None
+        elapsed = (
+            isinstance(request, ReadPropertyRequest)
+            and expected is ReadPropertyACK
+            and before_send is None
+            and request.propertyArrayIndex is None
+            and int(request.propertyIdentifier) in (33, 75, 77, 81, 103, 112)
+            and session.get("elapsed_probe_property")
+            == (str(request.objectIdentifier), int(request.propertyIdentifier))
         )
+        track_file = track_read and isinstance(request, AtomicReadFileRequest)
+        dispatch = ReadDispatch() if elapsed or track_file else None
         try:
             async with self.wire.receive(session, request) as proof:
                 reply = await asyncio.wait_for(
@@ -124,6 +143,8 @@ class ApplicationFiles:
                 )
             session["last_application_wire"] = self.wire.validate(reply, session, request, proof)
         except (ErrorRejectAbortNack, TimeoutError) as exc:
+            if elapsed and _unanswered(request, proof, exc, dispatch):
+                raise MissingElapsedReply("No reply to an elapsed-counter property read.") from exc
             if local_read_silence(request, proof, exc, dispatch):
                 raise MissingFileReply("No reply to the application File read.") from exc
             if isinstance(exc, TimeoutError):
