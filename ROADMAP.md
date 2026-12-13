@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+[Saving an existing elapsed time](docs/native-application-transfer.md#save-the-existing-elapsed-time-on-the-installed-program)
+supports both the FX-PCV1630-0 and MS-VMA1630-0 on 6.2.2.6. Repeated
+matching captures, inactive state and an unchanged command history are
+required before saving the existing seconds on either model.
+
 GitHub is the authoritative implementation baseline, including its newer field
 work and controller-centered interface. Future work starts from current `main`,
 preserves its graphics and behavior, and adds one reviewed feature or small
