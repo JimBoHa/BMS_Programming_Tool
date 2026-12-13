@@ -209,6 +209,20 @@ class Clock:
             self.trying = True
             return cadence.PAUSE
         self.trying = False
+        # A periodic route can return every countdown position but never
+        # return twice in one second. After a full minute, alternate the
+        # usual targeting with a minimum pause until a real pair arrives.
+        # Reserve the end of the minute for any outstanding rollover.
+        if (
+            focus
+            and not self.late
+            and not self.pair
+            and self.tick >= 75
+            and travel >= 0.60
+            and len(self.durations) % 2
+            and (self.rolled_over or self.previous not in (0, 1, 2, 3))
+        ):
+            return cadence.PAUSE
         tick = math.ceil(earliest - aim)
         if self.tick >= 60 and tick % 60 in self.covered and (tick + 1) % 60 not in self.covered:
             tick += 1
