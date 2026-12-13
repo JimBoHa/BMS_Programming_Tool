@@ -500,6 +500,10 @@ The optional late sampling check requires two complete comparisons at
 150 and 450 milliseconds. Each uses the same recorded time brackets.
 It uses the same comparison for sampling monitors and the airflow history
 in grouped observations. The service retains the timing brackets for replay.
+When later readings complete a 30-second window, the replay also checks the
+earlier reported averages. A stale result invalidates the observation even
+if a repeat poll within that second agreed. The correction preserves the
+original coverage requirements and the comparison for valid receipts.
 Full-window and grouped observation reviews can overlap two independent
 identifier reads. Each identifier still needs its own verified response during
 review and again before transfer. An unanswered identifier read can use

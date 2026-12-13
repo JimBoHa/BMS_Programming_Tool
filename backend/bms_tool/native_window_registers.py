@@ -51,6 +51,16 @@ def countdown(value):
     return int(value) % 60
 
 
+def _airflow_mean(samples, second):
+    if any(second - i not in samples for i in range(30)):
+        return None
+    return math.fsum(samples[second - i] for i in range(30)) / 30
+
+
+def _agrees(reported, expected):
+    return math.isclose(reported, expected, rel_tol=2e-6, abs_tol=1e-4)
+
+
 def compare(mode, rows, selectors, registers, *, device_frames=None, centered=False):
     """Require a consistent time origin and direct observations for every term in each mean.
 
@@ -69,6 +79,7 @@ def compare(mode, rows, selectors, registers, *, device_frames=None, centered=Fa
     if device_frames is not None and len(device_frames) != len(rows):
         raise ValueError("Incomplete set of controller time brackets.")
     measured, direct = {}, set()
+    pending_means = []
     phases, observed, inputs, matching, addresses, checks = set(), set(), set(), set(), set(), set()
     stable = advance = rollovers = repeats = pairs = equal = recovered = 0
     repeated_registers = register_reads = 0
@@ -164,14 +175,26 @@ def compare(mode, rows, selectors, registers, *, device_frames=None, centered=Fa
                 mistakes["completed_second"] += 1
             expected = math.fsum((phase + i) % 60 for i in range(1, 31)) / 30
         else:
-            if any(advance - i not in measured for i in range(30)):
+            expected = _airflow_mean(measured, advance)
+            if expected is None:
+                # Keep both polls if the same second was read twice. A later
+                # poll can fill a gap while reporting a different mean.
+                if advance >= 29:
+                    pending_means.append((advance, row["mean"]))
                 continue
-            expected = math.fsum(measured[advance - i] for i in range(30)) / 30
         checks.add(advance)
         delta = abs(row["mean"] - expected)
         max_delta = max(max_delta, delta)
-        if not math.isclose(row["mean"], expected, rel_tol=2e-6, abs_tol=1e-4):
+        if not _agrees(row["mean"], expected):
             mistakes["mean"] += 1
+    # A retained slot can complete an earlier window. Use that evidence to
+    # reject contradictions without counting extra seconds toward qualification
+    # or changing the comparison stored for an already valid observation.
+    for second, reported in pending_means:
+        expected = _airflow_mean(measured, second)
+        if expected is not None and not _agrees(reported, expected):
+            mistakes["recovered_mean"] += 1
+            max_delta = max(max_delta, abs(reported - expected))
     enough = (
         len(phases) == 60
         and advance >= 60
@@ -199,7 +222,7 @@ def compare(mode, rows, selectors, registers, *, device_frames=None, centered=Fa
         "distinct_samples": len(observed),
         "distinct_inputs": len(inputs),
         "compared_means": len(checks),
-        "maximum_mean_error": max_delta if checks else None,
+        "maximum_mean_error": max_delta if checks or mistakes["recovered_mean"] else None,
         "adjacent_airflow_pairs": pairs,
         "equal_last_observed_flow": equal,
         "distinct_matching_flows": len(matching),

@@ -303,6 +303,14 @@ alongside the phase, rollover, repeat, changing input and ten-mean checks.
 The small track-only monitor has no history registers. On that drawing the
 method extends the direct check to cover more clock cycles.
 
+When a later register read fills a gap, the service checks every earlier
+settled reading whose 30 samples are now available. A disagreement appears
+as `recovered_mean` and makes the observation a mismatch, even when a second
+poll in the same second returned a correct average. These extra checks can
+reject a result. They add no credit to `compared_means`, which still counts
+only distinct seconds with a complete window when the reading arrived.
+An incomplete window stays unverified.
+
 The journal rechecks the actual addresses and calculations when it opens the
 result. A later incomplete or unsuccessful observation supersedes an earlier
 pass. The review for a grouped observation still requires successful returns
