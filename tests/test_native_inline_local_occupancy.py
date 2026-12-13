@@ -147,6 +147,7 @@ async def test_local_fallback_routed_diagnostic(native_link, monkeypatch, change
     from bacpypes3.apdu import ReadPropertyACK
     from bacpypes3.constructeddata import Any, ArrayOf
     from bacpypes3.primitivedata import Boolean
+    from bms_tool.native_inline_monitor import compile_monitor
     from bms_tool.native_inline_monitor_transfer import ClockMonitorReview, MonitorApply, review
 
     from .test_native_inline_monitor import observation_peer
@@ -158,6 +159,11 @@ async def test_local_fallback_routed_diagnostic(native_link, monkeypatch, change
     observation_peer(node, "", first_instance=2020, allocated_count=642)
     install_budget_peer(node)
     node.files = drawing(source=station())
+    expected, _ = compile_monitor(node.files, 2020, window_probe="clock-30")
+    # Parse the expected image before the peer and client share the timed
+    # exchange. The peer keys on every byte it receives at end-restore.
+    node.decode_image(expected)
+    decoded_before = node.decode_image.cache_info()
     data, attrs, _, _, _ = peer()
     delegate = node.do_ReadPropertyRequest
 
@@ -219,8 +225,14 @@ async def test_local_fallback_routed_diagnostic(native_link, monkeypatch, change
     if changed:
         assert not result["may_have_applied"] and ("state", "start-restore") not in node.events
         assert "3112" in str(result)
+        assert ("state", "end-restore") not in node.events
     else:
         assert result["status"] == "verified", result
+        assert node.events.count(("state", "end-restore")) == 1
+        assert node.files[3] == expected
+        decoded_after = node.decode_image.cache_info()
+        assert decoded_after.misses == decoded_before.misses
+        assert decoded_after.hits > decoded_before.hits
         report = result["diagnostic_execution"]["network_inputs"]
         assert report["status"] == "owner-check-required", report
         (after,) = report["inputs"]
