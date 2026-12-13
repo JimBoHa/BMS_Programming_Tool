@@ -261,9 +261,34 @@ async def test_grouped_transfer_requires_both_actual_traces_and_preserves_all_co
     from .test_native_inline_grouped_readback import check_receipt
 
     peer, _, _, service, target = native_link
+    phase = ""
+    observed = []
+    read = service.path._read
+    record = service.phase
+
+    def note(name, *args, **kwargs):
+        nonlocal phase
+        phase = name
+        return record(name, *args, **kwargs)
+
+    async def checked_read(session, obj, prop, *args, **kwargs):
+        scope = session.get("slow_identity_properties", ())
+        if prop == "last-restore-time" and phase.startswith(("verify-monitor-", "verify-grouped-")):
+            observed.append((phase, (obj, prop) in scope))
+        if prop == "max-apdu-length-accepted" and phase == "compare-running-file":
+            assert not scope
+        return await read(session, obj, prop, *args, **kwargs)
+
+    monkeypatch.setattr(service, "phase", note)
+    monkeypatch.setattr(service.path, "_read", checked_read)
     result, source, baseline = await installed(native_link, monkeypatch, method=method)
 
     await check_receipt(peer, service, target, monkeypatch, result, method=method)
+    extended = method == "controller-time"
+    for side in ("before", "after"):
+        assert (f"verify-monitor-{side}-sampling", False) in observed
+        assert (f"verify-monitor-{side}-sampling", extended) in observed
+        assert (f"verify-grouped-{side}-sampling", extended) in observed
     await original(service, peer, target, "grouped", source, baseline)
 
 

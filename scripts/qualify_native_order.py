@@ -37,6 +37,7 @@ BACKEND = [
     "native_inline_heat_transfer",
     "native_inline_monitor",
     "native_window_observation",
+    "native_observation_identity",
     "native_inline_handoff",
     "native_inline_local_occupancy",
     "saved_default_occupancy",

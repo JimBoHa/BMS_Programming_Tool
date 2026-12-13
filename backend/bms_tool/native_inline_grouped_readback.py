@@ -294,7 +294,9 @@ async def observe(native, options):
         attempt = log.begin(native.storage, intent["id"])
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
-            restart = await identity(native, session, intent)
+            native.phase("verify-grouped-before-sampling")
+            with observation.identity_budget(session, intent, options.method):
+                restart = await identity(native, session, intent)
             native.phase("compare-running-file")
             limit = int(
                 await native.path._read(session, options.device, "max-apdu-length-accepted")
@@ -324,12 +326,15 @@ async def observe(native, options):
             native.phase("observe-proposed-valve")
             control = await control_trace(native, session, selectors["control"])
             finished = utc()
+            native.phase("compare-grouped-after-sampling")
             await same_program()
-            if (
-                await identity(native, session, intent) != restart
-                or reviewed(native, options)[0] != intent
-            ):
-                raise ValueError("The original station, receipt or startup time changed.")
+            native.phase("verify-grouped-after-sampling")
+            with observation.identity_budget(session, intent, options.method):
+                if (
+                    await identity(native, session, intent) != restart
+                    or reviewed(native, options)[0] != intent
+                ):
+                    raise ValueError("The original station, receipt or startup time changed.")
             native.path._guard(session)
         evidence = {
             "profile": PROFILE,
