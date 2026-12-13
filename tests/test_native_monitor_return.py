@@ -18,9 +18,9 @@ from .test_native_inline_handoff import OPTIONS, peer_sources
 from .test_native_snapshot_restore import mutations, real_slot, with_counter
 
 
-async def pending_clock(link):
+async def pending_clock(link, *, model="FX-PCV1630-0"):
     peer, _, _, native, target = link
-    peer_sources(peer)
+    peer_sources(peer, model=model)
     peer.files = with_counter(object_type=5, pid=33, label="Timer input", base=peer.files)
     elapsed_peer(peer, "match")
     original = ParameterApplication(peer.files[3], peer.files[11], peer.files[12]).compile()[0]

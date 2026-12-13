@@ -83,9 +83,9 @@ def attach(peer):
     peer.do_WritePropertyRequest = MethodType(write, peer)
 
 
-async def setup(link):
+async def setup(link, *, model="FX-PCV1630-0"):
     peer, _, _, native, target = link
-    options, old, original = await pending_clock(link)
+    options, old, original = await pending_clock(link, model=model)
     returned = await apply_return(native, approval(await review_return(native, options)))
     query = checkpoint.CheckpointReview(
         **target, receipt_id=options.receipt_id, operation_id="checkpoint-review"
@@ -110,8 +110,9 @@ def confirm(plan):
 
 
 @pytest.mark.parametrize("fault", ["ok", "reject", "loss", "unchanged", "history"])
-async def test_checkpoint_confirmation_depends_on_actual_storage(native_link, fault):
-    service, peer, query = await setup(native_link)
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+async def test_checkpoint_confirmation_depends_on_actual_storage(native_link, fault, model):
+    service, peer, query = await setup(native_link, model=model)
     source = copy.deepcopy(peer.files)
     plan = await checkpoint.review(service, query)
     assert not peer.counters and plan["counter"]["seconds"] == 7 and plan["saved_seconds"] == 0
@@ -138,9 +139,10 @@ async def test_checkpoint_confirmation_depends_on_actual_storage(native_link, fa
 
 
 @pytest.mark.parametrize("fault", ["ok", "loss", "unchanged", "reject"])
-async def test_preserve_an_installed_clock_without_returning_it(native_link, fault):
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+async def test_preserve_an_installed_clock_without_returning_it(native_link, fault, model):
     peer, _, _, service, target = native_link
-    options, data, _ = await pending_clock(native_link)
+    options, data, _ = await pending_clock(native_link, model=model)
     attach(peer)
     query = checkpoint.InstalledReview(
         **target, receipt_id=options.receipt_id, operation_id="verify-installed-counter"
@@ -321,7 +323,8 @@ def test_wait_is_opt_in_and_exactly_scoped():
 
 
 @pytest.mark.parametrize("supported", [True, False])
-async def test_same_seconds_after_installing_a_retained_image(native_link, supported):
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+async def test_same_seconds_after_installing_a_retained_image(native_link, supported, model):
     import struct
 
     from .test_native_counter_readback import elapsed_peer
@@ -334,13 +337,13 @@ async def test_same_seconds_after_installing_a_retained_image(native_link, suppo
     peer, _, _, service, target = native_link
     peer.metadata.update(
         {
-            "model-name": "FX-PCV1630-0",
+            "model-name": model,
             "firmware-revision": "6.2.2.6" if supported else "6.2.0.1054",
         }
     )
     from .test_moi_parameters import parameters_source
 
-    base = dict(zip((3, 11, 12), parameters_source(model="FX-PCV1630-0", modules=1), strict=True))
+    base = dict(zip((3, 11, 12), parameters_source(model=model, modules=1), strict=True))
     historical = with_counter(object_type=5, pid=33, label="Timer input", base=base)
     peer.files = copy.deepcopy(historical)
     cap = await service.capture(**target, operation_id="capture-counter-program")
@@ -380,8 +383,9 @@ async def test_same_seconds_after_installing_a_retained_image(native_link, suppo
     assert peer.counters == [("binary-value,77", 33, None, None, 7)]
 
 
-async def test_stale_and_active_counters_never_write(native_link):
-    service, peer, query = await setup(native_link)
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+async def test_stale_and_active_counters_never_write(native_link, model):
+    service, peer, query = await setup(native_link, model=model)
     for value in ("active", "unhealthy", "priority"):
         peer.case = value
         with pytest.raises(ValueError, match="inactive|health|command"):

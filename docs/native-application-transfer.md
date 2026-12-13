@@ -160,7 +160,7 @@ operation accepts no replacement file, target, point value or arbitrary edit.
 
 ### Save the existing elapsed time after a clock return
 
-This local service operation covers an FX-PCV1630-0 running 6.2.2.6 after
+This local service operation covers FX-PCV1630-0 and MS-VMA1630-0 running 6.2.2.6 after
 one acknowledged original return. Use ordinary readback first. Two distinct
 captures must show the original application running with one saved elapsed
 counter at zero. The actual elapsed seconds must still equal the positive
@@ -187,8 +187,9 @@ on each device.
 
 ### Save the existing elapsed time on the installed program
 
-An FX-PCV1630-0 running 6.2.2.6 can return the exact new application and the
-original positive elapsed seconds while its saved counter reads zero.
+For an FX-PCV1630-0 or MS-VMA1630-0 running 6.2.2.6, check whether the
+controller returns the exact new application and the original positive
+elapsed seconds while its saved counter reads zero.
 The application receipt stays pending. The following workflow applies only
 to an acknowledged inline installation or retained application restore.
 

@@ -25,6 +25,7 @@ from .property_evidence import PropertyEvidence
 
 PROFILE = "native-elapsed-checkpoint/1"
 EVENT = "elapsed-checkpoint-intent"
+CHECKPOINT_MODELS = frozenset({"FX-PCV1630-0", "MS-VMA1630-0"})
 
 
 class CheckpointReview(DeviceDetailsRequest):
@@ -76,7 +77,7 @@ def installed_source(native, options, record):
         or intent["id"] != options.receipt_id
         or intent["target"] != native.target(options)
         or identity["device"] != options.device
-        or identity["model-name"] != "FX-PCV1630-0"
+        or identity["model-name"] not in CHECKPOINT_MODELS
         or identity["firmware-revision"] != "6.2.2.6"
         or native.bacnet.config != intent["connector_config"]
         or intent.get("application_transfer_confirmed") is not True
@@ -150,7 +151,7 @@ def source(native, options):
         or intent["change_kind"] != "inline-monitor"
         or intent["target"] != native.target(options)
         or identity["device"] != options.device
-        or identity["model-name"] != "FX-PCV1630-0"
+        or identity["model-name"] not in CHECKPOINT_MODELS
         or identity["firmware-revision"] != "6.2.2.6"
         or native.bacnet.config != intent["connector_config"]
         or len(restored) != 1
