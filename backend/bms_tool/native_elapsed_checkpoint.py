@@ -16,6 +16,7 @@ from pydantic import Field, StrictBool
 from . import native_monitor_return as recovery
 from .application_store import utc
 from .device_details import DeviceDetailsRequest
+from .instance_method import IDENTITY_FIELDS
 from .models import StrictModel
 from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
@@ -42,6 +43,16 @@ class InstalledReview(CheckpointReview):
     """Separate, explicit workflow for the image the application writer just installed."""
 
     recover_missing_file_reply: StrictBool = False
+    slow_identity_reads: StrictBool = False
+
+
+def identity_scope(native, options, session):
+    if not isinstance(options, InstalledReview) or not options.slow_identity_reads:
+        return {}
+    session["slow_identity_properties"] = frozenset(
+        (options.device, key) for key in ("object-identifier", *IDENTITY_FIELDS)
+    )
+    return {"identity_read_seconds": max(native.path.timeout, 4.0)}
 
 
 def read_budget(options):
@@ -282,6 +293,8 @@ async def point(native, session, intent, bound):
 
 async def prepare(native, options, session, recovery_info):
     intent, tip, current, bound = source(native, options)
+    wait = identity_scope(native, options, session)
+    native.phase("checking the inactive counter before backup")
     before = await point(native, session, intent, bound)
     extra = {}
     if recovery_info:
@@ -289,6 +302,7 @@ async def prepare(native, options, session, recovery_info):
     capture, files, _ = await native.capture_session(
         options, session, identity=intent["identity"], **extra
     )
+    native.phase("checking saved data and the inactive counter after backup")
     if not capture["source_identity_matches"] or files != current:
         raise ValueError("The returned program or saved data changed. Read back again.")
     if await point(native, session, intent, bound) != before:
@@ -310,6 +324,7 @@ async def prepare(native, options, session, recovery_info):
             "history": before,
             "property": 33,
             "saved_seconds": 0,
+            **wait,
             **({"image": "installed"} if isinstance(options, InstalledReview) else {}),
         },
     )
@@ -367,6 +382,10 @@ async def apply(native, request, *, installed=False):
             reads = read_budget(options)
             if bool(reads) != ("file_read_recovery" in body):
                 raise ValueError("The reviewed file recovery option changed.")
+            if isinstance(options, InstalledReview) and options.slow_identity_reads != (
+                "identity_read_seconds" in body
+            ):
+                raise ValueError("The reviewed device identity timing changed.")
             _, fresh, files, proof = await prepare(native, options, session, reads)
             if files != old or any(body[k] != v for k, v in proof.items()):
                 raise ValueError("The counter, binary history or returned configuration changed.")
@@ -418,11 +437,13 @@ async def apply(native, request, *, installed=False):
                 )
             # Even a lost reply can be followed by an independent read. Never retry the write.
             try:
+                native.phase("checking the inactive counter after dispatch")
                 state = await point(native, session, intent, counter)
                 if state != proof["history"]:
                     raise ValueError("The state count or a reset timestamp changed.")
                 kwargs = {"recover_missing_file_reply": True} if reads else {}
                 observed = await native.verify(session, intent, **kwargs)
+                native.phase("checking counter history after independent verification")
                 if await point(native, session, intent, counter) != state:
                     raise ValueError("The binary state history changed during verification.")
                 if observed.get("status") == ("verified" if installed else "recovered_original"):

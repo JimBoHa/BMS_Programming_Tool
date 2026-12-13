@@ -396,6 +396,8 @@ profile. A second capture, a verified pre-transfer saved value and exact
 same-value confirmation can preserve the new installation without a restart.
 The installed counter review can opt into one replacement read per backup
 for a lost file reply. A saved-value change still invalidates that review.
+It can separately allow a longer response time for identity reads of the
+selected Device. Other stations and subsequent operations retain their defaults.
 
 The native editing prerequisite integration combines the supported local Real-default
 file-copy editor (`FMT-SIGNAL-DEFAULT-COPY-001`) with explicit backup/readback

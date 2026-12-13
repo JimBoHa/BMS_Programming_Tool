@@ -1,5 +1,6 @@
 """A positive exact counter checkpoint never selects a present value, time or priority."""
 
+import asyncio
 import copy
 from types import MethodType
 
@@ -248,6 +249,75 @@ def test_only_installed_review_admits_a_strict_read_option():
         e["loc"] == ("recover_missing_file_reply",) and e["type"] == "bool_type"
         for e in result.value.errors()
     )
+
+
+@pytest.mark.parametrize("slow", [False, True])
+async def test_delayed_device_reply_after_backup(native_link, monkeypatch, slow):
+    peer, _, _, service, target = native_link
+    options, original, _ = await pending_clock(native_link)
+    attach(peer)
+    query = checkpoint.InstalledReview(
+        **target,
+        receipt_id=options.receipt_id,
+        operation_id="slow-identity-clock",
+        slow_identity_reads=slow,
+        recover_missing_file_reply=True,
+    )
+    request = peer.do_ReadPropertyRequest
+    delayed = []
+
+    async def respond(req):
+        phase = service.active and service.active["phase"]
+        if (
+            phase == "checking saved data and the inactive counter after backup"
+            and str(req.objectIdentifier) == query.device
+            and int(req.propertyIdentifier) == 75
+        ):
+            delayed.append(req.apduInvokeID)
+            await asyncio.sleep(0.17)
+        return await request(req)
+
+    monkeypatch.setattr(peer, "do_ReadPropertyRequest", respond)
+    default = service.path.timeout
+    assert default == 0.1
+    if slow:
+        plan = await checkpoint.review(service, query)
+        assert plan["identity_read_seconds"] == 4
+        assert not peer.counters
+        result = await checkpoint.apply(service, confirm(plan), installed=True)
+        assert not result["pending"]
+        (intent,) = [e["detail"] for e in result["events"] if e["stage"] == checkpoint.EVENT]
+        assert intent["identity_read_seconds"] == 4
+        assert len(delayed) == 2
+        assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+    else:
+        with pytest.raises(ValueError, match="timed out.*inactive counter after backup"):
+            await checkpoint.review(service, query)
+        assert not peer.counters and service.storage.receipt(options.receipt_id) == original
+        assert len(delayed) == 1
+        await asyncio.sleep(0.1)
+    assert service.path.timeout == default
+    async with service.path._path(query) as session:
+        assert "slow_identity_properties" not in session
+
+
+def test_wait_is_opt_in_and_exactly_scoped():
+    from types import SimpleNamespace
+
+    with pytest.raises(ValidationError) as result:
+        checkpoint.InstalledReview.model_validate({"slow_identity_reads": "true"})
+    assert any(e["loc"] == ("slow_identity_reads",) for e in result.value.errors())
+    service = SimpleNamespace(path=SimpleNamespace(timeout=6))
+    session = {}
+    options = checkpoint.InstalledReview.model_construct(device="device,99")
+    assert checkpoint.identity_scope(service, options, session) == {} and not session
+    options = options.model_copy(update={"slow_identity_reads": True})
+    assert checkpoint.identity_scope(service, options, session) == {"identity_read_seconds": 6}
+    values = session["slow_identity_properties"]
+    assert ("device,99", "object-identifier") in values
+    assert ("device,98", "object-identifier") not in values
+    assert ("device,99", "present-value") not in values
+    assert ("binary-value,77", "object-name") not in values
 
 
 @pytest.mark.parametrize("supported", [True, False])
