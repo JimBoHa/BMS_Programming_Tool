@@ -275,6 +275,14 @@ def test_late_check_retains_standard_checks_and_independently_replays_means(mode
 
 @pytest.mark.parametrize("mode", ["airflow-30", "clock-30"])
 async def test_late_acquisition_uses_measured_time_at_the_peer(monkeypatch, mode):
+    await acquire_at_peer(monkeypatch, mode, indication=False)
+
+
+async def test_airflow_indication_acquisition_and_replay(monkeypatch):
+    await acquire_at_peer(monkeypatch, "airflow-30", indication=True)
+
+
+async def acquire_at_peer(monkeypatch, mode, *, indication):
     data = series(mode, 500)
     cells = [f"history-{i}" for i in range(30)]
     signals = {k: [k, 85] for k in data[0] if k not in ("requested", "received")}
@@ -302,7 +310,7 @@ async def test_late_acquisition_uses_measured_time_at_the_peer(monkeypatch, mode
     monkeypatch.setattr(sampler, "time", SimpleNamespace(monotonic=lambda: stamp.now))
     monkeypatch.setattr(sampler, "asyncio", SimpleNamespace(sleep=pause))
     monkeypatch.setattr(timing, "sample", peer)
-    evidence = timing.begin(DEVICE, centered=True, late=True)
+    evidence = timing.begin(DEVICE, centered=True, late=not indication, indication=indication)
     calibration = []
     rows = await sampler.trace_registers(
         None, None, mode, signals, cells, calibration=calibration, timing=evidence
@@ -310,7 +318,11 @@ async def test_late_acquisition_uses_measured_time_at_the_peer(monkeypatch, mode
     assert stamp.calls == len(rows) + len(calibration) == len(evidence["bounds"])
     result = timing.compare(mode, rows, signals, cells, calibration, evidence, DEVICE)
     assert result["status"] == "matched", result
-    assert result["late_replay"]["status"] == "matched"
+    if indication:
+        assert result["airflow_indication"]["agreement"] == 1.0
+        assert result["time_source"] == timing.INDICATION
+    else:
+        assert result["late_replay"]["status"] == "matched"
 
 
 def test_late_check_cannot_borrow_a_pair_from_the_standard_check():
@@ -341,6 +353,135 @@ def test_late_sampling_is_a_fixed_controller_time_option():
     regular[5]["late_check"] = 45
     with pytest.raises(ValueError, match="controller time brackets"):
         timing.compare(*regular)
+
+
+def indication_capture(flow):
+    data = centered_capture()
+    rows, metadata = data[1], data[5]
+    metadata["profile"] = timing.INDICATION
+    for index, row in enumerate(rows):
+        now = index // 2
+        row.update(
+            flow=flow(now),
+            sample=flow(now - 1),
+            even_track=flow(now - now % 2),
+            odd_track=flow(now - 1 + now % 2),
+            mean=sum(flow(i) for i in range(now - 30, now)) / 30,
+        )
+        for key in row:
+            if key.startswith("slot_"):
+                address = int(key[5:])
+                row[key] = flow(now - (now + address) % 30 - 1)
+    return data
+
+
+@pytest.mark.parametrize("value", [0.0, 29.99, 30.0, 80.0])
+def test_indication_accepts_a_steady_source_without_claiming_a_transition(value):
+    args = indication_capture(lambda _: value)
+    comparison = timing.compare(*args)
+    assert comparison["status"] == "matched"
+    evidence = comparison["airflow_indication"]
+    assert comparison["distinct_inputs"] == 1
+    assert evidence["comparisons"] == evidence["agreements"] == 101
+    assert evidence["below" if value < 30 else "at_or_above"] == 101
+    assert evidence["agreement"] == 1 and evidence["numeric_differences"] == 0
+    args[5]["profile"] = timing.PROFILE
+    assert timing.compare(*args)["status"] == "inconclusive"
+
+
+def test_indication_counts_rise_and_fall_and_keeps_exact_replay_distinct():
+    args = indication_capture(lambda tick: 80.0 if 35 <= tick < 78 else 0.0)
+    for row in args[1]:
+        row["mean"] += 0.25
+    result = timing.compare(*args)
+    assert result["status"] == "matched"
+    outcome = result["airflow_indication"]
+    assert outcome["below"] > 30 and outcome["at_or_above"] > 30
+    assert outcome["numeric_differences"] == 101
+    assert result["maximum_mean_error"] == pytest.approx(0.25)
+    args[5]["profile"] = timing.PROFILE
+    strict = timing.compare(*args)
+    assert strict["status"] == "mismatch" and strict["errors"]["mean"] > 0
+
+
+@pytest.mark.parametrize("errors", [10, 11])
+def test_indication_uses_one_vote_per_second_and_ninety_percent(errors):
+    args = indication_capture(lambda _: 30.0)
+    # Exactly 100 windows. A single bad repeat counts against the whole second.
+    del args[1][-2:]
+    del args[5]["bounds"][-2:]
+    for second in range(30, 30 + errors):
+        args[1][2 * second + 1]["mean"] = 29.8
+    result = timing.compare(*args)
+    assert result["airflow_indication"]["agreement"] == (100 - errors) / 100
+    assert result["airflow_indication"]["false_low"] == errors
+    assert result["status"] == ("matched" if errors == 10 else "mismatch")
+
+
+@pytest.mark.parametrize("error", ["false_positive", "negative", "inconsistent", "wrong_phase"])
+def test_indication_does_not_excuse_a_bad_read_or_false_positive_at_zero(error):
+    args = indication_capture(lambda _: 0.0)
+    row = args[1][121]
+    if error == "false_positive":
+        row["mean"] = 30.0
+    if error == "negative":
+        row["mean"] = -1.0
+    if error == "inconsistent":
+        row["slot_2"] += 7.0
+    if error == "wrong_phase":
+        row["phase"] += 1
+    result = timing.compare(*args)
+    assert result["status"] == "mismatch" and result["errors"]
+
+
+def test_indication_keeps_a_whole_trace_limit_across_realignments():
+    clock = timing.Clock(indication=True)
+
+    def read(at):
+        row = dict(requested=at / 100, received=at / 100 + 0.01, clock=10, closing_clock=10)
+        return clock.add(row, [at, at], calibration=False)
+
+    read(0)
+    for pos in range(100, 601, 100):
+        read(pos)
+    assert clock.difference == 500 and clock.realignments > 1
+    with pytest.raises(ValueError, match="clock and countdown"):
+        read(601)
+
+
+def test_indication_tolerates_ten_hundredths_and_excludes_the_uncertain_read():
+    for indication in (True, False):
+        clock = timing.Clock(indication=indication)
+        clock.add(
+            dict(requested=0, received=0.01, clock=2, closing_clock=2), [0, 0], calibration=True
+        )
+        row = dict(requested=1.1, received=1.2, clock=2, closing_clock=2)
+        if indication:
+            assert not clock.add(row, [110, 110], calibration=False)
+            assert clock.difference == 10
+        else:
+            with pytest.raises(ValueError, match="clock and countdown"):
+                clock.add(row, [110, 110], calibration=False)
+
+
+def test_indication_is_restricted_to_centered_airflow_evidence():
+    config = SimpleNamespace(
+        device=DEVICE, method="controller-time", centered_registers=True, airflow_indication=True
+    )
+    assert timing.prepare(config, "airflow-30")["profile"] == timing.INDICATION
+    with pytest.raises(ValueError, match="indication"):
+        timing.prepare(config, "clock-30")
+    args = centered_capture("clock-30")
+    args[5]["profile"] = timing.INDICATION
+    with pytest.raises(ValueError, match="brackets"):
+        timing.compare(*args)
+    config.late_samples = True
+    with pytest.raises(ValueError, match="indication"):
+        timing.prepare(config, "airflow-30")
+    args = indication_capture(lambda _: 37.0)
+    del args[1][60:]
+    del args[5]["bounds"][60 + cadence.CALIBRATION :]
+    assert timing.compare(*args)["status"] == "inconclusive"
 
 
 def test_timing_is_blind_to_the_value_and_rejects_an_interior_error():

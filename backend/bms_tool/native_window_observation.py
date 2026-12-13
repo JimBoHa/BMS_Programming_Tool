@@ -29,6 +29,7 @@ class ObserveWindow(DeviceDetailsRequest):
     recover_missing_file_reply: StrictBool = False
     centered_registers: StrictBool = False
     late_samples: StrictBool = False
+    airflow_indication: StrictBool = False
 
 
 async def compare_file(native, session, intent, limit, recovery, *, grouped=False):
@@ -154,7 +155,11 @@ async def trace_registers(
     plan = cadence.Cadence() if calibration is not None else None
     centered = timing is not None and timing.get("register_layout") == "centered"
     clock = (
-        stamps.Clock(target_rollover=centered, late="late_check" in timing)
+        stamps.Clock(
+            target_rollover=centered,
+            late="late_check" in timing,
+            indication=timing.get("profile") == stamps.INDICATION,
+        )
         if timing is not None
         else None
     )
