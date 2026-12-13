@@ -14,7 +14,14 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from bacpypes3.apdu import APDU, ErrorRejectAbortNack, ReadPropertyACK, ReadPropertyRequest
+from bacpypes3.apdu import (
+    APDU,
+    AbortPDU,
+    AbortReason,
+    ErrorRejectAbortNack,
+    ReadPropertyACK,
+    ReadPropertyRequest,
+)
 from bacpypes3.constructeddata import AnyAtomic, Array, Sequence
 from bacpypes3.npdu import NPDU
 from bacpypes3.pdu import PDU, IPv4Address
@@ -33,7 +40,14 @@ from .bacnet_exchange import confirmed_exchange
 from .bacnet_values import json_value
 from .device_details import _InterfaceChanged
 from .ipv4_ingress import observe_owned_udp, raw_ingress
-from .read_phase_trace import multiplexer_packet, observe, retire, start_span, wait_started
+from .read_phase_trace import (
+    multiplexer_packet,
+    observe,
+    observe_packet,
+    retire,
+    start_span,
+    wait_started,
+)
 from .scoped_hooks import ScopedAttribute
 
 MAX_VALUE_BYTES = 16 * 1024
@@ -135,9 +149,44 @@ def native_value(value, issues, path="$", depth=0, remaining=None):
     return json_value(value)
 
 
+class _ReadDispatch:
+    """Track the owned client timer without changing any native timeout."""
+
+    def __init__(self, trace):
+        self.trace = trace
+        self.invoke = None
+        self.returned = self.waiting = False
+
+    def packet(self, event, data, **fields):
+        observe_packet(self.trace, event, data, **fields)
+
+    def note(self, event, **fields):
+        if event == "exchange_registered":
+            self.invoke = fields["invoke_id"]
+        elif event == "downstream_call_return":
+            self.returned = True
+        elif event == "awaiting_owned_future":
+            self.waiting = True
+        observe(self.trace, event, **fields)
+
+    def local_silence(self, request, exc, evidence, rejected):
+        return (
+            isinstance(exc, AbortPDU)
+            and exc.apduSrv is False
+            and exc.apduAbortRejectReason == AbortReason.noResponse
+            and self.invoke is not None
+            and self.invoke == request.apduInvokeID == exc.apduInvokeID
+            and self.returned
+            and self.waiting
+            and not evidence
+            and rejected == 0
+        )
+
+
 class PropertyEvidence:
-    def __init__(self, path):
+    def __init__(self, path, *, identify_local_timeouts=False):
         self.path = path
+        self.identify_local_timeouts = identify_local_timeouts
 
     @staticmethod
     def pin(session, router):
@@ -322,6 +371,7 @@ class PropertyEvidence:
             )
 
         observer = start_span(row["object"], row["property"], index, timeout)
+        dispatch = _ReadDispatch(observer) if self.identify_local_timeouts else None
         native = None
         try:
             async with self.wire(session, budget, request, observer=observer) as wire:
@@ -333,7 +383,7 @@ class PropertyEvidence:
                             request,
                             single_attempt=True,
                             before_send=before_send,
-                            observer=observer,
+                            observer=dispatch or observer,
                         ),
                         timeout,
                     )
@@ -416,6 +466,10 @@ class PropertyEvidence:
         except TimeoutError:
             row.update(status="timeout", error="No attributable property response before deadline.")
         except ErrorRejectAbortNack as exc:
+            if dispatch is not None and dispatch.local_silence(
+                request, exc, row.get("transport_evidence"), budget.ignored_peers - rejected_before
+            ):
+                timing["local_no_response"] = True
             row.update(
                 status="native_error", error=str(exc)[:1000], native_error_type=type(exc).__name__
             )

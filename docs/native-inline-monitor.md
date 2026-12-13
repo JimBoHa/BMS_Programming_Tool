@@ -265,7 +265,11 @@ The service checks two identifiers at a time. It starts the second read
 Every single identifier requires its own attributed unknown-object response.
 An ambiguous reply, an in-use address or a cancelled read cannot count as a
 free address. The existing single retry for a lost read applies only to that
-identifier. If the route cannot handle overlapping transactions, repeat the
+identifier. Either the service deadline or the local BACnet client timer
+may expire first. For a client abort, the service checks the invoke ID,
+dispatch progress and absence of a matching or filtered reply before one
+new read. A remote error cannot trigger that retry. No file write or
+transfer is retried. If the route cannot handle overlapping transactions, repeat the
 review with the default method.
 
 The review records the choice. Applying a reviewed drawing repeats the

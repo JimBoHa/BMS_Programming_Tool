@@ -479,7 +479,8 @@ It uses the same comparison for sampling monitors and the airflow history
 in grouped observations. The service retains the timing brackets for replay.
 Full-window and grouped observation reviews can overlap two independent
 identifier reads. Each identifier still needs its own verified response during
-review and again before transfer.
+review and again before transfer. An unanswered identifier read can use
+its single retry when the BACnet client timer expires before the service deadline.
 The [grouped readback](docs/native-inline-monitor.md#checking-the-proposed-valve-before-connection)
 checks the actual drawing, 30 retained samples, protective limits and proposed
 valve independently of the existing command. Its report distinguishes observed
