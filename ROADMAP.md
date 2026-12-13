@@ -12,6 +12,10 @@ observation and valve review. The original method remains available.
 Commissioning still requires a verified restart and a running comparison
 before connecting the valve.
 
+The [grouped timer check](docs/native-inline-monitor.md#checking-the-timer-durations)
+compares configured and effective durations on either side of the observation.
+Apply it to the selected firmware before relying on short stall timers.
+
 The [review after a verified return](docs/native-inline-monitor.md#reviewing-a-timing-change-after-a-verified-return)
 can reuse both recent sampling trials for a new observation with separate
 stall timers. It requires the original output connections, exact recovery
