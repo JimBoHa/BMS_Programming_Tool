@@ -288,7 +288,13 @@ async def test_indication_recovers_silence_without_inventing_a_reading(monkeypat
     await acquire_at_peer(monkeypatch, "airflow-30", indication=True, missed=missed)
 
 
-async def acquire_at_peer(monkeypatch, mode, *, indication, missed=()):
+async def test_clock_settling_acquisition_keeps_missed_reads_and_replays(monkeypatch):
+    await acquire_at_peer(
+        monkeypatch, "clock-30", indication=False, missed=(3, 27, 28), clock_settling=True
+    )
+
+
+async def acquire_at_peer(monkeypatch, mode, *, indication, missed=(), clock_settling=False):
     data = series(mode, 500)
     cells = [f"history-{i}" for i in range(30)]
     signals = {k: [k, 85] for k in data[0] if k not in ("requested", "received")}
@@ -322,7 +328,10 @@ async def acquire_at_peer(monkeypatch, mode, *, indication, missed=()):
     monkeypatch.setattr(sampler, "asyncio", SimpleNamespace(sleep=pause))
     monkeypatch.setattr(reads, "asyncio", SimpleNamespace(sleep=pause))
     monkeypatch.setattr(timing, "sample", peer)
-    evidence = timing.begin(DEVICE, centered=True, late=not indication, indication=indication)
+    if clock_settling:
+        evidence = timing.begin(DEVICE, centered=True, clock_settling=True)
+    else:
+        evidence = timing.begin(DEVICE, centered=True, late=not indication, indication=indication)
     calibration = []
     native = SimpleNamespace(path=SimpleNamespace(_guard=lambda _: None))
     session = {}
@@ -345,8 +354,113 @@ async def acquire_at_peer(monkeypatch, mode, *, indication, missed=()):
     if indication:
         assert result["airflow_indication"]["agreement"] == 1.0
         assert result["time_source"] == timing.INDICATION
+    elif clock_settling:
+        assert result["settling_hundredths"] == 45
+        assert result["time_source"] == timing.CLOCK_SETTLING
+        assert result["clock_positions"] == 60
+        assert result["allowed_countdown_difference_hundredths"] == 500
     else:
         assert result["late_replay"]["status"] == "matched"
+
+
+def clock_capture():
+    data = late_capture("clock-30")
+    data[5].pop("late_check")
+    data[5]["profile"] = "clock-settling/1"
+    return data
+
+
+def test_clock_settling_retains_early_mean_and_requires_later_exact_coverage():
+    data = clock_capture()
+    rows = data[1]
+    rows[16]["mean"] = rows[15]["mean"]
+    before = copy.deepcopy(data)
+    result = timing.compare(*data)
+    assert result["status"] == "matched" and not result["errors"]
+    assert result["early_previous_mean_reads"] == [16]
+    assert result["standard_replay"]["errors"] == {"mean": 1}
+    assert result["standard_replay"]["status"] == "mismatch"
+    assert result["clock_positions"] == 60 and result["register_positions"] == 30
+    assert data == before
+    data[5]["profile"] = timing.PROFILE
+    assert timing.compare(*data)["status"] == "mismatch"
+
+
+@pytest.mark.parametrize("fault", ["late", "arbitrary", "sample", "register", "parity"])
+def test_clock_settling_preserves_disagreements(fault):
+    data = clock_capture()
+    rows = data[1]
+    if fault == "late":
+        rows[17]["mean"] = rows[15]["mean"]
+    elif fault == "arbitrary":
+        rows[16]["mean"] += 4
+    elif fault == "sample":
+        rows[16]["sample"] += 1
+    elif fault == "register":
+        key = next(k for k in rows[16] if k.startswith("slot_"))
+        rows[16][key] += 1
+    else:
+        rows[16]["odd"] = not rows[16]["odd"]
+    result = timing.compare(*data)
+    assert result["status"] == "mismatch" and result["errors"]
+
+
+def test_clock_settling_cannot_credit_a_missing_late_position():
+    data = clock_capture()
+    for second in (8, 68, 128):
+        for repeat, fraction in enumerate((25, 43)):
+            i = 2 * second + repeat
+            stamp = second * 100 + fraction
+            row = data[1][i]
+            row["requested"] = cadence.CALIBRATION + stamp / 100 - 0.07
+            row["received"] = row["requested"] + 0.15
+            data[5]["bounds"][i + cadence.CALIBRATION] = [stamp, stamp + 1]
+    result = timing.compare(*data)
+    assert result["status"] == "inconclusive"
+    assert result["clock_positions"] == 59
+    assert result["standard_replay"]["status"] == "matched"
+
+
+def test_clock_settling_is_separate_from_airflow_and_strict_modes():
+    options = SimpleNamespace(
+        method="controller-time", device=DEVICE, centered_registers=True, clock_settling=True
+    )
+    assert timing.prepare(options, "clock-30")["profile"] == "clock-settling/1"
+    for mode in ("airflow-30", "airflow-edge"):
+        with pytest.raises(ValueError, match="settling"):
+            timing.prepare(options, mode)
+    for flag in ("late_samples", "airflow_indication"):
+        with pytest.raises(ValueError, match="settling"):
+            timing.prepare(SimpleNamespace(**vars(options), **{flag: True}), "clock-30")
+    with pytest.raises(ValueError, match="settling"):
+        timing.begin(DEVICE, clock_settling=True)
+    wrong = centered_capture("airflow-30")
+    wrong[5]["profile"] = "clock-settling/1"
+    with pytest.raises(ValueError, match="brackets"):
+        timing.compare(*wrong)
+
+
+def test_clock_settling_rejects_previous_mean_at_an_uncertain_boundary():
+    data = clock_capture()
+    row = data[1][16]
+    row["mean"] = data[1][15]["mean"]
+    # The timestamp can straddle the 450 ms cutoff after alignment.
+    row["requested"] += 0.18
+    row["received"] += 0.18
+    times = data[5]["bounds"][16 + cadence.CALIBRATION]
+    times[:] = [v + 18 for v in times]
+    result = timing.compare(*data)
+    assert result["status"] == "mismatch" and result["errors"]
+    assert not result["early_previous_mean_reads"]
+
+
+def test_clock_settling_never_hides_a_late_failure_at_the_same_position():
+    data = clock_capture()
+    data[1][16]["mean"] = data[1][17]["mean"] = data[1][15]["mean"]
+    result = timing.compare(*data)
+    assert result["early_previous_mean_reads"] == [16]
+    assert result["standard_replay"]["errors"]["mean"] == 2
+    assert result["status"] == "mismatch" and result["errors"]["mean"] == 1
 
 
 def test_late_check_cannot_borrow_a_pair_from_the_standard_check():

@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [clock settling check](docs/native-inline-monitor.md#checking-a-clock-value-during-a-scan)
+can distinguish an early reading of the previous average from a persistent
+calculation error. It requires independent coverage of the full clock cycle
+after the controller has had time to publish its result.
+
 The [grouped schedule and mode check](docs/native-inline-monitor.md#checking-the-schedule-and-mode-after-restart)
 reads the priorities selected during transfer on both the observation
 and connected valve programs. It distinguishes a missing command from its

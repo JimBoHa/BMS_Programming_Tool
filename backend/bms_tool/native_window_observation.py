@@ -31,6 +31,7 @@ class ObserveWindow(DeviceDetailsRequest):
     centered_registers: StrictBool = False
     late_samples: StrictBool = False
     airflow_indication: StrictBool = False
+    clock_settling: StrictBool = False
 
 
 async def compare_file(native, session, intent, limit, recovery, *, grouped=False):
@@ -161,18 +162,20 @@ async def trace_registers(
     hint = None
     plan = cadence.Cadence() if calibration is not None else None
     centered = timing is not None and timing.get("register_layout") == "centered"
+    settling = bool(timing and timing.get("profile") == stamps.CLOCK_SETTLING)
+    bounded = bool(timing and timing.get("profile") == stamps.INDICATION) or settling
     clock = (
         stamps.Clock(
             target_rollover=centered,
-            late="late_check" in timing,
-            indication=timing.get("profile") == stamps.INDICATION,
+            late="late_check" in timing or settling,
+            indication=bounded,
         )
         if timing is not None
         else None
     )
     if clock is not None and plan is None:
         raise ValueError("Controller timing requires initial clock observations.")
-    missed = [] if timing and timing.get("profile") == stamps.INDICATION else None
+    missed = [] if bounded else None
     for i in range(retained.MAX_REQUESTS):
         aligning = plan is not None and i < cadence.CALIBRATION
         lookup = (
@@ -259,7 +262,7 @@ async def observe(native, options):
         calibration = [] if options.method in ("aligned", "controller-time") else None
         registers = retained.slots(intent["compilation"]) if extended else None
         attempt = history.begin(native.storage, intent["id"])
-        lost = [] if options.airflow_indication else None
+        lost = [] if options.airflow_indication or options.clock_settling else None
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             native.phase("verify-monitor-before-sampling")
