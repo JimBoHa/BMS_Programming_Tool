@@ -44,6 +44,11 @@ uses the original two pulse timers on supported inline reheat drawings.
 It handles a timer update that arrives ahead of the next airflow sample.
 The observation and control drafts must use the same method.
 
+The [recovered observation check](docs/native-inline-monitor.md#testing-a-grouped-observation)
+recognizes the first saved zero-flow offset after a verified return. It records
+the change in the sampling history and keeps the current pre-transfer comparison
+strict.
+
 The [airflow indication check](docs/native-inline-monitor.md#checking-the-airflow-decision)
 compares the controller's decision at the flow threshold against thirty retained
 samples. The original exact comparison remains available. A match at steady

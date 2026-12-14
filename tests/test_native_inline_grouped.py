@@ -1,6 +1,7 @@
 """Exercise two distinct diagnostic applications, return, and a separate output-free trial."""
 
 import gc
+import struct
 from copy import deepcopy
 from types import MethodType, SimpleNamespace
 
@@ -23,6 +24,7 @@ from bms_tool import native_inline_sampling_proof as proof
 from bms_tool import native_snapshot_restore as restore
 from bms_tool import native_window_observation as check
 from bms_tool.moi_identity import MoiIdentity
+from bms_tool.mstp import header_crc
 from bms_tool.native_inline_monitor import compile_monitor
 from bms_tool.native_inputs import archive, encoded, replace_properties
 
@@ -207,14 +209,20 @@ async def trial(
 
 
 async def installed(
-    native_link, monkeypatch, *, method="registers", centered=False, sampling="completed-second"
+    native_link,
+    monkeypatch,
+    *,
+    method="registers",
+    centered=False,
+    sampling="completed-second",
+    seed=None,
 ):
     peer, _, _, service, target = native_link
     observation_peer(peer, "", first_instance=FIRST, allocated_count=1200)
     serve_inputs(peer)
     install_budget_peer(peer)
     peer.budget[863] = 210000
-    peer.files = joined()
+    peer.files = joined() if seed is None else deepcopy(seed)
     collect_before_restore(service, monkeypatch)
     clock = await trial(
         service, peer, target, "clock-30", monkeypatch, method=method, centered=centered
@@ -351,12 +359,20 @@ async def test_review_alternating_pulses_after_an_exact_return(native_link, monk
     await review_after_return(native_link, monkeypatch, "alternating-pulses")
 
 
-async def review_after_return(native_link, monkeypatch, sampling):
+async def test_newly_saved_offset_only_after_verified_return(native_link, monkeypatch):
+    await review_after_return(native_link, monkeypatch, "alternating-pulses", save_offset=True)
+
+
+async def review_after_return(native_link, monkeypatch, sampling, *, save_offset=False):
     peer, _, _, service, target = native_link
-    trial_result, source, baseline = await installed(native_link, monkeypatch)
+    seed = saved_offset_pair()[0] if save_offset else None
+    trial_result, source, baseline = await installed(native_link, monkeypatch, seed=seed)
     observed = trial_result["intent"]
     returned = await original(service, peer, target, "grouped", source, baseline)
     undo = returned["intent"]
+    if save_offset:
+        peer.files = append_real(peer.files, 3506, -0.125, 0x6F)
+        baseline = restore.merged(peer.files)[0]
     fresh = await capture(service, target, "revised")
     old = observed["grouped_request"]
     local = draft.RetainedDraft(
@@ -422,6 +438,12 @@ async def review_after_return(native_link, monkeypatch, sampling):
     history = plan["compilation"]["sampling_proof"]
     assert history["recovered_observation"]["monitor_receipt"] == observed["id"]
     assert history["recovered_observation"]["recovery_receipt"] == undo["id"]
+    if save_offset:
+        assert history["recovered_observation"]["saved_flow_offset"]["current"] == -0.125
+        with pytest.raises(ValueError, match="configuration changed"):
+            restore.fresh_current(peer.files, append_real(peer.files, 3656, 999.0, 0x6F))
+    else:
+        assert "saved_flow_offset" not in history["recovered_observation"]
     assert proof.recovery_matches(SimpleNamespace(), observed["compilation"]["sampling_proof"])
     assert not proof.recovery_matches(SimpleNamespace(), history)
     assert not proof.recovery_matches(request, observed["compilation"]["sampling_proof"])
@@ -498,6 +520,85 @@ def check_output_independent_layout(model, firmware, sampling):
         grouped.compile_grouped(
             {**identity, "firmware-revision": "unknown"}, files, options, trials
         )
+
+
+def saved_offset_pair(pid=3506, *, value=-0.125, storage=0x6F, include=True):
+    files = joined()
+    app = MoiIdentity(files[3])
+    rows = [
+        replace_properties(app, r, {3506: encoded(Real(0.25))})
+        if include and r["class_id"] == 570
+        else app.data[r["offset"] : r["end_offset"]]
+        for r in app.records
+    ]
+    original = {**files, 3: archive(app, rows)}
+    return original, append_real(original, pid, value, storage)
+
+
+def append_real(files, pid, value, storage):
+    oid = (570 << 22) | 12
+    data = struct.pack(">f", value)
+    entry = struct.pack(">HIHBBHHH", 16, oid, pid, storage, 4, 570, len(files[12]), 77)
+    return {
+        **files,
+        11: files[11] + entry,
+        12: files[12] + data + bytes([header_crc(data) ^ 255]),
+    }
+
+
+def test_saved_offset_history_preserves_current_review_and_checked_saved_value():
+    historical, current = saved_offset_pair()
+    original = deepcopy((historical, current))
+    assert proof.returned_configuration(historical, current) == {
+        "class": 570,
+        "instance": 12,
+        "property": 3506,
+        "previous": 0.25,
+        "current": -0.125,
+    }
+    assert proof.returned_configuration(current, current) is None
+    assert (historical, current) == original
+    with pytest.raises(ValueError, match="configuration changed"):
+        restore.fresh_current(historical, current)
+    with pytest.raises(ValueError, match="configuration changed"):
+        restore.fresh_current(current, saved_offset_pair(value=0.25)[1])
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "factor",
+        "absent",
+        "directory",
+        "extra",
+        "alias",
+        "class",
+        "value",
+        "crc",
+        "program",
+        "storage",
+    ],
+)
+def test_saved_offset_history_rejects_unverified_changes(fault):
+    old, new = saved_offset_pair(
+        3656 if fault == "factor" else 3506,
+        include=fault != "absent",
+        storage=0xEF if fault == "storage" else 0x6F,
+        value=float("nan") if fault == "value" else -0.125,
+    )
+    if fault == "directory":
+        new[11] = bytes([new[11][0] ^ 1]) + new[11][1:]
+    elif fault == "extra":
+        new[12] += b"\x00"
+    elif fault == "crc":
+        new[12] = new[12][:-1] + bytes([new[12][-1] ^ 1])
+    elif fault == "program":
+        new[3] = joined()[3]
+    elif fault in ("alias", "class"):
+        pos = -14 if fault == "alias" else -6
+        new[11] = new[11][:pos] + bytes([new[11][pos] ^ 1]) + new[11][pos + 1 :]
+    with pytest.raises(ValueError):
+        proof.returned_configuration(old, new)
 
 
 def test_original_identity_ignores_only_the_calculated_offset_in_prior_history():
