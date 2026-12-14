@@ -47,9 +47,9 @@ jobs:
   qualification:
     name: native-order (${{ matrix.mode }}, ${{ matrix.browser }})
     runs-on: ubuntu-24.04
-    # Chromium also runs the complete backend transfer suite in each package mode.
-    # Allow time for both suites while retaining every individual test deadline.
-    timeout-minutes: ${{ matrix.browser == 'chromium' && 120 || 65 }}
+    # The backend alone can exceed two hours in each Chromium job. Leave
+    # time for all browser groups and artifacts without changing test deadlines.
+    timeout-minutes: ${{ matrix.browser == 'chromium' && 240 || 65 }}
     strategy:
       fail-fast: false
       matrix:

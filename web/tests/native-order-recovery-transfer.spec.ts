@@ -1,5 +1,6 @@
 import { test, expect } from "./nativeScheduleWriteFixture";
 import { readFile } from "node:fs/promises";
+import type { Locator, Page } from "@playwright/test";
 import { nativeDefaultPeer } from "./native-default-peer";
 import {
   seedPreviousOrderAPI,
@@ -17,6 +18,48 @@ import { expectWorkspaceNavigationLocked } from "./workspace-navigation";
 import { originalOrderFixture } from "./native-order-original-fixture";
 import { openOrder } from "./native-execution-order-fixture";
 
+// Capture the bytes from the original browser POST. A separate route.fetch
+// connection can reset, and Chromium can report an empty protocol body for
+// an intact response. A clone leaves the application's stream untouched.
+async function observeApply(page: Page, apply: Locator) {
+  const suffix = "/execution-order/transfer/apply";
+  let count = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith(suffix)) count++;
+  });
+  const observer = await page.evaluateHandle((suffix) => {
+    const original = window.fetch;
+    const body = new Promise<number[]>((resolve, reject) => {
+      window.fetch = async (...args) => {
+        const response = await original.apply(window, args);
+        if (response.url.endsWith(suffix)) {
+          window.fetch = original;
+          response
+            .clone()
+            .arrayBuffer()
+            .then(
+              (bytes) => resolve(Array.from(new Uint8Array(bytes))),
+              reject,
+            );
+        }
+        return response;
+      };
+    });
+    return { body };
+  }, suffix);
+  const applied = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(suffix) && response.request().method() === "POST",
+  );
+  await apply.click();
+  const response = await applied;
+  expect(response.ok()).toBe(true);
+  const exact = Buffer.from(await observer.evaluate((state) => state.body));
+  await observer.dispose();
+  expect(exact.length).toBeGreaterThan(0);
+  return { exact, receipt: JSON.parse(exact.toString()), count: () => count };
+}
+
 const routedOriginal = originalOrderFixture(true);
 
 routedOriginal(
@@ -25,21 +68,8 @@ routedOriginal(
     const { peer, seeded } = originalOrder;
     const opened = await openPreviousOrderUI(page, seeded),
       { apply } = await reviewedPrevious(page, opened);
-    let receipt: any;
-    await page.route("**/execution-order/transfer/apply", async (route) => {
-      const response = await route.fetch({ maxRetries: 0 }),
-        bytes = await response.body();
-      receipt = JSON.parse(bytes.toString());
-      await route.fulfill({ response, body: bytes });
-    });
     await peer.command("mode drop-end");
-    const applied = page.waitForResponse(
-      (response) =>
-        response.url().endsWith("/execution-order/transfer/apply") &&
-        response.request().method() === "POST",
-    );
-    await apply.click();
-    expect((await applied).ok()).toBe(true);
+    const { receipt, count } = await observeApply(page, apply);
     expect(receipt.pending).toBe(true);
     const result = opened.transfer.getByRole("region", {
       name: "Execution-order transfer result",
@@ -68,6 +98,7 @@ routedOriginal(
       "Execution order verified in the complete native readback.",
     );
     expect(restores((await peer.command("stats")).events)).toHaveLength(2);
+    expect(count()).toBe(1);
     await expect(opened.table).toHaveText(opened.draft!);
   },
 );
@@ -107,24 +138,7 @@ for (const routed of [false, true])
             });
           }
           await peer.command("wire-other-fresh");
-          let exact: Buffer | undefined;
-          await page.route(
-            "**/execution-order/transfer/apply",
-            async (route) => {
-              const response = await route.fetch({ maxRetries: 0 });
-              exact = await response.body();
-              await route.fulfill({ response, body: exact });
-            },
-          );
-          const applied = page.waitForResponse(
-            (response) =>
-              response.url().endsWith("/execution-order/transfer/apply") &&
-              response.request().method() === "POST",
-          );
-          await apply.click();
-          expect((await applied).ok()).toBe(true);
-          expect(exact).toBeTruthy();
-          const receipt = JSON.parse(exact!.toString());
+          const { exact, receipt, count } = await observeApply(page, apply);
           expect(receipt.result.status).toBe("verified");
           expect(receipt.pending).toBe(false);
           await expect(
@@ -168,6 +182,7 @@ for (const routed of [false, true])
             })
             .click();
           expect(await readFile((await (await saving).path())!)).toEqual(exact);
+          expect(count()).toBe(1);
           expect(
             await (
               await request.get(
