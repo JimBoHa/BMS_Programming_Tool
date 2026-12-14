@@ -30,7 +30,7 @@ from bacpypes3.basetypes import (
 )
 
 from .application_wire import ApplicationWire
-from .bacnet_exchange import confirmed_exchange
+from .bacnet_exchange import confirmed_exchange, validate_block_reply_timeout
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 STATES = frozenset({"start-backup", "end-backup", "start-restore", "end-restore"})
@@ -121,13 +121,24 @@ def _guard_dispatch(deadline, before_send):
 
 
 class ApplicationFiles:
-    def __init__(self, path, *, writable_files, timeout=4, gap=0.02):
+    def __init__(self, path, *, writable_files, timeout=4, gap=0.02, block_reply_timeout=None):
         self.path = path
         self.writable_files = frozenset(writable_files)
         if not self.writable_files or not self.writable_files <= {3, 11, 12}:
             raise ValueError("Application profile cannot admit firmware or boot File objects.")
         self.timeout, self.gap = timeout, gap
+        self.block_reply_timeout = block_reply_timeout
         self.wire = ApplicationWire(path)
+
+    @property
+    def block_reply_timeout(self):
+        return self._block_reply_timeout
+
+    @block_reply_timeout.setter
+    def block_reply_timeout(self, value):
+        if value is not None:
+            validate_block_reply_timeout(value)
+        self._block_reply_timeout = value
 
     async def exchange(self, session, request, expected, *, before_send=None, track_read=False):
         self.path._guard(session)
@@ -151,15 +162,26 @@ class ApplicationFiles:
         )
         track_file = track_read and isinstance(request, AtomicReadFileRequest)
         dispatch = ReadDispatch() if elapsed or track_file else None
+        delayed_block = (
+            self.block_reply_timeout is not None
+            and isinstance(request, AtomicWriteFileRequest)
+            and expected is AtomicWriteFileACK
+            and str(request.fileIdentifier) == "file,3"
+            and before_send is not None
+        )
+        timeout = self.block_reply_timeout if delayed_block else self.timeout
+        timing = (
+            {"block_reply_timeout": timeout} if delayed_block else {"response_timeout": timeout}
+        )
         try:
             async with self.wire.receive(session, request) as proof:
-                async with asyncio.timeout(self.timeout + 2) as deadline:
+                async with asyncio.timeout(timeout + 2) as deadline:
                     reply = await confirmed_exchange(
                         session["app"],
                         request,
                         single_attempt=True,
                         before_send=_guard_dispatch(deadline, before_send),
-                        response_timeout=self.timeout,
+                        **timing,
                         **({"observer": dispatch} if dispatch else {}),
                     )
             session["last_application_wire"] = self.wire.validate(reply, session, request, proof)

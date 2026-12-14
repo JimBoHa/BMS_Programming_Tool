@@ -22,6 +22,9 @@ inactive command at priority 16 on either supported controller.
 The [file exchange deadline](docs/native-application-transfer.md#file-exchange-deadline)
 accounts for synchronous pre-dispatch verification and recording so a
 local delay cannot consume the controller's response window.
+The application service also aligns the BACnet and host reply timers for
+each reviewed File 3 block. It waits up to 15 seconds for a matching reply
+and keeps the single-dispatch rule and existing recovery checks.
 
 GitHub is the authoritative implementation baseline, including its newer field
 work and controller-centered interface. Future work starts from current `main`,
