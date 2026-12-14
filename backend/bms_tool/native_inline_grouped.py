@@ -168,14 +168,25 @@ async def budget(native, session, identity, graph):
         await read(863),
     )
     points = graph["added_objects"]
-    if not 1 <= floor <= min(int(ObjectIdentifier(point)[1]) for point in points):
+    if not points and not (
+        graph.get("parallel_fan") is True
+        and graph.get("controls_outputs") is True
+        and graph["identifier_counts"]["added"] == graph["identifier_counts"]["removed"] == 0
+        and len(graph["connections"]) == 1
+    ):
+        raise ValueError("Only a verified parallel valve connection can reuse all identifiers.")
+    if (
+        not 1
+        <= floor
+        <= min((int(ObjectIdentifier(point)[1]) for point in points), default=4194302)
+    ):
         raise ValueError("The live identifier allocator overlaps the observation drawing.")
     projected = max(used, graph["original_record_count"]) + len(points)
     if (
         not 0 < used < maximum
         or used < graph["original_record_count"] - 1
         or projected * 100 > maximum * 85
-        or free <= graph["expanded_increase"]
+        or free <= max(0, graph["expanded_increase"])
     ):
         raise ValueError("The live allocation or memory budget does not fit this drawing.")
     return {

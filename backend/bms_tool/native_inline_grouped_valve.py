@@ -33,6 +33,7 @@ guard_network_commands = grouped.guard_network_commands
 
 
 class ValveReview(DeviceDetailsRequest):
+    parallel_fan: StrictBool = False
     local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     capture_id: restore.Identifier
@@ -54,6 +55,8 @@ class ValveApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if not options.parallel_fan:
+        exclude.add("parallel_fan")
     if options.local_unoccupied_module is None:
         exclude.add("local_unoccupied_module")
     return {"valve_request": options.model_dump(exclude=exclude)}
@@ -146,7 +149,7 @@ def drawing_changes(observed, controlled, graph):
     )
 
 
-def connect(files, observation, control, graph):
+def connect(files, observation, control, graph, *, parallel_proof=None):
     """Use current saved values, never values copied back from the earlier drawing."""
     old, expected = MoiIdentity(observation), MoiIdentity(control)
     stored = MoiIdentity(files[3])
@@ -156,7 +159,12 @@ def connect(files, observation, control, graph):
     _, counters, _ = runtime_parameter_changes(stored, runtime)
     restore.qualify_restore_counters(files, counters)
     _, current, _, _, qualification = restore.merged(files)
-    changed, extra, replacements = drawing_changes(old, expected, graph)
+    if parallel_proof is not None:
+        from .native_parallel_connection import drawing_changes as parallel_change
+
+        changed, extra, replacements = parallel_change(old, expected, graph, parallel_proof)
+    else:
+        changed, extra, replacements = drawing_changes(old, expected, graph)
     live, prior, revised = map(restore.records, (current, old, expected))
     if any(live[k]["sha256"] != prior[k]["sha256"] for k in changed if k in live):
         raise ValueError("A saved value overlaps a changed drawing record.")
@@ -180,7 +188,8 @@ def connect(files, observation, control, graph):
         raise ValueError("Connection changed an unrelated native record or its order.")
     return image, {
         "profile": PROFILE,
-        "added_objects": [extra],
+        "added_objects": [extra] if extra is not None else [],
+        **({"parallel_fan": True} if parallel_proof is not None else {}),
         "connections": replacements,
         "original_record_count": len(live),
         "expanded_increase": len(reread.data) - len(current.data),
@@ -237,8 +246,11 @@ def binding(native, options, identity, *, history=None):
 def compile_valve(native, options, identity, files, *, history=None):
     source, observation, proof = binding(native, options, identity, history=history)
     req = source["grouped_request"]
-    if req.get("parallel_fan") or source["compilation"].get("parallel_fan"):
-        raise ValueError("A parallel fan observation requires separate valve qualification.")
+    if (
+        req.get("parallel_fan", False) is not options.parallel_fan
+        or source["compilation"].get("parallel_fan", False) is not options.parallel_fan
+    ):
+        raise ValueError("Match the parallel fan profile to the observed application.")
     if req.get("local_unoccupied_module") != options.local_unoccupied_module:
         raise ValueError("The local fallback module differs from the observation.")
     control, report = draft.from_captures(
@@ -247,6 +259,7 @@ def compile_valve(native, options, identity, files, *, history=None):
             **{k: req[k] for k in monitor.MonitorReview.model_fields if k != "operation_id"},
             operation_id="compare-grouped-control",
             prototype_source="built-in",
+            parallel_fan=options.parallel_fan,
             purpose="control",
             sampling=req.get("sampling", "completed-second"),
             layout="ordered-activities",
@@ -266,15 +279,21 @@ def compile_valve(native, options, identity, files, *, history=None):
         raise ValueError(
             "The reviewed control draft does not use the observed devices and signals."
         )
-    payload, summary = connect(files, observation, control, graph)
+    payload, summary = connect(
+        files,
+        observation,
+        control,
+        graph,
+        parallel_proof=report["comparison"] if options.parallel_fan else None,
+    )
     identifiers = draft.compare_identifiers(observation, payload)
     if (
-        identifiers["added"] != 1
+        identifiers["added"] != (0 if options.parallel_fan else 1)
         or identifiers["removed"]
         or identifiers["proposed"]["additional_declarations"]
         != identifiers["original"]["additional_declarations"]
     ):
-        raise ValueError("Activation must add exactly one port and preserve original identifiers.")
+        raise ValueError("Activation must preserve identifiers and add only the reviewed ports.")
     return payload, {
         **summary,
         "observation": proof,
@@ -303,8 +322,18 @@ async def guard(native, session, identity, compilation):
         or await verify_station() != evidence["last_restore_time"]
     ):
         raise ValueError("The observed application has restarted or its identity changed.")
+    parallel = compilation.get("parallel_fan", False)
+    if parallel:
+        if compilation["added_objects"] or source["compilation"].get("parallel_fan") is not True:
+            raise ValueError(
+                "A parallel fan valve needs a verified change to the valve wire with no new objects."
+            )
+        await monitor.operating_state(
+            native, session, identity, source["compilation"], grouped_observation=True
+        )
     budget = await grouped.budget(native, session, identity, compilation)
-    await shadow.confirm_absence(native, session, compilation["added_objects"])
+    if not parallel:
+        await shadow.confirm_absence(native, session, compilation["added_objects"])
     selection = compilation["selectors"]
     misses = []
     rows = await readback.control_trace(native, session, selection, missed=misses)
@@ -321,10 +350,14 @@ async def guard(native, session, identity, compilation):
     ):
         raise ValueError("The grouped observation or startup changed during the live check.")
     native.path._guard(session)
+    if parallel:
+        await monitor.operating_state(
+            native, session, identity, source["compilation"], grouped_observation=True
+        )
     return {
         "capacity": current,
         "response": confirmation,
-        "confirmed_absent": 1,
+        "confirmed_absent": len(compilation["added_objects"]),
         "last_restore_time": evidence["last_restore_time"],
         **({"missed_control_polls": misses} if misses else {}),
         **({"missed_identity_reads": lost} if lost else {}),
@@ -389,8 +422,12 @@ async def review(native, options):
             backup_effects=backup_effects(),
             can_apply=True,
             scope=(
-                "Connect the observed airflow interlock and discharge temperature limit to the "
-                "existing proportional output. This transfer restarts control and may clear "
+                (
+                    "Connect the parallel fan proof and discharge temperature limit to the "
+                    if options.parallel_fan
+                    else "Connect the observed airflow interlock and discharge temperature limit to the "
+                )
+                + "existing proportional output. This transfer restarts control and may clear "
                 "supervisory commands. Check operating conditions and command ownership before "
                 "applying. Verify the running valve, discharge temperature and airflow separately."
             ),
@@ -410,6 +447,7 @@ def validate_review(plan):
         or body.get("change_kind") != KIND
         or not body.get("can_apply")
         or body.get("valve_request") != receipt_fields(plan["options"])["valve_request"]
+        or body["compilation"].get("parallel_fan", False) is not plan["options"].parallel_fan
         or seal(body) != plan["digest"]
     ):
         raise ValueError("The grouped valve review is stale or inconsistent.")
