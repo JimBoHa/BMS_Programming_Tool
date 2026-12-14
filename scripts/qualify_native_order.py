@@ -69,6 +69,7 @@ BACKEND = [
     "native_grouped_fan_history",
     "native_parallel_valve_history",
     "native_discharge_response",
+    "native_valve_response_change",
     "native_parallel_grouped",
     "native_parallel_connection",
     "native_root_layout_62",
@@ -89,7 +90,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1241
+BACKEND_CASES = 1265
 BROWSER_CASES = 545
 PREFILL_CASES = 6
 

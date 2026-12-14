@@ -6,6 +6,7 @@ from . import native_inline_grouped_readback as readback
 from . import native_inline_grouped_valve as valve
 from . import native_inline_handoff as handoff
 from . import native_observation_reads as reads
+from . import native_preflight_reads as preflight
 from . import native_window_log as log
 from . import native_window_observation as observation
 from .application_store import utc
@@ -92,7 +93,10 @@ def reviewed(native, options):
         or source["target"] != intent["target"]
         or graph["controls_outputs"] is not True
         or graph["points"] != source["compilation"]["points"]
-        or response_for(graph) != response_for(source["compilation"])
+        or (
+            "response_change" not in graph
+            and response_for(graph) != response_for(source["compilation"])
+        )
         or graph["selectors"] != ordered
         or graph["selectors"]["actual_valve"] != [graph["points"]["valve"], 85]
     ):
@@ -242,12 +246,17 @@ async def observe(native, options):
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
 
-            async def station():
-                with observation.identity_budget(session, source, "controller-time", missed=lost):
+            async def station(phase):
+                # The same bounded budget covers both station checks. Leave
+                # File reads and timed control polls on their own budgets.
+                with (
+                    preflight.scope(session, phase, lost),
+                    observation.identity_budget(session, source, "controller-time", missed=lost),
+                ):
                     return await readback.identity(native, session, source)
 
             native.phase("verify-connected-valve")
-            restart = await station()
+            restart = await station("valve observation opening station check")
             limit = int(
                 await native.path._read(session, options.device, "max-apdu-length-accepted")
             )
@@ -256,7 +265,7 @@ async def observe(native, options):
             await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
             native.phase("observe-running-heating-command")
             started = utc()
-            assess = readback.assessment(source["compilation"], compare)
+            assess = readback.assessment(intent["compilation"], compare)
             rows = await readback.control_trace(
                 native, session, selection, missed=missed, assess=assess
             )
@@ -268,7 +277,8 @@ async def observe(native, options):
                 )
             native.phase("verify-valve-after-observation")
             await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
-            if await station() != restart or native.storage.receipt(intent["id"]) != record:
+            closing = await station("valve observation closing station check")
+            if closing != restart or native.storage.receipt(intent["id"]) != record:
                 raise ValueError("The connected program restarted or its receipt changed.")
             native.path._guard(session)
         evidence = {
@@ -288,7 +298,7 @@ async def observe(native, options):
             "file_read_recovery": recovery,
             "missed_control_polls": missed,
             "comparison": assess(rows, selection, missed),
-            **response_for(source["compilation"]).fields(),
+            **response_for(intent["compilation"]).fields(),
         }
         if options.include_network_inputs:
             evidence["network_inputs"] = inputs

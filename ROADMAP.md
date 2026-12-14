@@ -28,6 +28,8 @@ The [running valve command check](docs/native-inline-monitor.md#checking-the-run
 reports upstream heat demand, the limited command and the controller output
 separately after a verified grouped valve connection. It records gaps and
 unconfirmed transitions and leaves physical movement for field testing.
+The opening and closing station checks share a bounded allowance for
+unanswered property reads, including units and quality checks on the I/O.
 
 [Early taper](docs/native-inline-monitor.md#choosing-the-heating-valve-response)
 adds an optional slower opening curve for proportional reheat in ordered
@@ -35,10 +37,24 @@ inline and parallel programs. A connected observation reports measured
 temperature excursions separately from whether the valve command matched
 the drawing. Field response still needs verification under load.
 
+The [installed inline response review](docs/native-inline-monitor.md#changing-the-response-of-an-installed-inline-valve)
+can apply early taper to a verified standard inline drawing. It preserves
+the existing connections and both limits. A separate confirmation, an idle
+valve check and a fresh recoverable backup are required for this transfer.
+
 [Grouped transfer checks](docs/native-inline-monitor.md#recovering-a-preflight-read)
 can repeat an unanswered station or priority read before a download.
 The tool records recovered reads and keeps the original checks for a
 changed device, active command or occupied identifier.
+
+The [valve connection review](docs/native-inline-monitor.md#connecting-the-observed-proportional-valve)
+can also qualify slower routed replies when the controller reports the same
+countdown before and after reading the proposal. The option remains bound
+to the reviewed transfer. The airflow, temperature and valve checks still apply.
+
+For [large observations on slow trunks](docs/native-inline-monitor.md#allowing-for-long-serial-preflight-checks),
+the service can reserve additional time to finish a preflight already in
+progress. The one-use review still expires for submission at the original time.
 
 The [airflow communication checks](docs/native-inline-monitor.md#brief-communication-outages)
 can recover from a brief loss of replies on a busy serial trunk. Evidence

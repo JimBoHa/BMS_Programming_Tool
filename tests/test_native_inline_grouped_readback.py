@@ -92,6 +92,33 @@ def test_airflow_indication_still_rejects_a_single_unsafe_valve_proposal(row):
     assert result["proposed_output"]["errors"]["above_allowed"] == 1
 
 
+def test_routed_slow_proposal_requires_matching_ticks_and_full_history():
+    rows = [{"requested": t, "received": t + 1.25, **limits(t)} for t in range(0, 81, 2)]
+    rows[-1]["received"] = 85
+    ordinary = run.compare_control(rows, limits(0))
+    assert ordinary["status"] == "mismatch"
+    assert ordinary["errors"] == {"observation_interruption": 1}
+    result = run.compare_control(rows, limits(0), routed=True)
+    assert result["status"] == "matched" and result["stable_reads"] == len(rows)
+    rows[-1]["received"] += 0.001
+    assert run.compare_control(rows, limits(0), routed=True)["errors"] == {
+        "observation_interruption": 1
+    }
+    rows[-1]["received"] = 85
+    rows[-1]["closing_clock"] -= 1
+    result = run.compare_control(rows, limits(0), routed=True)
+    assert result["stable_reads"] == len(rows) - 1
+    assert run.compare_control(rows[:29], limits(0), routed=True)["status"] == "inconclusive"
+
+
+@pytest.mark.parametrize("index", [0, 17, 19])
+def test_routed_valve_never_relaxes_flow_taper_or_cutoff(index):
+    rows = [{"requested": t, "received": t + 1.25, **limits(t)} for t in range(0, 81, 2)]
+    rows[index]["proposed_valve"] += 1
+    result = run.compare_control(rows, limits(0), routed=True)
+    assert result["status"] == "mismatch" and result["errors"]["above_allowed"] == 1
+
+
 def test_distinguish_actual_valve_and_qualified_proposal():
     window, selectors, slots = history()
     refs = {"window": selectors, "control": limits(1), "registers": slots}
