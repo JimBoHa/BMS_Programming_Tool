@@ -968,6 +968,37 @@ Changing and settling readings stay in the record. This read-only request
 neither commands the valve nor modifies the transfer receipt. A matching
 output value cannot establish valve travel, hot water flow or heat delivery.
 
+#### Checking an adjusted airflow threshold or discharge limit
+
+The connected valve observation expects 30 CFM and 125°F by default.
+When the operator has deliberately adjusted either value, include both
+expected settings in that same read-only request. For example, add this
+field alongside the receipt and target to check a 40 CFM lockout and a
+120°F discharge ceiling.
+
+```json
+{
+  "expected_settings": {
+    "lockout_cfm": 40,
+    "max_da_t_f": 120
+  }
+}
+```
+
+Use the reviewed operating values. The observer takes no settings from
+the first sample. Both values must be positive, finite BACnet REALs.
+The response records the pair at controller precision in
+`comparison.expected_settings`. Readings must match it exactly.
+A changed setting, including one observed over a timer transition, is
+reported as `tuning_changed`. The compiled response curve, recovery margin,
+fan proof, history window, command settling and observation length checks
+remain in effect. A short recording can remain inconclusive.
+
+This field cannot write an adjustment, release an override or authorize a
+transfer. Proposal checks and transfer reviews retain their original
+requirements. Verify the running setpoints independently before interpreting
+a command comparison.
+
 ### Allowing for long serial preflight checks
 
 For a large grouped observation, the caller may request

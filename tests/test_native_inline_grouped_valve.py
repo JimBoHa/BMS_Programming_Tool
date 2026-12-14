@@ -5,7 +5,7 @@ from bms_tool import native_inline_draft as draft
 from bms_tool import native_inline_grouped_valve as valve
 from bms_tool import native_inline_valve_observation as running
 from bms_tool import native_snapshot_restore as restore
-from bms_tool.moi_identity import MoiIdentity
+from bms_tool.moi_identity import MoiIdentity, seal
 
 from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_inline_grouped import FIRST, capture, installed, joined, original
@@ -62,6 +62,51 @@ async def test_low_gain_observation_activation_and_recovery(native_link, monkeyp
 
 async def test_routed_valve_review_apply_and_recovery(native_link, monkeypatch):
     await check_grouped_activation(native_link, monkeypatch, "alternating-pulses", routed=True)
+
+
+@pytest.mark.asyncio
+async def test_running_connection_compares_deliberately_adjusted_settings(native_link, monkeypatch):
+    from . import test_native_inline_grouped_readback as peer_reads
+
+    peer, _, _, service, target = native_link
+
+    async def adjusted(tick, source, use, receipt, detail, expected):
+        assert tick.permission_inputs
+        assert "expected_settings" not in detail["comparison"]
+        initial = peer_reads.limits
+
+        def tuned(phase):
+            row = initial(phase)
+            # Keep the same headroom and active airflow decisions.
+            return {**row, "threshold": 40.0, "limit": 122.0, "duct": row["duct"] - 3.0}
+
+        with monkeypatch.context() as patch:
+            patch.setattr(peer_reads, "limits", tuned)
+            mark = len(peer.events)
+            request = running.ValveObservation(
+                **target,
+                operation_id="compare-adjusted-control",
+                receipt_id=receipt["intent"]["id"],
+                include_permission_inputs=True,
+                expected_settings={"lockout_cfm": 40, "max_da_t_f": 122},
+            )
+            report = await running.observe(service, request)
+            assert report["read_only"] and not report["authorizes_transfer"]
+            assert report["comparison"]["status"] == "matched"
+            assert (
+                report["comparison"]["expected_settings"] == request.expected_settings.model_dump()
+            )
+            assert all(row["limit"] == 122 and row["threshold"] == 40 for row in report["control"])
+            assert report["evidence_sha256"] == seal(
+                {k: v for k, v in report.items() if k != "evidence_sha256"}
+            )
+            assert not any(event[0] == "state" for event in peer.events[mark:])
+            assert receipt == service.storage.receipt(receipt["intent"]["id"])
+            assert peer.files[3] == expected
+
+    await check_grouped_activation(
+        native_link, monkeypatch, "alternating-pulses", after_connection=adjusted
+    )
 
 
 async def check_grouped_activation(
