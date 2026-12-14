@@ -32,6 +32,7 @@ scope = monitor.allocation_scope
 
 class GroupedReview(monitor.MonitorReview):
     parallel_fan: StrictBool = False
+    fan_history_binding_sha256: restore.Hash | None = None
     sampling: Literal["completed-second", "guarded-second", "alternating-pulses"] = (
         "completed-second"
     )
@@ -48,6 +49,7 @@ class GroupedReview(monitor.MonitorReview):
 
 
 class GroupedApply(StrictModel):
+    fan_history_confirmed: StrictBool = False
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
     review_sha256: restore.Hash
@@ -57,6 +59,8 @@ class GroupedApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if options.fan_history_binding_sha256 is None:
+        exclude.add("fan_history_binding_sha256")
     if not options.parallel_fan:
         exclude.add("parallel_fan")
     if options.prior_observation_receipt is None and options.prior_return_receipt is None:
@@ -248,10 +252,21 @@ async def review(native, options):
         output, compilation = compile_grouped(identity, files, options, trials)
         if original != output:
             raise ValueError("The reviewed observation is no longer the selected draft.")
+        binding = options.fan_history_binding_sha256
+        if binding and not options.parallel_fan:
+            raise ValueError("A fan history selection requires a parallel observation.")
         config, app = copy.deepcopy(native.bacnet.config), native.bacnet.require()
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             lost = []
+            if binding:
+                from . import native_parallel_history as measured
+
+                native.phase("checking grouped fan history")
+                sample, misses = await measured.measure(native, session, capture, files, binding)
+                output, compilation = measured.grouped_copy(
+                    capture, files, sample, output, compilation
+                )
             station = {"identity": identity, "compilation": compilation}
             native.phase("checking grouped controller identity and allocation")
             with (
@@ -265,6 +280,8 @@ async def review(native, options):
                 live = await guard(
                     native, session, identity, compilation, paired=options.paired_allocation_reads
                 )
+                if binding:
+                    live["fan_history_missed_reads"] = misses
             native.phase("checking grouped network input names and command priorities")
             with preflight.scope(session, "network input review", lost):
                 fallback = await guard_network_commands(
@@ -298,6 +315,11 @@ async def review(native, options):
             can_apply=True,
             scope=(
                 (
+                    "Carry the four reviewed fan totals and verify them after restart. "
+                    if binding
+                    else ""
+                )
+                + (
                     "Install the parallel fan observation with the existing control connections. "
                     if options.parallel_fan
                     else "Install the grouped inline observation with the existing control connections. "
@@ -322,6 +344,8 @@ def validate_review(plan):
         or not body.get("can_apply")
         or body.get("grouped_request") != receipt_fields(plan["options"])["grouped_request"]
         or body["compilation"].get("parallel_fan", False) is not plan["options"].parallel_fan
+        or body["compilation"].get("fan_history", {}).get("copy_binding_sha256")
+        != plan["options"].fan_history_binding_sha256
         or body.get("live_review", {}).get("paired_allocation_reads", False)
         is not plan["options"].paired_allocation_reads
         or seal(body) != plan["digest"]
@@ -337,16 +361,53 @@ def fresh_compile(native, body, files):
     restore.fresh_current(original, files)
     trials = proof.history(native, options, body["identity"], files)
     output, compiled = compile_grouped(body["identity"], files, options, trials)
-    if (
-        output != local_review(native, options)
-        or sha(output) != body["payload_sha256"]
-        or compiled != body["compilation"]
-    ):
+    if output != local_review(native, options):
+        raise ValueError("The grouped observation is no longer the local draft.")
+    output, compiled = measured_copy(native.storage, body, options, files, output, compiled)
+    if sha(output) != body["payload_sha256"] or compiled != body["compilation"]:
         raise ValueError("The grouped observation or its evidence changed after review.")
     return output, compiled
 
 
+def measured_copy(storage, body, options, files, output, graph):
+    from . import native_parallel_history as measured
+
+    proof = body["compilation"].get("fan_history")
+    binding = options.fan_history_binding_sha256
+    if binding is None:
+        if (
+            "fan_history" in body["compilation"]
+            or "fan_history_confirmed" in body
+            or "fan_history_preflight" in body
+        ):
+            raise ValueError("No fan totals were selected for this grouped drawing.")
+        return output, graph
+    measured.validate(
+        proof,
+        body["target"],
+        body["identity"],
+        options.capture_id,
+        options.snapshot_sha256,
+        returning=False,
+    )
+    capture, original = storage.load(options.capture_id)
+    if (
+        binding != proof["copy_binding_sha256"]
+        or options.capture_id != body.get("capture_id", body.get("review_capture_id"))
+        or capture["evidence_sha256"] != options.snapshot_sha256
+        or files != original
+    ):
+        raise ValueError("The selected grouped fan history backup changed.")
+    if "backup_id" in body:
+        measured.confirm_recorded(body, proof)
+    return measured.grouped_copy(capture, files, proof["measurement"], output, graph)
+
+
 def reconstruct(native, intent):
+    return reconstruct_stored(native.storage, intent, target=native.target)
+
+
+def reconstruct_stored(storage, intent, *, target=None):
     if (
         intent.get("operation_profile") != PROFILE
         or intent.get("change_kind") != KIND
@@ -354,11 +415,12 @@ def reconstruct(native, intent):
     ):
         raise ValueError("The receipt has no confirmed grouped observation.")
     options = GroupedReview(**intent["grouped_request"], operation_id="reopen-grouped-observation")
-    before, files = native.storage.load(intent["backup_id"])
+    before, files = storage.load(intent["backup_id"])
     if (
         before["identity"] != intent["identity"]
         or before["target"] != intent["target"]
-        or native.target(options) != intent["target"]
+        or (target is not None and target(options) != intent["target"])
+        or options.model_dump(include={"address", "router", "dnet"}) != intent["target"]
         or options.device != intent["identity"]["device"]
         or not before["source_identity_matches"]
     ):
@@ -366,6 +428,7 @@ def reconstruct(native, intent):
     output, graph = compile_grouped(
         intent["identity"], files, options, intent["compilation"]["sampling_proof"]
     )
+    output, graph = measured_copy(storage, intent, options, files, output, graph)
     if (
         graph != intent["compilation"]
         or sha(output) != intent["payload_sha256"]
@@ -384,6 +447,10 @@ def verify(native, intent, files):
         actual, ParameterApplication(files[3], files[11], files[12])
     )
     restore.qualify_restore_counters(files, counters)
+    if "fan_history" in intent["compilation"]:
+        from .native_parallel_history import verify_saved
+
+        verify_saved(files, intent["identity"], intent["compilation"]["fan_history"])
     return {
         "native_graph_verified": True,
         "existing_control_connections_preserved": True,

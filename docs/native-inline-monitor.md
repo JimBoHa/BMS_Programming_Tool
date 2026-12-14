@@ -1186,6 +1186,23 @@ before and after checking identifiers. The parallel drawing allows up to
 live capacity. A confirmed transfer restarts the application. Keep a
 verified return image and check all previous command owners after restart.
 
+If an idle parallel box has completed another fan cycle, compare the live
+relay and current-switch totals with the capture used for the grouped
+draft. When `inline-monitor/fan-totals/review` reports `live_ahead`,
+supply its `copy_binding_sha256` as `fan_history_binding_sha256` in
+`inline-sequence/grouped/review`. Check the four counters, the original
+draft and the adjusted observation and recovery file digests. The fan,
+damper and valve remain on their original connections.
+
+Include `fan_history_confirmed: true` in the separate grouped apply request
+only after reviewing those measurements. A changed backup or new fan cycle
+requires a fresh review. After restart check both live and stored counters.
+To return to the original program with these totals, repeat the comparison
+against the original capture. Supply the verified grouped receipt as
+`fan_monitor_receipt_id` and the new comparison digest in the paired
+historical restore workflow. The transfer interrupts control. Neither
+review starts a transfer or writes a point.
+
 Use `inline-sequence/grouped/observe` to compare the calculation while the
 fan is idle. Each reply includes the relay, current switch and the two
 Boolean signals derived from them. An active signal during this idle test,

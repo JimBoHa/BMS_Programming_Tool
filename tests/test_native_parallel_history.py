@@ -41,6 +41,11 @@ async def prepared(link, monkeypatch, *, mode="clock-30", persist=True, **target
     recovery = copies.carry(group.restore.merged(original)[0], check["points"])
     verify(original, recovery, values)
     peer.decode_image(expected)
+    emulate_persistence(peer, persist)
+    return peer, service, options, values, original, expected, recovery
+
+
+def emulate_persistence(peer, persist):
     before = peer.do_ReinitializeDeviceRequest
 
     async def restore(self, request):
@@ -59,7 +64,6 @@ async def prepared(link, monkeypatch, *, mode="clock-30", persist=True, **target
             self.files[12] = bytes(saved)
 
     peer.do_ReinitializeDeviceRequest = MethodType(restore, peer)
-    return peer, service, options, values, original, expected, recovery
 
 
 async def install(service, plan, *, confirm=True):

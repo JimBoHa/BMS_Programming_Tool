@@ -191,12 +191,46 @@ def monitor(body, capture, files, out, compilation):
     return result, report
 
 
+def grouped_copy(capture, files, sample, out, graph):
+    """Add measured counters after reproducing the complete output-free drawing."""
+    if (
+        graph.get("parallel_fan") is not True
+        or graph.get("controls_outputs") is not False
+        or graph.get("shadow") is not True
+        or graph.get("old_wires_replaced") != 0
+        or graph.get("candidate_sha256") != sha(out)
+        or any(graph["points"][name] != sample["points"][name]["object"] for name in totals.POINTS)
+    ):
+        raise ValueError("Expected the confirmed output-free parallel observation.")
+    changed, evidence = build(capture, files, sample, out)
+    return changed, {
+        **graph,
+        "candidate_sha256": sha(changed),
+        "expanded_increase": len(MoiIdentity(changed).data) - len(MoiIdentity(files[3]).data),
+        "fan_history": evidence,
+    }
+
+
+def verify_saved(files, identity, proof):
+    points, saved, _ = totals.retained(files, identity)
+    rows = proof["measurement"]["points"]
+    if any(
+        rows[key]["object"] != point or rows[key]["live"] != saved[key]
+        for key, point in points.items()
+    ):
+        raise ValueError("The saved fan totals differ from the reviewed measurements.")
+
+
 def return_image(storage, desired, current, monitor_id, observed, output):
     """Accept only the paired return of a verified, still-installed diagnostic."""
+    from . import native_inline_grouped as group
     from . import native_inline_monitor_transfer as monitor
 
     receipt = storage.receipt(monitor_id, include_events=False)
     parent = receipt["intent"]
+    grouped = parent.get("change_kind") == group.KIND
+    operation = group if grouped else monitor
+    selection = parent.get("grouped_request", {}) if grouped else parent
     state = receipt.get("latest_readback") or receipt["result"] or {}
     capture, original_files = original(storage, desired["request"])
     if (
@@ -204,15 +238,22 @@ def return_image(storage, desired, current, monitor_id, observed, output):
         or state.get("status") != "verified"
         or state.get("operational") is not True
         or parent.get("id") != monitor_id
-        or parent.get("change_kind") != monitor.KIND
+        or parent.get("change_kind") != operation.KIND
         or parent.get("identity") != desired["identity"]
         or parent.get("target") != capture["target"]
         or parent.get("review_capture_id") != capture["id"]
         or parent.get("fan_history_confirmed") is not True
-        or parent.get("parallel_fan") is not True
+        or selection.get("parallel_fan") is not True
     ):
         raise ValueError("Select the verified fan diagnostic and its own original backup.")
-    installed = monitor.reconstruct_stored(storage, parent)
+    installed = operation.reconstruct_stored(storage, parent)
+    if grouped and (
+        state.get("native_sha256") != parent["native_payload_sha256"]
+        or state.get("receipt_id") != monitor_id
+        or state.get("preservation", {}).get("existing_control_connections_preserved") is not True
+        or state["preservation"].get("controls_outputs") is not False
+    ):
+        raise ValueError("Verify the grouped drawing and its original connections before return.")
     if MoiIdentity(installed).data != MoiIdentity(current[3]).data:
         raise ValueError("The selected fan diagnostic is no longer installed.")
     previous = parent["compilation"]["fan_history"]["measurement"]
