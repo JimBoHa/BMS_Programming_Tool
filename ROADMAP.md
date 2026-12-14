@@ -629,6 +629,10 @@ The [zone-state draft](docs/native-inline-monitor.md#reviewing-a-parallel-fan-dr
 compares a local proportional valve change after an existing fan command
 hierarchy. It requires independent current proof and preserves the existing
 zone decision table. This profile has no field transfer path.
+The [follower draft](docs/native-inline-monitor.md#reviewing-a-parallel-fan-with-a-master-controller)
+checks all four saved master links and applies local current proof and
+discharge limits to an incoming heat request. Live master identity,
+freshness, transfer and restart qualification remain open.
 The [parallel fan diagnostic](docs/native-inline-monitor.md#testing-a-parallel-fan-box-without-changing-its-output-connections)
 can transfer a compact clock or airflow test on a verified idle fan box.
 Review and apply check the independent fan points and automatic command

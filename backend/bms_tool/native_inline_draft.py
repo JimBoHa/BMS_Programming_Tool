@@ -144,6 +144,7 @@ def _parallel_draft(
     low_gain=False,
     variable_speed=False,
     zone_state=False,
+    master_instance=None,
 ):
     from .native_parallel_sequence import compare_pair, compile_parallel
 
@@ -153,6 +154,8 @@ def _parallel_draft(
         tuning["variable_speed"] = variable_speed
     if zone_state is not False:
         tuning["zone_state"] = zone_state
+    if master_instance is not None:
+        tuning["master_instance"] = master_instance
     image, report = compile_parallel(files, first, purpose=purpose, **tuning)
     if purpose == "control":
         observed, _ = compile_parallel(files, first, purpose="observe", **tuning)
@@ -348,6 +351,7 @@ def local_draft(options):
                 low_gain=getattr(options, "low_gain", False),
                 variable_speed=getattr(options, "variable_speed", False),
                 zone_state=getattr(options, "zone_state", False),
+                master_instance=getattr(options, "master_instance", None),
             )
         return compile_draft(
             files,

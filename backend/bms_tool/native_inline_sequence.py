@@ -276,13 +276,15 @@ class InlineSequenceCompiler:
         )
         self.wires.append((*source, idx, port))
 
+    adjustment_source = "ZNT-SP"
+
     def param(self, label, unit, default):
         candidate = one(
             (
                 r
                 for r in self.application.records
                 if r["class_id"] == 526
-                and self.read(r, 2390) == "ZNT-SP"
+                and self.read(r, 2390) == self.adjustment_source
                 and self.read(r, 3807) is True
                 and (self.read(r, 32527) or "").rpartition(".")[0] == self.rootref
             ),
@@ -675,6 +677,30 @@ class InlineSequenceCompiler:
     def output_connections(self, enable, valve, permit, output):
         return [(enable, (*permit, *enable[2:])), (valve, (*output, *valve[2:]))]
 
+    def heating_path(self, demand, valve, flow, pressure, dat):
+        enable = self.member(530, name="HTG-EN")
+        passthrough = self.member(592, fn=711)
+        old_enable = (enable["index"], 663, passthrough["index"], 513)
+        required(
+            old_enable in self.wires
+            and self.old[demand[0]]["class_id"] == 536
+            and self.read(self.reader.records[self.old[demand[0]]["ref"]], 3670) == 6653,
+            "Existing valve or enable wiring differs",
+        )
+        early = self.order.index(passthrough["index"])
+        late = self.order.index(valve["index"])
+        required(
+            max(self.order.index(b["index"]) for b in (flow, pressure, dat, enable))
+            < early
+            < self.order.index(demand[0])
+            < late,
+            "Required execution order is absent",
+        )
+        return old_enable, early, late
+
+    def automatic_permit(self, allowed, enable, demand):
+        return self.arithmetic("and", "Inline automatic heat permitted", allowed, enable[:2])
+
     def body(self):
 
         q = self.arithmetic
@@ -682,8 +708,6 @@ class InlineSequenceCompiler:
         pressure = self.member(556, name="DA-VP")
         dat = self.member(556, name="DA-T")
         valve = self.member(555, name="HTG-O")
-        enable = self.member(530, name="HTG-EN")
-        passthrough = self.member(592, fn=711)
         required(
             all(
                 self.read(r, 2390) not in ("VLV-LOCKOUT-CFM", "MAX-DA-T")
@@ -738,30 +762,15 @@ class InlineSequenceCompiler:
             and {self.read(r, 2390) for r in physical} == self.output_names,
             "The physical outputs differ from the selected reheat profile",
         )
-        old_enable = (enable["index"], 663, passthrough["index"], 513)
+        required(
+            (pressure["index"], 8000, flow["index"], 3504) in self.wires, "Wrong airflow transducer"
+        )
         original = one(
             (e for e in self.wires if e[2] == valve["index"] and e[3] == 7000),
             "Ambiguous heating command",
         )
         demand = original[:2]
-        required(
-            old_enable in self.wires
-            and self.old[demand[0]]["class_id"] == 536
-            and self.read(self.reader.records[self.old[demand[0]]["ref"]], 3670) == 6653,
-            "Existing valve or enable wiring differs",
-        )
-        required(
-            (pressure["index"], 8000, flow["index"], 3504) in self.wires, "Wrong airflow transducer"
-        )
-        early = self.order.index(passthrough["index"])
-        late = self.order.index(valve["index"])
-        required(
-            max(self.order.index(b["index"]) for b in (flow, pressure, dat, enable))
-            < early
-            < self.order.index(demand[0])
-            < late,
-            "Required execution order is absent",
-        )
+        old_enable, early, late = self.heating_path(demand, valve, flow, pressure, dat)
         lock = self.param("VLV-LOCKOUT-CFM", 84, 30)
         high = self.param("MAX-DA-T", 64, 125)
         flow_sig = (flow["index"], 3505)
@@ -943,7 +952,7 @@ class InlineSequenceCompiler:
         self.wire(temp, mem[0], 513)
         coil_flow = self.coil_airflow(proved, ready)
         allowed = q("and", "Inline temperature and airflow proven", temp, coil_flow)
-        permit = q("and", "Inline automatic heat permitted", allowed, (enable["index"], 663))
+        permit = self.automatic_permit(allowed, old_enable, demand)
         self.stage = "late"
         demandok = self.block("reliable", "Inline demand reliable", (513, demand))
         usable = self.select("Inline valid demand or zero", demandok, demand)

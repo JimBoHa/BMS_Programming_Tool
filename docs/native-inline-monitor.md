@@ -1102,6 +1102,40 @@ For new grouped reviews, Studio writes each generated Activity before its ports 
 
 New CLI reviews use `--layout ordered-activities` by default. Previously reviewed files can still be reproduced with `--layout activities` or `--layout positioned-activities`. Exporting an older sealed CLI review that omitted the layout also reproduces its original file.
 
+## Reviewing a parallel fan with a master controller
+
+A follower receives its fan request and heating demand over the network.
+Identify the intended master independently. Enter its device instance in
+the local draft command. The instance and first unused object number in
+this example are fictitious.
+
+```sh
+bms-tool parallel-reheat-draft --master-instance 123456 --application original.moi \
+  --static saved-static.bin --dynamic saved-dynamic.bin \
+  --first-instance 3000000 --purpose observe
+```
+
+Check the four reported sources against the master's fan command, heat
+demand, flow state and flow percentage. The saved links must all read the
+expected object types and present values on the selected master. The
+draft preserves the four links and the original fan command. A matching
+device number alone cannot prove the remote identity or the freshness of
+a value. Resolve duplicate instances and check live command changes at
+both ends before relying on a network request.
+
+With `--purpose control`, only the proportional valve input changes. The
+local gate accepts a reliable heat request above zero through 100 percent.
+Fan demand requires a matching local current switch even at high primary
+airflow. With both off, primary airflow must meet the local threshold.
+The discharge limit can only reduce the requested heat. Check the
+[local fan and airflow conditions](#reviewing-a-discrete-parallel-fan-box)
+before saving a copy with its matching review digest.
+
+This profile is exclusive with `--zone-state` and `--variable-speed`.
+It prepares release 62 drawings locally. It cannot resolve a network
+address, detect a stale value that still reports good quality or transfer
+a follower drawing to a controller.
+
 ## Reviewing a parallel fan driven by zone state
 
 Some release 62 drawings turn an occupied zone state into a fan command
