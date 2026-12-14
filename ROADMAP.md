@@ -6,7 +6,10 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 ## Baseline and purpose
 
 [Saving an existing elapsed time](docs/native-application-transfer.md#save-the-existing-elapsed-time-on-the-installed-program)
-supports both the FX-PCV1630-0 and MS-VMA1630-0 on 6.2.2.6. Repeated
+supports both the FX-PCV1630-0 and MS-VMA1630-0 on 6.2.2.6 by default.
+For an acknowledged installation on 6.2.0.1054, the client can select
+that exact firmware in the installed review. This option is covered by
+isolated protocol tests. The returned-clock procedure stays on 6.2.2.6. Repeated
 matching captures, inactive state and an unchanged command history are
 required before saving the existing seconds on either model.
 An [inactive priority check](docs/native-application-transfer.md#verify-an-existing-inactive-priority-during-an-elapsed-time-review)
