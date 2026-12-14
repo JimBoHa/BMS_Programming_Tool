@@ -1,6 +1,7 @@
 """Grouped proof on discrete parallel terminals with an independently measured current switch."""
 
 import gc
+from collections import Counter, defaultdict
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from bms_tool import native_inline_grouped_readback as read
 from bms_tool import native_inline_sampling_proof as proof
 from bms_tool.native_parallel_sequence import compile_parallel
 from bms_tool.native_snapshot_restore import merged
+from bms_tool.property_evidence import PropertyEvidence
 
 from . import test_native_inline_grouped as peer_tools
 from .test_native_applications import native_link as native_link  # noqa: F401
@@ -95,6 +97,89 @@ def test_idle_proposal_checks_both_fan_signals_during_every_reply():
         )
 
 
+def check_clearance(expected, received, evidence, *, paired):
+    """Verify one full pass. Count retries only for a proven loss on that identifier."""
+    packets = Counter(str(ObjectIdentifier(tuple(oid))) for oid in received)
+    assert set(packets) == expected
+    if not paired:
+        assert packets == Counter(expected)
+        return
+    attempts = defaultdict(list)
+    for row in evidence:
+        attempts[row["object"]].append(row)
+    assert set(attempts) == expected
+    for point, rows in attempts.items():
+        assert packets[point] == len(rows)
+        assert 1 <= len(rows) <= 2
+        assert all(r["property_id"] == 75 and r["invoke_id"] is not None for r in rows)
+        if len(rows) == 2:
+            first, second = rows
+            assert first["status"] == "timeout" or (
+                first["status"] == "native_error"
+                and first["request_diagnostics"].get("local_no_response") is True
+            )
+            assert first["invoke_id"] != second["invoke_id"]
+        reply = rows[-1]
+        assert reply["status"] == "native_error" and reply["transport_evidence"]
+        assert reply["native_error"]["errorClass"]["value"] == 1
+        assert reply["native_error"]["errorCode"]["value"] == 31
+
+
+@pytest.mark.parametrize("first", ["none", "timeout", "local-no-response"])
+def test_clearance_counts_only_an_independently_attributed_retry(first):
+    point = "analog-value,8"
+    packet = (2, 8)
+    reply = {
+        "object": point,
+        "property_id": 75,
+        "status": "native_error",
+        "invoke_id": 19,
+        "transport_evidence": {"matched": True},
+        "native_error": {"errorClass": {"value": 1}, "errorCode": {"value": 31}},
+    }
+    evidence = [reply]
+    if first != "none":
+        evidence.insert(
+            0,
+            {
+                "object": point,
+                "property_id": 75,
+                "invoke_id": 18,
+                "status": "timeout" if first == "timeout" else "native_error",
+                "request_diagnostics": {"local_no_response": first == "local-no-response"},
+            },
+        )
+    check_clearance({point}, [packet] * len(evidence), evidence, paired=True)
+
+
+@pytest.mark.parametrize(
+    "case", ["duplicate", "reuse", "third", "other", "collision", "unmatched", "missing"]
+)
+def test_clearance_rejects_unexplained_packets_and_incomplete_evidence(case):
+    point = "analog-value,8"
+    slot = {"object": point, "property_id": 75}
+    missed = {**slot, "status": "timeout", "invoke_id": 18}
+    reply = {
+        **slot,
+        "status": "native_error",
+        "request_diagnostics": {},
+        "invoke_id": 19,
+        "transport_evidence": {"matched": True},
+        "native_error": {"errorClass": {"value": 1}, "errorCode": {"value": 31}},
+    }
+    rows = {
+        "duplicate": [{**reply, "invoke_id": 17}, reply],
+        "reuse": [missed, {**reply, "invoke_id": 18}],
+        "third": [{**missed, "invoke_id": 17}, missed, reply],
+        "other": [{**missed, "object": "analog-value,9"}, reply],
+        "collision": [missed, {**reply, "status": "ok"}],
+        "unmatched": [missed, {**reply, "transport_evidence": None}],
+        "missing": [reply],
+    }[case]
+    with pytest.raises(AssertionError):
+        check_clearance({point}, [(2, 8)] * max(2, len(rows)), rows, paired=True)
+
+
 async def installed(native_link, monkeypatch, *, paired=False):
     peer, _, _, service, target = native_link
     prepare(peer, allocated_count=1300)
@@ -129,13 +214,26 @@ async def installed(native_link, monkeypatch, *, paired=False):
         draft_review_sha256=info["review_sha256"],
     )
     before = len(peer.clearance_reads)
+    evidence = []
+    read_property = PropertyEvidence.read
+
+    async def record_read(reader, *args, **kwargs):
+        value, row = await read_property(reader, *args, **kwargs)
+        if row["property_id"] == 75 and row["object"] in peer.expected_fan_identifiers:
+            evidence.append(row)
+        return value, row
+
+    if paired:
+        monkeypatch.setattr(PropertyEvidence, "read", record_read)
     plan = await group.review(service, req)
     assert plan["grouped_request"]["parallel_fan"] is True
     assert plan["live_review"]["values"]["fan_status"] == 0
     assert plan["live_review"]["values"]["fan_command"] == 0
-    assert {
-        str(ObjectIdentifier(tuple(oid))) for oid in peer.clearance_reads[before:]
-    } == peer.expected_fan_identifiers
+    check_clearance(
+        peer.expected_fan_identifiers, peer.clearance_reads[before:], evidence, paired=paired
+    )
+    before = len(peer.clearance_reads)
+    evidence.clear()
     apply = group.GroupedApply(
         operation_id="apply-parallel-grouped",
         token=plan["token"],
@@ -157,7 +255,9 @@ async def installed(native_link, monkeypatch, *, paired=False):
     assert result["result"]["status"] == "verified", result["result"]
     intent = result["intent"]
     assert group.reconstruct(service, intent) == image == peer.files[3]
-    assert len(peer.clearance_reads) - before == 2 * len(peer.expected_fan_identifiers)
+    check_clearance(
+        peer.expected_fan_identifiers, peer.clearance_reads[before:], evidence, paired=paired
+    )
     req = intent["grouped_request"]
     with pytest.raises(ValueError, match="parallel fan"):
         group.reconstruct(service, {**intent, "grouped_request": {**req, "parallel_fan": False}})
