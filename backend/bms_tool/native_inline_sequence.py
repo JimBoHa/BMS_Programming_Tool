@@ -11,7 +11,7 @@ from bacpypes3.primitivedata import (
     Unsigned,
 )
 
-from .moi_application import _list
+from .moi_application import _atomic, _list
 from .moi_identity import MoiIdentity, sha
 from .moi_parameters import ParameterApplication
 from .native_discharge_response import EARLY, LOW_GAIN, STANDARD
@@ -288,11 +288,20 @@ class InlineSequenceCompiler:
             ),
             "A known exposed adjustment prototype is required",
         )
+        fields = set(candidate["properties"])
         required(
-            set(candidate["properties"]) == {75, 117, 2390, 2567, 3113, 32527, 3365, 3670, 3807}
+            fields - {28} == {75, 117, 2390, 2567, 3113, 32527, 3365, 3670, 3807}
             and self.read(candidate, 2567) is True,
             "Unexpected network input configuration",
         )
+        # Some exposed setpoints include a description. Keep the original intact
+        # and give each new point its own description in that same layout.
+        description = {}
+        if 28 in fields:
+            tags = candidate["properties"][28]["tags"]
+            required(len(tags) == 1, "Expected a single network input description")
+            _atomic(tags[0], CharacterString)
+            description = {28: encoded(CharacterString(label))}
         used = {self.read(r, 3365) for r in self.children[self.rootref]} | {
             e["root_port"] for e in self.exposures.values()
         }
@@ -307,6 +316,7 @@ class InlineSequenceCompiler:
             2,
             ref,
             {
+                **description,
                 2390: encoded(CharacterString(label)),
                 117: encoded(Enumerated(unit)),
                 3113: encoded(Real(default)),

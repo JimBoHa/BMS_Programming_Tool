@@ -1006,6 +1006,11 @@ disconnected. It returns `can_apply: false` and issues no transfer token.
 | VLV-LOCKOUT-CFM | 30 CFM | Heat requires a complete 30-second window of measured airflow at or above the threshold. |
 | MAX-DA-T | 125°F | The standard curve limits the opening over the last 10°F and resets after a 2°F recovery. Early taper uses 40°F and low gain uses 125°F. Both reset after a 5°F recovery. |
 
+When the existing zone setpoint includes a description, it stays with the
+original setpoint. The new adjustments use their own point names as their
+descriptions. A description must be a single text value. The tool stops if
+the source includes an unknown field or a different description type.
+
 The draft takes one corroborated airflow sample per elapsed second. Thirty
 registers hold the rolling history. Two timers with different periods check
 that the clock advances in order, including across a missed minute. Invalid
