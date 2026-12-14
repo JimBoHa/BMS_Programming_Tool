@@ -23,6 +23,7 @@ from .models import StrictModel
 from .moi_application import _structs
 from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
+from .native_discharge_response import EARLY, response_for
 from .native_inputs import archive
 from .property_evidence import PropertyEvidence
 
@@ -34,6 +35,7 @@ guard_network_commands = grouped.guard_network_commands
 
 
 class ValveReview(DeviceDetailsRequest):
+    early_taper: StrictBool = False
     fan_history_binding_sha256: restore.Hash | None = None
     parallel_fan: StrictBool = False
     local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
@@ -58,6 +60,8 @@ class ValveApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if not options.early_taper:
+        exclude.add("early_taper")
     if options.fan_history_binding_sha256 is None:
         exclude.add("fan_history_binding_sha256")
     if not options.parallel_fan:
@@ -275,6 +279,11 @@ def compile_valve(native, options, identity, files, *, history=None):
     source, observation, proof = binding(native, options, identity, history=history)
     req = source["grouped_request"]
     if (
+        req.get("early_taper", False) is not options.early_taper
+        or (response_for(source["compilation"]) == EARLY) != options.early_taper
+    ):
+        raise ValueError("Match the discharge response to the observed application.")
+    if (
         req.get("parallel_fan", False) is not options.parallel_fan
         or source["compilation"].get("parallel_fan", False) is not options.parallel_fan
     ):
@@ -287,6 +296,7 @@ def compile_valve(native, options, identity, files, *, history=None):
             **{k: req[k] for k in monitor.MonitorReview.model_fields if k != "operation_id"},
             operation_id="compare-grouped-control",
             prototype_source="built-in",
+            early_taper=options.early_taper,
             parallel_fan=options.parallel_fan,
             purpose="control",
             sampling=req.get("sampling", "completed-second"),
@@ -296,6 +306,8 @@ def compile_valve(native, options, identity, files, *, history=None):
         ),
     )
     base, graph = source["compilation"], report["compilation"]
+    if response_for(base) != response_for(graph):
+        raise ValueError("The observed and connected discharge responses differ.")
     if (
         report["identity"] != identity
         or req["capture_id"] != source["review_capture_id"]
@@ -329,6 +341,7 @@ def compile_valve(native, options, identity, files, *, history=None):
         raise ValueError("Activation must preserve identifiers and add only the reviewed ports.")
     return payload, {
         **summary,
+        **response_for(graph).fields(),
         **(
             {"measured_observation_sha256": base["fan_history"]["evidence_sha256"]}
             if measured_pair
@@ -374,8 +387,11 @@ async def guard(native, session, identity, compilation):
         await shadow.confirm_absence(native, session, compilation["added_objects"])
     selection = compilation["selectors"]
     misses = []
-    rows = await readback.control_trace(native, session, selection, missed=misses)
-    confirmation = readback.compare_control(rows, selection, missed=misses)
+    if response_for(compilation) != response_for(source["compilation"]):
+        raise ValueError("The observed and connected discharge responses differ.")
+    assess = readback.assessment(compilation)
+    rows = await readback.control_trace(native, session, selection, missed=misses, assess=assess)
+    confirmation = assess(rows, selection, missed=misses)
     if confirmation["status"] != "matched" or confirmation["unfilled_reads"]:
         raise ValueError("Confirm a complete healthy operating window and matching valve response.")
     current = await grouped.budget(native, session, identity, compilation)
@@ -498,6 +514,7 @@ def validate_review(plan):
         or not body.get("can_apply")
         or body.get("valve_request") != receipt_fields(plan["options"])["valve_request"]
         or body["compilation"].get("parallel_fan", False) is not plan["options"].parallel_fan
+        or (response_for(body["compilation"]) == EARLY) != plan["options"].early_taper
         or body["compilation"].get("fan_history", {}).get("copy_binding_sha256")
         != plan["options"].fan_history_binding_sha256
         or seal(body) != plan["digest"]

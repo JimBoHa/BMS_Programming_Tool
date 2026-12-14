@@ -29,6 +29,12 @@ reports upstream heat demand, the limited command and the controller output
 separately after a verified grouped valve connection. It records gaps and
 unconfirmed transitions and leaves physical movement for field testing.
 
+[Early taper](docs/native-inline-monitor.md#choosing-the-heating-valve-response)
+adds an optional slower opening curve for proportional reheat in ordered
+inline and parallel programs. A connected observation reports measured
+temperature excursions separately from whether the valve command matched
+the drawing. Field response still needs verification under load.
+
 [Grouped transfer checks](docs/native-inline-monitor.md#recovering-a-preflight-read)
 can repeat an unanswered station or priority read before a download.
 The tool records recovered reads and keeps the original checks for a

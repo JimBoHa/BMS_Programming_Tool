@@ -21,6 +21,7 @@ from .application_store import utc
 from .models import StrictModel
 from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
+from .native_discharge_response import EARLY, response_for
 from .property_evidence import PropertyEvidence
 
 PROFILE = "native-inline-completed-observation/1"
@@ -31,6 +32,7 @@ scope = monitor.allocation_scope
 
 
 class GroupedReview(monitor.MonitorReview):
+    early_taper: StrictBool = False
     parallel_fan: StrictBool = False
     fan_history_binding_sha256: restore.Hash | None = None
     sampling: Literal["completed-second", "guarded-second", "alternating-pulses"] = (
@@ -59,6 +61,8 @@ class GroupedApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if not options.early_taper:
+        exclude.add("early_taper")
     if options.fan_history_binding_sha256 is None:
         exclude.add("fan_history_binding_sha256")
     if not options.parallel_fan:
@@ -80,6 +84,7 @@ def local_review(native, options):
     expected = draft.RetainedExport(
         **options.model_dump(include=set(monitor.MonitorReview.model_fields)),
         prototype_source="built-in",
+        early_taper=options.early_taper,
         parallel_fan=options.parallel_fan,
         purpose="observe",
         sampling=options.sampling,
@@ -98,6 +103,8 @@ def compile_grouped(identity, files, options, trials):
         raise ValueError("Both sampling trials must match the parallel fan selection.")
     payload, report = draft.reviewed_draft(files, options, "observe")
     graph = report["compilation"]
+    if (response_for(graph) == EARLY) != getattr(options, "early_taper", False):
+        raise ValueError("The discharge response differs from the reviewed observation.")
     original, expanded = MoiIdentity(files[3]), MoiIdentity(payload)
     activity = graph["activity_layout"]
     points = graph["added_objects"]
@@ -344,6 +351,7 @@ def validate_review(plan):
         or not body.get("can_apply")
         or body.get("grouped_request") != receipt_fields(plan["options"])["grouped_request"]
         or body["compilation"].get("parallel_fan", False) is not plan["options"].parallel_fan
+        or (response_for(body["compilation"]) == EARLY) != plan["options"].early_taper
         or body["compilation"].get("fan_history", {}).get("copy_binding_sha256")
         != plan["options"].fan_history_binding_sha256
         or body.get("live_review", {}).get("paired_allocation_reads", False)
@@ -415,6 +423,8 @@ def reconstruct_stored(storage, intent, *, target=None):
     ):
         raise ValueError("The receipt has no confirmed grouped observation.")
     options = GroupedReview(**intent["grouped_request"], operation_id="reopen-grouped-observation")
+    if (response_for(intent["compilation"]) == EARLY) != options.early_taper:
+        raise ValueError("The saved response differs from the observation.")
     before, files = storage.load(intent["backup_id"])
     if (
         before["identity"] != intent["identity"]

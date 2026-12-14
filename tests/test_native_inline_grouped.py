@@ -207,7 +207,13 @@ async def trial(
 
 
 async def installed(
-    native_link, monkeypatch, *, method="registers", centered=False, sampling="completed-second"
+    native_link,
+    monkeypatch,
+    *,
+    method="registers",
+    centered=False,
+    sampling="completed-second",
+    early_taper=False,
 ):
     peer, _, _, service, target = native_link
     observation_peer(peer, "", first_instance=FIRST, allocated_count=1200)
@@ -229,6 +235,7 @@ async def installed(
         **source,
         first_instance=FIRST,
         operation_id="review-local-grouped-program",
+        early_taper=early_taper,
         prototype_source="built-in",
         layout="ordered-activities",
         sampling=sampling,
@@ -243,6 +250,7 @@ async def installed(
         sampling=sampling,
         first_instance=FIRST,
         operation_id="review-grouped-observation",
+        early_taper=early_taper,
         draft_review_sha256=report["review_sha256"],
         clock_receipt=clock,
         flow_receipt=flow,
@@ -281,6 +289,13 @@ async def installed(
     assert grouped.reconstruct(service, result["intent"]) == expected
     intent = result["intent"]
     fields = intent["grouped_request"]
+    if early_taper:
+        assert fields["early_taper"]
+        old = {k: v for k, v in fields.items() if k != "early_taper"}
+        with pytest.raises(ValueError, match="saved response"):
+            grouped.reconstruct(service, {**intent, "grouped_request": old})
+    else:
+        assert "early_taper" not in fields
     if sampling in ("guarded-second", "alternating-pulses"):
         assert fields["sampling"] == sampling
         altered = {k: v for k, v in fields.items() if k != "sampling"}

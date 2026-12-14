@@ -11,6 +11,7 @@ from . import native_window_observation as observation
 from .application_store import utc
 from .device_details import DeviceDetailsRequest
 from .moi_identity import MoiIdentity, seal
+from .native_discharge_response import STANDARD, response_for
 from .native_snapshot_restore import Identifier
 from .property_evidence import PropertyEvidence
 
@@ -91,6 +92,7 @@ def reviewed(native, options):
         or source["target"] != intent["target"]
         or graph["controls_outputs"] is not True
         or graph["points"] != source["compilation"]["points"]
+        or response_for(graph) != response_for(source["compilation"])
         or graph["selectors"] != ordered
         or graph["selectors"]["actual_valve"] != [graph["points"]["valve"], 85]
     ):
@@ -136,12 +138,42 @@ def permission_evidence(rows, settled, pending):
     return evidence
 
 
-def compare(rows, selectors, missed):
+def discharge_observation(rows):
+    """Separate the measured air temperature from the controller command check."""
+    paired = [i for i, row in enumerate(rows) if readback.same_countdown(row, connected=True)]
+    above = [i for i in paired if rows[i]["duct"] > rows[i]["limit"]]
+    transitioning = [
+        i for i, row in enumerate(rows) if i not in paired and row["duct"] > row["limit"]
+    ]
+    active = sum(rows[i]["actual_valve"] > 0.01 for i in paired)
+    status = "within-limit-while-sampled"
+    if above:
+        status = "above-limit"
+    elif not paired or transitioning:
+        status = "inconclusive"
+    elif not active:
+        status = "no-opening-observed"
+    return {
+        "status": status,
+        "paired_reads": len(paired),
+        "positive_command_reads": active,
+        "peak_f": max((rows[i]["duct"] for i in paired), default=None),
+        "above_limit_indices": above,
+        "unpaired_high_indices": transitioning,
+        "maximum_excess_f": max((rows[i]["duct"] - rows[i]["limit"] for i in above), default=0),
+        "zero_command_above_limit": sum(abs(rows[i]["actual_valve"]) <= 0.01 for i in above),
+        "physical_position_verified": False,
+    }
+
+
+def compare(rows, selectors, missed, *, response=STANDARD):
     """Separate loop demand, limiter output and the output object's present value."""
     permissions = PERMISSIONS.intersection(selectors)
     if permissions and permissions != PERMISSIONS:
         raise ValueError("The complete set of heating permission inputs is required.")
-    protection = readback.compare_control(rows, selectors, missed=missed, connected=True)
+    protection = readback.compare_control(
+        rows, selectors, missed=missed, connected=True, response=response
+    )
     gaps = reads.gaps(rows, missed, 160)
     settled = []
     changing = []
@@ -180,6 +212,7 @@ def compare(rows, selectors, missed):
     return {
         "status": status,
         "protection": protection,
+        "discharge_observation": discharge_observation(rows),
         **({"permissions": checks} if checks else {}),
         "settled_reads": len(settled),
         "changing_reads": changing,
@@ -223,8 +256,9 @@ async def observe(native, options):
             await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
             native.phase("observe-running-heating-command")
             started = utc()
+            assess = readback.assessment(source["compilation"], compare)
             rows = await readback.control_trace(
-                native, session, selection, missed=missed, assess=compare
+                native, session, selection, missed=missed, assess=assess
             )
             finished = utc()
             if options.include_network_inputs:
@@ -253,7 +287,8 @@ async def observe(native, options):
             "missed_identity_reads": lost,
             "file_read_recovery": recovery,
             "missed_control_polls": missed,
-            "comparison": compare(rows, selection, missed),
+            "comparison": assess(rows, selection, missed),
+            **response_for(source["compilation"]).fields(),
         }
         if options.include_network_inputs:
             evidence["network_inputs"] = inputs
