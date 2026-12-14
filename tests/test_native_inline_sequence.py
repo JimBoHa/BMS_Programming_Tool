@@ -12,7 +12,7 @@ from bacpypes3.primitivedata import (
 from bms_tool.moi_identity import MoiIdentity
 from bms_tool.native_inline_sequence import SPECS, InlineSequenceCompiler
 from bms_tool.native_inline_shadow import ShadowApply, ShadowReview, review
-from bms_tool.native_inputs import archive
+from bms_tool.native_inputs import archive, replace_properties
 
 from .test_controller_application import encoded, native_record
 from .test_moi_parameters import parameters_source
@@ -175,6 +175,54 @@ def authored_source(*, catalog=False, model="FX-PCV1630-0", wide=False):
             props.update({990: Unsigned(6), 991: Unsigned(7)})
         add(cid, n, typ, "controller/" + ref, props)
     return {3: archive(app, rows), 11: static, 12: dynamic}
+
+
+def _described_source(metadata):
+    files = authored_source()
+    app = MoiIdentity(files[3])
+    rows = []
+    for row in app.records:
+        if app.reader.scalar(row, 2390) == "ZNT-SP":
+            rows.append(replace_properties(app, row, metadata))
+        else:
+            rows.append(app.data[row["offset"] : row["end_offset"]])
+    return {**files, 3: archive(app, rows)}
+
+
+def test_original_setpoint_description_stays_with_the_setpoint():
+    files = _described_source({28: encoded(CharacterString("Original zone temperature setting"))})
+    initial = MoiIdentity(files[3])
+    (source,) = (r for r in initial.records if initial.reader.scalar(r, 2390) == "ZNT-SP")
+    compiler = InlineSequenceCompiler(files, authored_source(catalog=True)[3], 200)
+    compiler.body()
+    for shadow in (True, False):
+        data, report = compiler.export(shadow=shadow)
+        app = MoiIdentity(data)
+        read = app.reader.scalar
+        assert not app.reader.errors
+        assert (
+            app.reader.records[initial.reader.scalar(source, 32527)]["sha256"] == source["sha256"]
+        )
+        for key, unit, default in (("VLV-LOCKOUT-CFM", 84, 30), ("MAX-DA-T", 64, 125)):
+            output = app.reader.records[report["new_avs"][key]["ref"]]
+            assert read(output, 28) == read(output, 2390) == key
+            assert (read(output, 117), read(output, 3113)) == (unit, default)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {28: encoded(Unsigned(1))},
+        {28: atoms(CharacterString, ["first", "second"])},
+        {28: encoded(CharacterString("valid")), 851: encoded(Unsigned(1))},
+    ],
+)
+def test_unrecognized_network_metadata_cannot_be_cloned(metadata):
+    compiler = InlineSequenceCompiler(
+        _described_source(metadata), authored_source(catalog=True)[3], 200
+    )
+    with pytest.raises(ValueError):
+        compiler.body()
 
 
 def test_complete_sequence_preserves_originals_and_proposes_only_two_control_edges():

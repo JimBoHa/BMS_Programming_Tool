@@ -31,6 +31,9 @@ unconfirmed transitions and leaves physical movement for field testing.
 The opening and closing station checks share a bounded allowance for
 unanswered property reads, including units and quality checks on the I/O.
 
+Native reheat drafts preserve an existing zone setpoint description and
+label the two new tuning points separately.
+
 [Early taper](docs/native-inline-monitor.md#choosing-the-heating-valve-response)
 adds an optional slower opening curve for proportional reheat in ordered
 inline and parallel programs. A connected observation reports measured
