@@ -5,6 +5,12 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [recovered restore check](docs/native-application-transfer.md#verify-an-elapsed-time-after-an-interrupted-restore)
+lets an operator verify a single unsaved elapsed counter after a successful
+recovery. It requires a complete restart record and two independent
+post-recovery captures before the installed timer workflow can save the
+existing value once. The original interruption remains in the receipt.
+
 [Saving an existing elapsed time](docs/native-application-transfer.md#save-the-existing-elapsed-time-on-the-installed-program)
 supports both the FX-PCV1630-0 and MS-VMA1630-0 on 6.2.2.6 by default.
 For an acknowledged installation on 6.2.0.1054, the client can select

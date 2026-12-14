@@ -50,6 +50,7 @@ class InstalledReview(CheckpointReview):
     recover_missing_file_reply: StrictBool = False
     slow_identity_reads: StrictBool = False
     recover_missing_counter_reply: StrictBool = False
+    verify_recovered_restore: StrictBool = False
 
 
 def identity_scope(native, options, session):
@@ -148,6 +149,10 @@ def installed_source(native, options, record):
 def source(native, options):
     record = native.storage.receipt(options.receipt_id)
     if isinstance(options, InstalledReview):
+        if options.verify_recovered_restore:
+            from .native_recovered_checkpoint import recovered_source
+
+            return recovered_source(native, options, record)
         return installed_source(native, options, record)
     intent = record["intent"]
     identity = intent["identity"]
@@ -362,6 +367,11 @@ async def prepare(native, options, session, recovery_info):
             "saved_seconds": 0,
             **wait,
             **(
+                {"verify_recovered_restore": True}
+                if isinstance(options, InstalledReview) and options.verify_recovered_restore
+                else {}
+            ),
+            **(
                 {"image": "installed", "expected_firmware": options.expected_firmware}
                 if isinstance(options, InstalledReview)
                 else {}
@@ -415,6 +425,10 @@ async def apply(native, request, *, installed=False):
             or options.expected_firmware != body["identity"]["firmware-revision"]
         ):
             raise ValueError("The reviewed installation firmware changed.")
+        if installed and options.verify_recovered_restore is not body.get(
+            "verify_recovered_restore", False
+        ):
+            raise ValueError("The recovered restore selection changed.")
         intent, tip, _, _ = source(native, options)
         if tip != body["tip"]:
             raise ValueError("A newer observation invalidated this review.")

@@ -13,17 +13,38 @@ from .test_native_order_recovery_transfer import selected_target
 from .test_native_snapshot_restore import apply_request, prepared
 
 
-async def partial(link, target, *, lost_reply=False):
+async def partial(link, target, *, lost_reply=False, plan=None, drop_on_wire=False):
     peer, _, _, native, _ = link
-    _, _, plan = await prepared(
-        link, target, compressed=False, desired_modules=38, current_modules=41
-    )
+    if plan is None:
+        _, _, plan = await prepared(
+            link, target, compressed=False, desired_modules=38, current_modules=41
+        )
     send = peer.do_AtomicWriteFileRequest
     state = peer.do_ReinitializeDeviceRequest
     read = peer.do_ReadPropertyRequest
 
     async def interrupt(req):
         if req.accessMethod.streamAccess.fileStartPosition:
+            if drop_on_wire:
+                # Complete the device transaction, losing the reply downstream.
+                # A permanently open server transaction instead absorbs a later
+                # request with the same invoke ID on a long verification run.
+                transmit = peer.asap.request
+                dropped = []
+
+                async def drop(packet):
+                    if packet.apduInvokeID == req.apduInvokeID and packet.apduService == 7:
+                        dropped.append(packet)
+                        return
+                    await transmit(packet)
+
+                peer.asap.request = drop
+                try:
+                    await send(req)
+                finally:
+                    peer.asap.request = transmit
+                assert len(dropped) == 1
+                return
             if lost_reply:
                 peer.mode = "drop-block"
                 await send(req)
