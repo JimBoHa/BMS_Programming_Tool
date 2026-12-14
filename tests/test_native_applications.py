@@ -5,7 +5,7 @@ import copy
 import gc
 import socket
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -256,6 +256,21 @@ class NativePeer(Application):
         )
 
 
+@contextmanager
+def peer_heap():
+    # Client and peer share a loop and the same 100 ms deadlines. Keep objects
+    # that predate this exchange out of repeated full-heap walks. New objects
+    # remain collectible throughout the test. Leave any outer freeze intact.
+    owned = gc.get_freeze_count() == 0
+    if owned:
+        gc.freeze()
+    try:
+        yield
+    finally:
+        if owned:
+            gc.unfreeze()
+
+
 @pytest.fixture
 async def native_link(tmp_path, monkeypatch):
     # Reclaim completed-test cycles before this fixture opens timed UDP exchanges.
@@ -300,7 +315,8 @@ async def native_link(tmp_path, monkeypatch):
     service.credentials.set("authored-backup", "authored-restore")
     target = {"address": f"127.0.0.1:{remote}", "device": "device,5136"}
     try:
-        yield peer, bacnet, store, service, target
+        with peer_heap():
+            yield peer, bacnet, store, service, target
     finally:
         await service.close()
         await instances.close()
