@@ -34,8 +34,12 @@ class Apply(StrictModel):
 
 def interrupted(native, options):
     """Fail closed unless a complete, ordered journal ends during the File write."""
+    return interrupted_record(native, options, native.storage.receipt(options.receipt_id))
+
+
+def interrupted_record(native, options, record):
+    """Validate the original interrupted operation, including its retained prefix."""
     rid = options.receipt_id
-    record = native.storage.receipt(rid)
     intent, result, events = record["intent"], record["result"] or {}, record["events"]
     if (
         not record["pending"]
@@ -131,9 +135,13 @@ async def bind(native, options, session):
     if interrupted(native, options)[1] != tip:
         raise ValueError("The interruption changed during inspection.")
     native.path._guard(session)
+    return recovery_binding(intent, tip, payload, observed)
+
+
+def recovery_binding(intent, tip, payload, observed):
     return {
         "profile": PROFILE,
-        "receipt_id": options.receipt_id,
+        "receipt_id": intent["id"],
         "last_event_sha256": tip,
         "intent_sha256": intent["evidence_sha256"],
         "target": intent["target"],

@@ -199,6 +199,28 @@ on each device.
    discrepancy calls for readback and investigation. Never repeat the write.
    Retain the pre-transfer backup and receipt even if the counter later matches.
 
+### Verify an elapsed time after an interrupted restore
+
+Use this option only after [recovering a retained application](#recover-an-interrupted-retained-application)
+and receiving confirmation of the complete file and the end of the restore.
+Keep the original interrupted result in the receipt. A new readback must
+confirm the same running program and the same single unsaved timer as the
+first verification after recovery.
+
+Follow the [installed program procedure](#save-the-existing-elapsed-time-on-the-installed-program)
+below with `verify_recovered_restore=true` and the exact firmware. The
+review checks the recorded prefix against the retained image, the recovery
+confirmation, every block starting at byte zero, both state acknowledgements
+and the operational restart. Review and apply each require the same receipt,
+an inactive point and unchanged saved data. The plan and dispatch record
+show the recovery option.
+
+If a required acknowledgement is missing or another action intervened, keep
+the receipt pending for investigation. Never repeat a transfer or a timer
+write to obtain a missing acknowledgement. After an uncertain timer write,
+read back the saved data separately. The original result remains available
+even when a later verification succeeds.
+
 ### Save the existing elapsed time on the installed program
 
 For an FX-PCV1630-0 or MS-VMA1630-0 running 6.2.2.6 or 6.2.0.1054, check whether the
