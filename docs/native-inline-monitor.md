@@ -1097,6 +1097,45 @@ For new grouped reviews, Studio writes each generated Activity before its ports 
 
 New CLI reviews use `--layout ordered-activities` by default. Previously reviewed files can still be reproduced with `--layout activities` or `--layout positioned-activities`. Exporting an older sealed CLI review that omitted the layout also reproduces its original file.
 
+## Reviewing a variable-speed parallel fan box
+
+Use the local draft command with `--variable-speed` when the original
+release 62 program controls a parallel fan with a speed loop and a
+proportional hot-water valve. Leave the flag off for the relay profile.
+
+```sh
+bms-tool parallel-reheat-draft --variable-speed --application original.moi \
+  --static saved-static.bin --dynamic saved-dynamic.bin \
+  --first-instance 3000000 --purpose observe
+```
+
+Choose unused instances. Check the reported terminals against the equipment.
+This drawing requires a percent speed output (`SF-O` on OUT5) and independent
+current (`SF-S`) and discharge temperature inputs on IN1 and IN2 in either
+order. The existing selector feeds a last-value block, then the heating fan
+PID. The speed output, drive range, fan PID, selector and damper keep their
+original settings and connections. A status calculated from demand cannot
+prove fan current.
+
+The proposed valve requires current whenever the selector requests the fan,
+the previous request still enables the fan loop or the loop requests positive
+speed. This includes startup and coast-down. A missing contact closes the
+valve even with high primary airflow. With current proven, low primary flow
+alone does not prevent heating. If all requests are off, the contact must be
+off and the primary airflow average must meet the adjustable lockout. An
+invalid request, an unreliable or out-of-range speed, a fan point out of
+service or incomplete history inhibits heating. The discharge limit still
+applies when heat is permitted. See [valve response options](#choosing-the-heating-valve-response).
+
+Review `--purpose control` separately. The tool rebuilds both versions and
+requires exactly one changed connection to `HTG-O`. Save the reviewed copy
+with its own `--review-sha256` and a new `--output` path. These steps use local
+files only. The program signals describe automatic demand. They cannot
+establish manual override state, drive operation, motor current or airflow
+through the coil on site. This profile has no live transfer path. Confirm
+actual wiring, activity order, output behavior, startup and recovery before
+considering field use.
+
 ## Reviewing a discrete parallel fan box
 
 Use `parallel-reheat-draft` on a local capture of a supported release 62

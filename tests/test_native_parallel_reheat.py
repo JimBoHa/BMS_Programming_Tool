@@ -269,15 +269,8 @@ def test_local_parallel_review_is_sealed_and_never_overwrites_files(tmp_path, mo
     assert not target.exists()
 
 
-def test_native_fan_permit_for_recirc_primary_mismatch_and_bad_signals():
+def fan_permit(compiler):
     """Evaluate the compiled native gates, including their actual pins and defaults."""
-    from itertools import product
-
-    from bms_tool.native_inline_primitives import catalogue
-    from bms_tool.native_parallel_sequence import ParallelSequence
-
-    files = sample()
-    compiler = ParallelSequence(files, catalogue(files[3]), FIRST)
     compiler.body()
     image, _ = compiler.export(shadow=True)
     app = MoiIdentity(image)
@@ -312,18 +305,38 @@ def test_native_fan_permit_for_recirc_primary_mismatch_and_bad_signals():
         if fn == 34:
             assert read(rec, 518) == 5
             return get(50083) == get(50084)
-        if fn in (22, 23):
+        if fn in (21, 22, 23):
             return get(513) is not None
         if fn in (24, 25):
             pins = sorted(k for i, k in defaults if i == node and k >= 7000)
             return (all if fn == 24 else any)(get(k) for k in pins)
         if fn == 14:
             return get(7001 if get(961) else 7000)
-        if fn == 28:
-            return get(50083) > get(50084)
+        if fn in (28, 32):
+            left, right = get(50083), get(50084)
+            assert read(rec, 518) == (1 if fn == 28 else 3)
+            return left > right if fn == 28 else left >= right
         raise AssertionError((fn, blocks[node]["name"]))
 
     permit = by_name["Inline temperature and airflow proven"]
+
+    def evaluate(inputs):
+        nonlocal values
+        values = inputs
+        return result(permit, 85)
+
+    return by_name, evaluate
+
+
+def test_native_fan_permit_for_recirc_primary_mismatch_and_bad_signals():
+    from itertools import product
+
+    from bms_tool.native_inline_primitives import catalogue
+    from bms_tool.native_parallel_sequence import ParallelSequence
+
+    files = sample()
+    compiler = ParallelSequence(files, catalogue(files[3]), FIRST)
+    by_name, evaluate = fan_permit(compiler)
     for cmd, status, flow, ready, thermal, coos, soos in product(
         [0, 1, 2, None],
         [0, 1, 2, None],
@@ -349,4 +362,4 @@ def test_native_fan_permit_for_recirc_primary_mismatch_and_bad_signals():
             and soos is False
             and (cmd == status == 1 or (cmd == status == 0 and flow))
         )
-        assert result(permit, 85) is expect
+        assert evaluate(values) is expect

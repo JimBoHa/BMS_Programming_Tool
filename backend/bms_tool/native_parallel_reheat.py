@@ -1,9 +1,10 @@
-"""Identify a discrete parallel fan and its independent physical proof in a release-62 drawing."""
+"""Identify a parallel fan and its independent physical proof in a release-62 drawing."""
 
 from bacpypes3.primitivedata import (
     CharacterString,
     Enumerated,
     ObjectIdentifier,
+    Real,
     TagClass,
     Unsigned,
 )
@@ -35,11 +36,12 @@ def _local(app, block, key, point):
         raise ValueError("The control block and the local physical point disagree.")
 
 
-def topology(app, graph):
-    """Keep the existing two-output inline profile separate. Only a checked relay can be excluded."""
+def topology(app, graph, *, variable_speed=False):
+    """Keep the existing two-output inline profile separate. Exclude only the checked fan output."""
     read = app.reader.scalar
     if (
-        app.reader.errors
+        type(variable_speed) is not bool
+        or app.reader.errors
         or app.summary()["format_versions"] != {"acs": 62, "dmcs": 62}
         or app.summary()["model"] not in MODELS
     ):
@@ -74,13 +76,40 @@ def topology(app, graph):
             raise ValueError(f"Unverified binary point, polarity or terminal conflict for {name}.")
         return p
 
-    command = point(239, "SF-C", "BO OUT1", 990, 1, 4)
-    proof = point(242, "SF-S", "UI IN2", 519, 2, 3)
+    if variable_speed:
+        command = single(
+            (r for r in app.records if r["class_id"] == 241 and read(r, 2390) == "SF-O"),
+            "Expected one local fan speed output.",
+        )
+        require_field(command, 990, Unsigned, 5)
+        require_field(command, 117, Enumerated, 98)
+        require_field(command, 661, Enumerated, 5)
+        if (
+            read(command, 31) != "CO OUT5"
+            or read(command, 75) != f"analog-output,{record_instance(app, command)}"
+            or any(
+                r is not command and r["class_id"] in (239, 241, 251) and read(r, 990) == 5
+                for r in app.records
+            )
+        ):
+            raise ValueError("Unverified fan speed output or shared terminal.")
+        contact = single(
+            (r for r in app.records if r["class_id"] == 242 and read(r, 2390) == "SF-S"),
+            "Expected an independent current input.",
+        )
+        current_pin = read(contact, 519)
+        if type(current_pin) is not int or current_pin not in (1, 2):
+            raise ValueError("Expected independent fan and discharge inputs on IN1 and IN2.")
+    else:
+        command = point(239, "SF-C", "BO OUT1", 990, 1, 4)
+        require_field(command, 518, Enumerated, 0)
+        current_pin = 2
+    proof = point(242, "SF-S", f"UI IN{current_pin}", 519, current_pin, 3)
     points = _reheat_sources(app, graph, fan_output=command)
-    require_field(command, 518, Enumerated, 0)
-    require_field(points["duct"], 519, Unsigned, 1)
+    duct_pin = 3 - current_pin
+    require_field(points["duct"], 519, Unsigned, duct_pin)
     require_field(points["valve"], 990, Unsigned, 4)
-    if read(points["duct"], 31) != "UI IN1":
+    if read(points["duct"], 31) != f"UI IN{duct_pin}":
         raise ValueError("Unrecognized supply fan output or discharge temperature assignment.")
     blocks = graph["blocks"]
     order = graph["execution_order"]
@@ -101,7 +130,7 @@ def topology(app, graph):
         return block, app.reader.records[block["ref"]]
 
     sf, src = member(556, 790, "SF-S")
-    out, dst = member(555, 693, "SF-C")
+    out, dst = member(555, 694, "SF-O") if variable_speed else member(555, 693, "SF-C")
     valve, heat = member(555, 689, "HTG-O")
     gate, _ = member(592, 656)
     select, _ = member(540, 83)
@@ -110,7 +139,7 @@ def topology(app, graph):
     _local(app, dst, 3672, command)
     _local(app, heat, 3672, points["valve"])
 
-    def typed(block, cid, pin):
+    def port(block, cid, pin):
         candidates = (
             r
             for ref, r in app.reader.records.items()
@@ -118,20 +147,22 @@ def topology(app, graph):
         )
         child = single(candidates, "Missing or ambiguous fan pin.")
         require_field(child, 3365, Enumerated, pin)
+        if child["class_id"] != cid:
+            raise ValueError("Unexpected port type in the fan path.")
+        return child
+
+    def typed(block, cid, pin):
+        child = port(block, cid, pin)
         require_field(child, 74, Unsigned, 2)
         require_field(child, 931, Enumerated, 647)
         if 3113 in child["properties"]:
             require_field(child, 3113, Enumerated, 0)
-        if child["class_id"] != cid:
-            raise ValueError("The fan program requires two-state Off/On ports.")
-        return child
 
     for block, cid, pin in (
         (sf, 529, 8000),
         (select, 529, 8001),
         (gate, 528, 513),
         (gate, 529, 85),
-        (out, 528, 7000),
     ):
         typed(block, cid, pin)
 
@@ -146,14 +177,41 @@ def topology(app, graph):
 
     connection(enable, 85, select, 7008)
     connection(select, 8001, gate, 513)
-    connection(gate, 85, out, 7000)
-    rank = [order.index(b["index"]) for b in (sf, enable, select, gate, valve, out)]
+    signals = {"fan_request": (gate["index"], 85), "fan_proof": (sf["index"], 8000)}
+    if variable_speed:
+        # The selector feeds a last-value block. The PID therefore sees the
+        # previous request. Observe all three signals without moving a block.
+        previous, _ = member(538, 80)
+        fan_loop, _ = member(536, 0, "Heating Fan PID")
+        typed(previous, 528, 513)
+        typed(previous, 529, 85)
+
+        start = port(fan_loop, 528, 7003)
+        require_field(start, 74, Unsigned, 2)
+        require_field(start, 2390, CharacterString, "SF-C")
+        require_field(port(fan_loop, 527, 8000), 2390, CharacterString, "HTG FAN O")
+        target = port(out, 526, 7000)
+        require_field(target, 117, Enumerated, 98)
+        require_field(target, 3113, Real, 0.0)
+        connection(gate, 85, previous, 513)
+        connection(previous, 85, fan_loop, 7003)
+        connection(fan_loop, 8000, out, 7000)
+        if any(e["target_ref"] == sf["ref"] for e in graph["connections"]):
+            raise ValueError("Current proof must come directly from the physical input.")
+        if sum(e["target_ref"] == out["ref"] for e in graph["connections"]) != 1:
+            raise ValueError("The speed output must have exactly one driver.")
+        signals.update(
+            previous_request=(previous["index"], 85), fan_speed=(fan_loop["index"], 8000)
+        )
+        path = (previous, sf, enable, fan_loop, select, gate, valve, out)
+    else:
+        typed(out, 528, 7000)
+        connection(gate, 85, out, 7000)
+        path = (sf, enable, select, gate, valve, out)
+    rank = [order.index(b["index"]) for b in path]
     if rank != sorted(rank):
         raise ValueError("The independent status and fan request must precede the valve.")
-    return {**points, "fan_command": command, "fan_status": proof}, {
-        "fan_request": (gate["index"], 85),
-        "fan_proof": (sf["index"], 8000),
-    }
+    return {**points, "fan_command": command, "fan_status": proof}, signals
 
 
 def inspect(files):
