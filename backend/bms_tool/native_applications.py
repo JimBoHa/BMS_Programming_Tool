@@ -23,6 +23,7 @@ from . import native_inline_heat_transfer as inline_heat
 from . import native_inline_monitor_transfer as inline_monitor
 from . import native_inline_shadow as inline_shadow
 from . import native_inline_valve_observation as valve_observation
+from . import native_parallel_cycle_copy as fan_copy
 from . import native_parallel_totals as fan_totals
 from . import native_preflight_reads as preflight
 from . import native_window_observation as window_observation
@@ -2677,6 +2678,19 @@ def native_application_router(service):
     @router.post("/inline-monitor/fan-totals/review")
     async def review_fan_totals(body: fan_totals.FanTotalsReview):
         return await fan_totals.review(service, body)
+
+    @router.post("/inline-monitor/fan-totals/copy")
+    async def copy_fan_totals(body: fan_copy.CopyRequest):
+        payload = await fan_copy.export(service, body)
+        return Response(
+            payload,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": 'attachment; filename="fan-history-draft.moi"',
+                "Cache-Control": "no-store",
+                "X-Application-SHA256": sha(payload),
+            },
+        )
 
     @router.post("/inline-monitor/review")
     async def review_inline_monitor(body: inline_monitor.ClockMonitorReview):
