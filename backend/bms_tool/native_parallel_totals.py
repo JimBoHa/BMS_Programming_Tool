@@ -134,4 +134,9 @@ async def review(native, options):
             "device_writes": 0,
             "read_only": True,
         }
+        if status == "live_ahead":
+            # Time and individual read retries can differ on a second live observation.
+            result["copy_binding_sha256"] = seal(
+                {k: v for k, v in result.items() if k not in ("observed_at", "missed_reads")}
+            )
         return {**result, "evidence_sha256": seal(result)}

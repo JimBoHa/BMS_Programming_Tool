@@ -600,6 +600,9 @@ priority. These observation transfers preserve the original output wiring.
 The [fan counter check](docs/native-inline-monitor.md#check-whether-a-fan-cycle-is-missing-from-a-backup)
 compares two live samples with the selected capture before transfer review.
 It reports unsaved runtime separately from changed or inconsistent readings.
+The [local fan history copy](docs/native-inline-monitor.md#save-a-local-copy-with-recent-fan-history)
+uses a second pair of readings to carry measured totals into a separate draft.
+Transfer review, recovery and live retention of those totals remain open.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.

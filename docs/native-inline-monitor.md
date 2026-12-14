@@ -1038,6 +1038,30 @@ four-retry preflight budget. A rejected request, changed route, bad input or
 missing saved total stops the check. It does not start backup mode, issue a
 transfer token, set counters or prove physical fan operation.
 
+### Save a local copy with recent fan history
+
+When the review returns `live_ahead`, it also returns a
+`copy_binding_sha256` for the selected capture, identity, route, physical
+signals and measured totals. Keep the original backup. To save a separate
+application draft, POST the same selection, a new `operation_id` and that
+binding to `inline-monitor/fan-totals/copy`. The service reads the totals
+twice again and rejects a changed cycle, mismatched selection, out-of-service
+signal or moving fan. A caller cannot provide counter values or a program.
+
+The downloaded `fan-history-draft.moi` starts with the selected backup and
+its saved parameters. It carries the live transition counts and elapsed
+active seconds for the fan output and the independent current switch.
+The compiler reopens the file, verifies all four values, then reverses those
+four edits in memory and compares every expanded byte with the starting
+application. Check the download against the `X-Application-SHA256` header.
+
+This is an offline copy of a specific historical program. A live counter
+comparison cannot establish that the rest of that program is still current.
+The route leaves the selected archive intact and sends no counter or output
+commands. It creates no transfer authorization or replacement recovery
+snapshot. A restart and independent readback would be needed to demonstrate
+controller retention.
+
 ### Testing a parallel fan box without changing its output connections
 
 First check the backup and local draft. On a compatible unit, use
