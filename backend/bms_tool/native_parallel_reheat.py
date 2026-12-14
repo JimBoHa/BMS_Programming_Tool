@@ -36,11 +36,63 @@ def _local(app, block, key, point):
         raise ValueError("The control block and the local physical point disagree.")
 
 
-def topology(app, graph, *, variable_speed=False):
+def _zone_rows(hierarchy):
+    """Check row framing and signal ranges without changing the site's fan policy."""
+    tags = hierarchy["properties"].get(3138, {}).get("tags", [])
+    if not tags or len(tags) % 13:
+        raise ValueError("Expected complete two-input fan hierarchy rows.")
+    for offset in range(0, len(tags), 13):
+        row = tags[offset : offset + 13]
+        for index, level in ((0, 3), (1, 4), (2, 5), (6, 5)):
+            _expect(row[index], TagClass.opening, level)
+        for index, level in ((5, 5), (9, 5), (10, 4), (12, 3)):
+            _expect(row[index], TagClass.closing, level)
+        # Each input is a literal state or the native wildcard.
+        for start, count in ((3, 7), (7, 2)):
+            kind = int(_atomic(row[start], Unsigned))
+            value = int(_atomic(row[start + 1], Unsigned))
+            if kind != 0 or (value >= count and value != 65535):
+                raise ValueError("Invalid zone fan hierarchy input.")
+        if int(_atomic(row[11], Unsigned)) not in (0, 1):
+            raise ValueError("Expected a two-state fan decision.")
+
+
+def _zone_activity(app, fan, command, state):
+    """Follow the retained zone command through its two-state command hierarchy."""
+    nested = app.reader.diagram(fan["ref"], retained_activity_refs=True)
+    blocks = nested["blocks"]
+    if len(blocks) != 3 or nested["execution_order"] != [0, 1, 2]:
+        raise ValueError("Unexpected zone fan activity order.")
+    start, switch, end = blocks
+    read = app.reader.scalar
+    hierarchy = app.reader.records[switch["ref"]]
+    if (
+        app.reader.records[start["ref"]] is not state
+        or app.reader.records[end["ref"]] is not command
+        or switch["class_id"] != 543
+        or read(hierarchy, 3670) != 10
+    ):
+        raise ValueError("Expected the original zone state and fan command hierarchy.")
+    _zone_rows(hierarchy)
+    edges = [
+        (w["source_ref"], w["source_port"], w["target_ref"], w["target_port"])
+        for w in nested["connections"]
+    ]
+    if len(edges) != 2 or set(edges) != {
+        (start["ref"], 663, switch["ref"], 7000),
+        (switch["ref"], 32520, end["ref"], 513),
+    }:
+        raise ValueError("Unexpected wiring inside the zone fan activity.")
+    return switch
+
+
+def topology(app, graph, *, variable_speed=False, zone_state=False):
     """Keep the existing two-output inline profile separate. Exclude only the checked fan output."""
     read = app.reader.scalar
     if (
         type(variable_speed) is not bool
+        or type(zone_state) is not bool
+        or (variable_speed and zone_state)
         or app.reader.errors
         or app.summary()["format_versions"] != {"acs": 62, "dmcs": 62}
         or app.summary()["model"] not in MODELS
@@ -117,22 +169,22 @@ def topology(app, graph, *, variable_speed=False):
         raise ValueError("Incomplete fan program execution order.")
 
     def member(cid, fn, name=None):
+        functions = fn if isinstance(fn, tuple) else (fn,)
         block = single(
             (
                 b
                 for b in blocks
                 if b["class_id"] == cid
                 and (name is None or b["name"] == name)
-                and read(app.reader.records[b["ref"]], 3670) == fn
+                and read(app.reader.records[b["ref"]], 3670) in functions
             ),
             "The parallel program needs one matching root block.",
         )
         return block, app.reader.records[block["ref"]]
 
-    sf, src = member(556, 790, "SF-S")
+    sf, src = member(556, (614, 790) if zone_state else 790, "SF-S")
     out, dst = member(555, 694, "SF-O") if variable_speed else member(555, 693, "SF-C")
     valve, heat = member(555, 689, "HTG-O")
-    gate, _ = member(592, 656)
     select, _ = member(540, 83)
     enable, _ = member(592, 711)
     _local(app, src, 3399, proof)
@@ -158,14 +210,6 @@ def topology(app, graph, *, variable_speed=False):
         if 3113 in child["properties"]:
             require_field(child, 3113, Enumerated, 0)
 
-    for block, cid, pin in (
-        (sf, 529, 8000),
-        (select, 529, 8001),
-        (gate, 528, 513),
-        (gate, 529, 85),
-    ):
-        typed(block, cid, pin)
-
     def connection(a, x, b, y):
         actual = [
             (w["source_ref"], w["source_port"])
@@ -175,6 +219,51 @@ def topology(app, graph, *, variable_speed=False):
         if actual != [(a["ref"], x)]:
             raise ValueError("The original enable, fan request or relay wiring differs.")
 
+    def checked(path, signals):
+        rank = [order.index(b["index"]) for b in path]
+        if rank != sorted(rank):
+            raise ValueError("The independent status and fan request must precede the valve.")
+        return {**points, "fan_command": command, "fan_status": proof}, signals
+
+    typed(sf, 529, 8000)
+    if variable_speed or zone_state:
+        if any(e["target_ref"] == sf["ref"] for e in graph["connections"]):
+            raise ValueError("Current proof must come directly from the physical input.")
+        if sum(e["target_ref"] == out["ref"] for e in graph["connections"]) != 1:
+            raise ValueError("The fan output must have exactly one driver.")
+
+    if zone_state:
+        zone, _ = member(536, 6687)
+        fan, _ = member(536, 1, "FAN OUTPUT")
+        typed(out, 528, 7000)
+        demand = port(fan, 529, 8000)
+        state = port(fan, 528, 7000)
+        require_field(demand, 2390, CharacterString, "FAN-C")
+        require_field(demand, 3670, Enumerated, 234)
+        require_field(state, 3670, Enumerated, 231)
+        switch = _zone_activity(app, fan, demand, state)
+        port(switch, 530, 7001)
+        for signal in (port(zone, 529, 8000), state, port(switch, 528, 7000)):
+            require_field(signal, 74, Unsigned, 7)
+            require_field(signal, 931, Enumerated, 408)
+        for signal in (port(switch, 529, 32520), demand):
+            require_field(signal, 74, Unsigned, 2)
+        connection(zone, 8000, select, 7012)
+        connection(zone, 8000, fan, 7000)
+        connection(fan, 8000, out, 7000)
+        if sum(e["target_ref"] == fan["ref"] for e in graph["connections"]) != 1:
+            raise ValueError("The fan activity must read only the selected zone state.")
+        if order.index(out["index"]) <= order.index(select["index"]):
+            raise ValueError("The fan output must follow zone selection.")
+        return checked(
+            (sf, enable, zone, fan, select, valve),
+            {"fan_request": (fan["index"], 8000), "fan_proof": (sf["index"], 8000)},
+        )
+
+    gate, _ = member(592, 656)
+    typed(select, 529, 8001)
+    typed(gate, 528, 513)
+    typed(gate, 529, 85)
     connection(enable, 85, select, 7008)
     connection(select, 8001, gate, 513)
     signals = {"fan_request": (gate["index"], 85), "fan_proof": (sf["index"], 8000)}
@@ -196,10 +285,6 @@ def topology(app, graph, *, variable_speed=False):
         connection(gate, 85, previous, 513)
         connection(previous, 85, fan_loop, 7003)
         connection(fan_loop, 8000, out, 7000)
-        if any(e["target_ref"] == sf["ref"] for e in graph["connections"]):
-            raise ValueError("Current proof must come directly from the physical input.")
-        if sum(e["target_ref"] == out["ref"] for e in graph["connections"]) != 1:
-            raise ValueError("The speed output must have exactly one driver.")
         signals.update(
             previous_request=(previous["index"], 85), fan_speed=(fan_loop["index"], 8000)
         )
@@ -208,10 +293,7 @@ def topology(app, graph, *, variable_speed=False):
         typed(out, 528, 7000)
         connection(gate, 85, out, 7000)
         path = (sf, enable, select, gate, valve, out)
-    rank = [order.index(b["index"]) for b in path]
-    if rank != sorted(rank):
-        raise ValueError("The independent status and fan request must precede the valve.")
-    return {**points, "fan_command": command, "fan_status": proof}, signals
+    return checked(path, signals)
 
 
 def inspect(files):

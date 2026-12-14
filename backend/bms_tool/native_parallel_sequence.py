@@ -115,6 +115,14 @@ class ParallelSequence(AlternatingPulseInlineCompiler):
         return self.combine([*checks, flow], "and", "Valid parallel airflow proof")
 
 
+class ZoneStateSequence(ParallelSequence):
+    """Read the existing fan decision after the zone-state conversion."""
+
+    def physical_sources(self):
+        points, self.fan_signals = topology(self.application, self.g, zone_state=True)
+        return points
+
+
 class VariableSpeedSequence(ParallelSequence):
     """Read the original selector and PID, leaving their speed and enable wires intact."""
 
@@ -171,13 +179,30 @@ class VariableSpeedSequence(ParallelSequence):
 
 
 def compile_parallel(
-    files, first_instance, *, purpose, early_taper=False, low_gain=False, variable_speed=False
+    files,
+    first_instance,
+    *,
+    purpose,
+    early_taper=False,
+    low_gain=False,
+    variable_speed=False,
+    zone_state=False,
 ):
     if purpose not in ("observe", "control"):
         raise ValueError("Choose an observation or control draft.")
-    if type(variable_speed) is not bool:
-        raise ValueError("Choose a binary relay or variable-speed fan explicitly.")
-    cls = VariableSpeedSequence if variable_speed else ParallelSequence
+    if (
+        type(variable_speed) is not bool
+        or type(zone_state) is not bool
+        or (variable_speed and zone_state)
+    ):
+        raise ValueError("Choose one fan profile.")
+    cls = (
+        ZoneStateSequence
+        if zone_state
+        else VariableSpeedSequence
+        if variable_speed
+        else ParallelSequence
+    )
     compiler = cls(files, catalogue(files[3]), first_instance)
     compiler.response = choice(early_taper, low_gain)
     qualification = qualify_parameter_additions(compiler.application.source, compiler.merge)
@@ -186,9 +211,11 @@ def compile_parallel(
         shadow=purpose == "observe", grouped=True, position_additions=True, parent_first=True
     )
     details = {"profile": "native-parallel-reheat-draft/1"}
-    if variable_speed:
+    if variable_speed or zone_state:
         details = {
-            "profile": "native-variable-speed-reheat-draft/1",
+            "profile": "native-zone-state-reheat-draft/1"
+            if zone_state
+            else "native-variable-speed-reheat-draft/1",
             "fan_signals": {k: list(v) for k, v in compiler.fan_signals.items()},
             "fan_terminals": {
                 k: compiler.read(compiler.physical[k], 31)
@@ -209,7 +236,14 @@ def compile_parallel(
 
 
 def compare_pair(
-    files, observation, control, *, early_taper=False, low_gain=False, variable_speed=False
+    files,
+    observation,
+    control,
+    *,
+    early_taper=False,
+    low_gain=False,
+    variable_speed=False,
+    zone_state=False,
 ):
     """Independently rebuild both images. Only the valve input may change."""
     from collections import Counter
@@ -280,6 +314,7 @@ def compare_pair(
             early_taper=early_taper,
             low_gain=low_gain,
             variable_speed=variable_speed,
+            zone_state=zone_state,
         )
         if MoiIdentity(image).data != doc.data:
             raise ValueError("The drawing cannot be reproduced from the selected source files.")

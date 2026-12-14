@@ -1097,6 +1097,37 @@ For new grouped reviews, Studio writes each generated Activity before its ports 
 
 New CLI reviews use `--layout ordered-activities` by default. Previously reviewed files can still be reproduced with `--layout activities` or `--layout positioned-activities`. Exporting an older sealed CLI review that omitted the layout also reproduces its original file.
 
+## Reviewing a parallel fan driven by zone state
+
+Some release 62 drawings turn an occupied zone state into a fan command
+through a separate activity. Use the local zone-state profile only when
+the activity drives a parallel fan relay on OUT1 and an independent current
+switch on IN2 supplies the proof. The existing program must have a discharge
+probe on IN1 and a proportional heating valve on OUT4.
+
+```sh
+bms-tool parallel-reheat-draft --zone-state --application original.moi \
+  --static saved-static.bin --dynamic saved-dynamic.bin \
+  --first-instance 3000000 --purpose observe
+```
+
+Choose an unused starting instance. The tool follows the seven-state signal
+through the fan decision table to the final two-state request. It checks the
+table structure, signal ranges, execution order and the local input and
+output references. The original decision rows and their order stay in
+place. This lets the fan start while the valve waits for proof. A requested
+fan without proof blocks heating even if primary airflow is high. The same
+[airflow and discharge conditions](#reviewing-a-discrete-parallel-fan-box)
+apply to both relay profiles.
+
+Use `--purpose control` for the comparison with one changed valve input.
+A saved copy requires the matching review digest and a new output path.
+The profile cannot be combined with `--variable-speed`. It requires an
+independent contact already present in the program. It cannot allocate a
+missing switch or infer fan operation from a zone state. These commands
+only prepare local drawings. Live transfer, restart and physical operation
+remain unverified.
+
 ## Reviewing a variable-speed parallel fan box
 
 Use the local draft command with `--variable-speed` when the original
