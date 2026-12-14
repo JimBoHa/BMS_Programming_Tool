@@ -72,6 +72,11 @@ def main():
     parallel.add_argument("--purpose", choices=("observe", "control"), default="observe")
     fan_profile = parallel.add_mutually_exclusive_group()
     fan_profile.add_argument(
+        "--master-instance",
+        type=int,
+        help="For a local follower drawing, match all four links to the expected master instance.",
+    )
+    fan_profile.add_argument(
         "--zone-state",
         action="store_true",
         help="Review a local zone-state fan relay drawing with independent current proof. No transfer.",

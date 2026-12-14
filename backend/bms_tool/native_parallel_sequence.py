@@ -115,6 +115,48 @@ class ParallelSequence(AlternatingPulseInlineCompiler):
         return self.combine([*checks, flow], "and", "Valid parallel airflow proof")
 
 
+class FollowerSequence(ParallelSequence):
+    """Limit the received command locally and retain all four bindings to the master."""
+
+    adjustment_source = "HTG-MAXFLOW"
+
+    def __init__(self, files, donor, first, master_instance):
+        self.master_instance = master_instance
+        super().__init__(files, donor, first)
+
+    def physical_sources(self):
+        points, self.fan_signals = topology(
+            self.application, self.g, master_instance=self.master_instance
+        )
+        return points
+
+    def heating_path(self, demand, valve, flow, pressure, dat):
+        # A follower lacks the local heat-enable connection. Its existing
+        # network request directly feeds the valve. Keep its source intact.
+        template = self.member(526, fn=110, name=self.adjustment_source)
+        node = self.reader.records[template["ref"]]
+        if (
+            demand != self.fan_signals["master_heat"]
+            or self.read(node, 117) != 84
+            or self.read(node, 3807) is not True
+        ):
+            raise ValueError("Unexpected follower heat request or airflow setting.")
+        start = self.order.index(valve["index"])
+        if any(self.order.index(b["index"]) >= start for b in (flow, pressure, dat, template)):
+            raise ValueError("Follower measurements must precede the valve command.")
+        return None, start, start
+
+    def automatic_permit(self, allowed, enable, demand):
+        if enable is not None:
+            raise ValueError("Unexpected local heating enable on a follower.")
+        q = self.arithmetic
+        reliable = self.block("reliable", "Master heat request reliable", (513, demand))
+        nonzero = q("gt", "Positive master heat request", demand, 0.0)
+        bounded = q("ge", "Master request at most 100", 100.0, demand)
+        valid = self.combine([reliable, nonzero, bounded], "and", "Valid master heat request")
+        return q("and", "Inline automatic heat permitted", allowed, valid)
+
+
 class ZoneStateSequence(ParallelSequence):
     """Read the existing fan decision after the zone-state conversion."""
 
@@ -187,35 +229,46 @@ def compile_parallel(
     low_gain=False,
     variable_speed=False,
     zone_state=False,
+    master_instance=None,
 ):
     if purpose not in ("observe", "control"):
         raise ValueError("Choose an observation or control draft.")
     if (
         type(variable_speed) is not bool
         or type(zone_state) is not bool
-        or (variable_speed and zone_state)
+        or sum((variable_speed, zone_state, master_instance is not None)) > 1
     ):
         raise ValueError("Choose one fan profile.")
-    cls = (
-        ZoneStateSequence
-        if zone_state
-        else VariableSpeedSequence
-        if variable_speed
-        else ParallelSequence
-    )
-    compiler = cls(files, catalogue(files[3]), first_instance)
+    args = files, catalogue(files[3]), first_instance
+    details = {"profile": "native-parallel-reheat-draft/1"}
+    if master_instance is not None:
+        from .native_parallel_follower import follower_inputs
+
+        compiler = FollowerSequence(*args, master_instance)
+        _, bindings = follower_inputs(compiler.application, compiler.g, master_instance)
+        details.update(
+            profile="native-follower-reheat-draft/1",
+            master_bindings=bindings,
+            master_identity_verified=False,
+            communication_freshness_verified=False,
+        )
+    elif zone_state:
+        compiler = ZoneStateSequence(*args)
+        details["profile"] = "native-zone-state-reheat-draft/1"
+    elif variable_speed:
+        compiler = VariableSpeedSequence(*args)
+        details["profile"] = "native-variable-speed-reheat-draft/1"
+    else:
+        compiler = ParallelSequence(*args)
     compiler.response = choice(early_taper, low_gain)
     qualification = qualify_parameter_additions(compiler.application.source, compiler.merge)
     compiler.body()
     image, report = compiler.export(
         shadow=purpose == "observe", grouped=True, position_additions=True, parent_first=True
     )
-    details = {"profile": "native-parallel-reheat-draft/1"}
-    if variable_speed or zone_state:
+    if variable_speed or zone_state or master_instance is not None:
         details = {
-            "profile": "native-zone-state-reheat-draft/1"
-            if zone_state
-            else "native-variable-speed-reheat-draft/1",
+            **details,
             "fan_signals": {k: list(v) for k, v in compiler.fan_signals.items()},
             "fan_terminals": {
                 k: compiler.read(compiler.physical[k], 31)
@@ -244,6 +297,7 @@ def compare_pair(
     low_gain=False,
     variable_speed=False,
     zone_state=False,
+    master_instance=None,
 ):
     """Independently rebuild both images. Only the valve input may change."""
     from collections import Counter
@@ -315,6 +369,7 @@ def compare_pair(
             low_gain=low_gain,
             variable_speed=variable_speed,
             zone_state=zone_state,
+            master_instance=master_instance,
         )
         if MoiIdentity(image).data != doc.data:
             raise ValueError("The drawing cannot be reproduced from the selected source files.")

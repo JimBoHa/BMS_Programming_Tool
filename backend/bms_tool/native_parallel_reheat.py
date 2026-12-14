@@ -86,13 +86,13 @@ def _zone_activity(app, fan, command, state):
     return switch
 
 
-def topology(app, graph, *, variable_speed=False, zone_state=False):
+def topology(app, graph, *, variable_speed=False, zone_state=False, master_instance=None):
     """Keep the existing two-output inline profile separate. Exclude only the checked fan output."""
     read = app.reader.scalar
     if (
         type(variable_speed) is not bool
         or type(zone_state) is not bool
-        or (variable_speed and zone_state)
+        or sum((variable_speed, zone_state, master_instance is not None)) > 1
         or app.reader.errors
         or app.summary()["format_versions"] != {"acs": 62, "dmcs": 62}
         or app.summary()["model"] not in MODELS
@@ -185,8 +185,6 @@ def topology(app, graph, *, variable_speed=False, zone_state=False):
     sf, src = member(556, (614, 790) if zone_state else 790, "SF-S")
     out, dst = member(555, 694, "SF-O") if variable_speed else member(555, 693, "SF-C")
     valve, heat = member(555, 689, "HTG-O")
-    select, _ = member(540, 83)
-    enable, _ = member(592, 711)
     _local(app, src, 3399, proof)
     _local(app, dst, 3672, command)
     _local(app, heat, 3672, points["valve"])
@@ -226,12 +224,33 @@ def topology(app, graph, *, variable_speed=False, zone_state=False):
         return {**points, "fan_command": command, "fan_status": proof}, signals
 
     typed(sf, 529, 8000)
-    if variable_speed or zone_state:
+    if variable_speed or zone_state or master_instance is not None:
         if any(e["target_ref"] == sf["ref"] for e in graph["connections"]):
             raise ValueError("Current proof must come directly from the physical input.")
         if sum(e["target_ref"] == out["ref"] for e in graph["connections"]) != 1:
             raise ValueError("The fan output must have exactly one driver.")
 
+    if master_instance is not None:
+        from .native_parallel_follower import follower_inputs
+
+        inputs, _ = follower_inputs(app, graph, master_instance)
+        fan = inputs["MSTRFAN-C"]
+        demand = inputs["MSTRHTG-O"]
+        typed(out, 528, 7000)
+        connection(fan, 663, out, 7000)
+        connection(demand, 663, valve, 7000)
+        flow, _ = member(570, 681)
+        return checked(
+            (sf, fan, demand, flow, valve, out),
+            {
+                "fan_request": (fan["index"], 663),
+                "fan_proof": (sf["index"], 8000),
+                "master_heat": (demand["index"], 663),
+            },
+        )
+
+    select, _ = member(540, 83)
+    enable, _ = member(592, 711)
     if zone_state:
         zone, _ = member(536, 6687)
         fan, _ = member(536, 1, "FAN OUTPUT")

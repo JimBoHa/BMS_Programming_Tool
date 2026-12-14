@@ -269,7 +269,7 @@ def test_local_parallel_review_is_sealed_and_never_overwrites_files(tmp_path, mo
     assert not target.exists()
 
 
-def fan_permit(compiler):
+def fan_permit(compiler, target="Inline temperature and airflow proven"):
     """Evaluate the compiled native gates, including their actual pins and defaults."""
     compiler.body()
     image, _ = compiler.export(shadow=True)
@@ -318,7 +318,7 @@ def fan_permit(compiler):
             return left > right if fn == 28 else left >= right
         raise AssertionError((fn, blocks[node]["name"]))
 
-    permit = by_name["Inline temperature and airflow proven"]
+    permit = by_name[target]
 
     def evaluate(inputs):
         nonlocal values
