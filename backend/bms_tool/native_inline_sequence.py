@@ -117,6 +117,10 @@ def released_prototype(name, choices):
 class InlineSequenceCompiler:
     separate_root_layout = False  # Historic receipt images retain their exact encoding.
     allow_floating = False
+    output_names = frozenset({"HTG-O", "DPR-O"})
+
+    def physical_sources(self):
+        return sources(self.application, self.g, allow_floating=self.allow_floating)
 
     def __init__(self, files, donor, first, *, phase_sampling=False):
         self.phase_sampling = phase_sampling
@@ -150,7 +154,7 @@ class InlineSequenceCompiler:
         )
         self.rootref = get_ref(self.application, self.root)
         self.g = self.application.reader.diagram(self.rootref, retained_activity_refs=True)
-        self.physical = sources(self.application, self.g, allow_floating=self.allow_floating)
+        self.physical = self.physical_sources()
         valve = self.physical["valve"]
         self.floating_valve = (
             floating_valve_configuration(self.application, valve)
@@ -187,6 +191,7 @@ class InlineSequenceCompiler:
         self.source_wires = list(self.wires)
         self.exposures = {}
         self.allocations = []
+        self.root_converters = []
         self.all_tags = set()
         for name in SPECS:
             self.specs[name] = self.prototype(name)
@@ -239,8 +244,7 @@ class InlineSequenceCompiler:
         meta = {2390: encoded(CharacterString(label)), **(fields or {})}
         if clock:
             required(
-                kind == "timer"
-                and (vals.get(518), vals.get(1080)) in ((5, 60), (5, 3601), (1, 5)),
+                kind == "timer" and (vals.get(518), vals.get(1080)) in ((5, 60), (5, 3601), (1, 5)),
                 "Unsupported sampling clock",
             )
             meta[1184] = encoded(Unsigned(1))
@@ -360,6 +364,8 @@ class InlineSequenceCompiler:
             "The released sensor output and priority ports are required",
         )
         allowed = {240: {81, 85, 1433}, 527: {3368}}
+        if any(source_record is self.physical.get(key) for key in ("fan_status", "fan_command")):
+            allowed.update({239: {81}, 242: {81}})
         required(
             property_id in allowed.get(source_record["class_id"], set())
             and boolean == (property_id in {81, 3368}),
@@ -432,7 +438,7 @@ class InlineSequenceCompiler:
         self.clone(self.application, base[86], number, 2, f"{ref}.2_{number}", {})
         return result, 8000
 
-    def clear_service_flag(self, label, signal):
+    def boolean_quality(self, label, signal):
         doc, parent, _ = self.specs["reliable"]
         bd, _, children = self.specs["prevB"]
         required(
@@ -459,8 +465,12 @@ class InlineSequenceCompiler:
                 bd, children[port], number, 5, f"{ref}.5_{number}", {3113: encoded(Boolean(False))}
             )
         self.wire(signal, checker, 513)
+        return checker, 85
+
+    def clear_service_flag(self, label, signal):
+        quality = self.boolean_quality(label, signal)
         marker = self.select(label + " flag read", signal, 0.0, 1.0)
-        guarded = self.select(label + " reliable flag or zero", (checker, 85), marker, 0.0)
+        guarded = self.select(label + " reliable flag or zero", quality, marker, 0.0)
         return self.arithmetic("gt", label + " in service", guarded, 0.5)
 
     def independent_flow(self, flow, pressure, hardware_reading):
@@ -644,6 +654,12 @@ class InlineSequenceCompiler:
         odd_value = bank("Inline odd valve", odd, b, a)
         return self.select("Inline protected valve command", even, even_value, odd_value)
 
+    def coil_airflow(self, primary, ready):
+        return primary
+
+    def output_connections(self, enable, valve, permit, output):
+        return [(enable, (*permit, *enable[2:])), (valve, (*output, *valve[2:]))]
+
     def body(self):
 
         q = self.arithmetic
@@ -703,8 +719,9 @@ class InlineSequenceCompiler:
         )
         physical = [r for r in self.application.records if r["class_id"] in (239, 241, 251)]
         required(
-            len(physical) == 2 and {self.read(r, 2390) for r in physical} == {"HTG-O", "DPR-O"},
-            "Only inline units with one valve and a damper qualify",
+            len(physical) == len(self.output_names)
+            and {self.read(r, 2390) for r in physical} == self.output_names,
+            "The physical outputs differ from the selected reheat profile",
         )
         old_enable = (enable["index"], 663, passthrough["index"], 513)
         original = one(
@@ -909,7 +926,8 @@ class InlineSequenceCompiler:
             reset,
         )
         self.wire(temp, mem[0], 513)
-        allowed = q("and", "Inline temperature and airflow proven", temp, proved)
+        coil_flow = self.coil_airflow(proved, ready)
+        allowed = q("and", "Inline temperature and airflow proven", temp, coil_flow)
         permit = q("and", "Inline automatic heat permitted", allowed, (enable["index"], 663))
         self.stage = "late"
         demandok = self.block("reliable", "Inline demand reliable", (513, demand))
@@ -964,10 +982,11 @@ class InlineSequenceCompiler:
             "command": output[0],
             "permit": permit[0],
         }
-        self.original_edges = [old_enable, original]
+        changes = self.output_connections(old_enable, original, permit, output)
+        self.original_edges = [a for a, _ in changes]
         if self.floating_valve is not None:
             self.bind["floating_valve"] = self.floating_valve
-        self.new_edges = [(*permit, passthrough["index"], 513), (*output, valve["index"], 7000)]
+        self.new_edges = [b for _, b in changes]
         self.schedule = (
             self.order[:early]
             + self.stages["early"]
@@ -1068,7 +1087,7 @@ class InlineSequenceCompiler:
             "original_parameters_merged": self.merge["matched_parameters"],
             "added_records": len(self.added),
             "root_members": len(g["blocks"]),
-            "old_wires_replaced": 0 if shadow else 2,
+            "old_wires_replaced": 0 if shadow else len(self.original_edges),
             "added_wires": len(wires) - len(self.source_wires),
             "original_order_preserved": True,
             "verified_native_structure": True,
@@ -1088,6 +1107,8 @@ class InlineSequenceCompiler:
             ],
             effective_native_sha256=sha(self.application.data),
         )
+        if self.root_converters:
+            report["fan_converters"] = list(self.root_converters)
         if self.separate_root_layout:
             report["separate_root_layout_updated"] = footer is not None
         return payload, report

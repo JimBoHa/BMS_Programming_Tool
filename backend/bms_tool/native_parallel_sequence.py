@@ -1,0 +1,209 @@
+"""Generate a separate local parallel fan coil gate with the native release-62 primitive set."""
+
+from bacpypes3.primitivedata import (
+    Boolean,
+    CharacterString,
+    Enumerated,
+    ObjectIdentifier,
+    Real,
+    Unsigned,
+)
+
+from .moi_identity import sha
+from .native_inline_monitor import atoms, record
+from .native_inline_primitives import VERSION, catalogue
+from .native_inline_sequence_62 import AlternatingPulseInlineCompiler
+from .native_inputs import encoded
+from .native_parallel_reheat import topology
+from .native_parameter_qualification import qualify_parameter_additions
+
+
+class ParallelSequence(AlternatingPulseInlineCompiler):
+    allow_floating = False
+    output_names = frozenset({"HTG-O", "DPR-O", "SF-C"})
+
+    def physical_sources(self):
+        points, self.fan_signals = topology(self.application, self.g)
+        return points
+
+    def output_connections(self, enable, valve, permit, output):
+        # The upstream heat enable must still be able to start the fan.
+        return [(valve, (*output, *valve[2:]))]
+
+    def _enum(self, label, source, value=None):
+        """Convert two-state inputs to booleans before crossing Activity boundaries."""
+        number = self.alloc()
+        cid, fn, port = (539, 22, 513) if value is None else (560, 34, 50083)
+        ref = f"{self.rootref}.{cid}_{number}"
+        index = self.reg(label, cid, number)
+        obj = str(ObjectIdentifier((cid, number)))
+        self.root_converters.append(obj)
+        children = [(531, 5, 85, Boolean(False)), (528, 19, port, Enumerated(0))]
+        fields = {3670: encoded(Enumerated(fn)), 2390: encoded(CharacterString(label))}
+        if value is not None:
+            fields[518] = encoded(Enumerated(5))
+            children.extend(((528, 19, 50084, Enumerated(value)), (526, 2, 637, Real(0))))
+        fields[3184] = atoms(Enumerated, [p for _, _, p, _ in children])
+        self.added.append(record(cid, number, cid, ref, fields))
+        self.allocations.append(obj)
+        for cls, typ, pin, default in children:
+            num = self.alloc()
+            pins = {3365: encoded(Enumerated(pin)), 3113: encoded(default)}
+            if cls == 528:
+                pins.update({74: encoded(Unsigned(2)), 931: encoded(Enumerated(647))})
+            self.added.append(record(cls, num, typ, f"{ref}.{typ}_{num}", pins))
+            self.allocations.append(str(ObjectIdentifier((typ, num))))
+        self.wire(source, index, port)
+        return index, 85
+
+    def coil_airflow(self, primary, ready):
+        # The state selector decides first. Requiring current proof at its heat
+        # input would make fan startup depend on an already-running fan.
+        self.stage = "late"
+        q = self.arithmetic
+        request = self.fan_signals["fan_request"]
+        status = self.fan_signals["fan_proof"]
+        # Reuse a wider AND layout only if the existing native application
+        # supplies that exact function, class, setup and typed port inventory.
+        self.reductions["and"] = {
+            width: item
+            for width, item in self.reductions["or"].items()
+            if item[0] is self.application
+            and self.read(item[1], 3670) == 24
+            and self.read(item[1], 518) == 1
+        }
+        checks = [ready]
+        service = []
+        quality = []
+        for name, ref, source in (
+            ("request", "fan_command", request),
+            ("status", "fan_status", status),
+        ):
+            check = self._enum(f"Fan {name} reliable", source)
+            flag = self.hardware_reader(
+                f"Fan {name} out of service", self.physical[ref], 81, boolean=True, default=True
+            )
+            quality.append(self.boolean_quality(f"Fan {name}", flag))
+            service.append(flag)
+            checks.append(check)
+        both = q("and", "Both fan service flags reliable", *quality)
+        fault = q("or", "Either fan point out of service", *service)
+        available = self.select("Both fan points in service", fault, 0.0, 1.0)
+        trusted = self.select("Verified fan service or zero", both, available)
+        checks.append(q("gt", "Fan service proven", trusted, 0.5))
+        running = q(
+            "and",
+            "Fan request with current proof",
+            self._enum("Fan requested", request, 1),
+            self._enum("Fan current present", status, 1),
+        )
+        through_primary = self.combine(
+            [
+                primary,
+                self._enum("No fan request", request, 0),
+                self._enum("No fan current", status, 0),
+            ],
+            "and",
+            "Primary air without fan request",
+        )
+        flow = q("or", "Air across parallel coil", running, through_primary)
+        return self.combine([*checks, flow], "and", "Valid parallel airflow proof")
+
+
+def compile_parallel(files, first_instance, *, purpose):
+    if purpose not in ("observe", "control"):
+        raise ValueError("Choose an observation or control draft.")
+    compiler = ParallelSequence(files, catalogue(files[3]), first_instance)
+    qualification = qualify_parameter_additions(compiler.application.source, compiler.merge)
+    compiler.body()
+    image, report = compiler.export(
+        shadow=purpose == "observe", grouped=True, position_additions=True, parent_first=True
+    )
+    return image, {
+        "profile": "native-parallel-reheat-draft/1",
+        "purpose": purpose,
+        "inputs_sha256": {str(i): sha(files[i]) for i in (3, 11, 12)},
+        "primitive_catalogue": VERSION,
+        "parameter_qualification": qualification,
+        "compilation": report,
+        "production_transfer_qualified": False,
+        "physical_proof_verified": False,
+        "controller_queries": False,
+    }
+
+
+def compare_pair(files, observation, control):
+    """Independently rebuild both images. Only the valve input may change."""
+    from collections import Counter
+
+    from .moi_application import _structs
+    from .moi_identity import MoiIdentity
+    from .native_inline_monitor import single
+    from .native_snapshot_restore import records, value_bytes
+
+    old, new = MoiIdentity(observation), MoiIdentity(control)
+    setting = single(
+        (
+            r
+            for r in old.records
+            if r["class_id"] == 526
+            and old.reader.scalar(r, 2390) == "VLV-LOCKOUT-CFM"
+            and old.reader.scalar(r, 3807) is True
+        ),
+        "One exposed lockout setting is required.",
+    )
+    first = int(ObjectIdentifier(old.reader.scalar(setting, 75))[1])
+    if old.data == new.data:
+        raise ValueError("The valve is still on its original connection.")
+    a, b = records(old), records(new)
+    if list(a) != list(b):
+        raise ValueError("The parallel record inventory or order changed.")
+    key = single(
+        (k for k in a if a[k]["sha256"] != b[k]["sha256"]),
+        "Only the root connection record may change.",
+    )
+    x, y = a[key], b[key]
+    if (
+        x["class_id"] != 575
+        or x["properties"].keys() != y["properties"].keys()
+        or {p for p in x["properties"] if value_bytes(old, x, p) != value_bytes(new, y, p)}
+        != {3118}
+    ):
+        raise ValueError("A property outside the root connection list differs.")
+
+    def wires(r):
+        return Counter(
+            tuple(map(int, e)) for e in _structs(r["properties"][3118]["tags"], (Unsigned,) * 4)
+        )
+
+    left, right = wires(x), wires(y)
+    before = single((left - right).elements(), "Expected one changed supply wire.")
+    after = single((right - left).elements(), "Expected one new supply wire.")
+    root = new.reader.scalar(y, 32527)
+    blocks = new.reader.diagram(root, retained_activity_refs=True)["blocks"]
+    if (
+        before[2:] != after[2:]
+        or after[3] != 7000
+        or after[1] != 85
+        or (
+            blocks[after[2]]["class_id"],
+            blocks[after[2]]["name"],
+            blocks[after[0]]["class_id"],
+            blocks[after[0]]["name"],
+        )
+        != (555, "HTG-O", 562, "Inline protected valve command")
+    ):
+        raise ValueError("Only the physical heating valve input may be connected.")
+    for role, doc in (("observe", old), ("control", new)):
+        image, _ = compile_parallel(files, first, purpose=role)
+        if MoiIdentity(image).data != doc.data:
+            raise ValueError("The drawing cannot be reproduced from the selected source files.")
+    return {
+        "destination": "HTG-O",
+        "fan_wiring_unchanged": True,
+        "changed_connections": 1,
+        "before": list(before),
+        "after": list(after),
+        "observed_sha256": sha(old.data),
+        "controlled_sha256": sha(new.data),
+    }

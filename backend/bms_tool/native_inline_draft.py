@@ -231,6 +231,18 @@ def local_draft(options):
     prototype = _bounded(options.prototype, MAX_SOURCE) if options.prototype else None
 
     def compile_layout(layout):
+        if getattr(options, "command", None) == "parallel-reheat-draft":
+            from .native_parallel_sequence import compare_pair, compile_parallel
+
+            if prototype is not None or layout != "ordered-activities":
+                raise ValueError(
+                    "The parallel profile uses built-in blocks and ordered Activities."
+                )
+            image, report = compile_parallel(files, options.first_instance, purpose=options.purpose)
+            if options.purpose == "control":
+                observed, _ = compile_parallel(files, options.first_instance, purpose="observe")
+                report["valve_connection"] = compare_pair(files, observed, image)
+            return image, report
         return compile_draft(
             files,
             prototype,

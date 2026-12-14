@@ -959,3 +959,54 @@ Use `--built-in-blocks` in place of `--prototype library.bin` to build with the 
 For new grouped reviews, Studio writes each generated Activity before its ports and blocks and keeps its descendants together. It checks every record against the reviewed content after reopening the file. The original records retain their relative order and the root drawing footer stays at the end. The record-order check covers file structure. A restart and live sequence readback on the target firmware establish controller operation.
 
 New CLI reviews use `--layout ordered-activities` by default. Previously reviewed files can still be reproduced with `--layout activities` or `--layout positioned-activities`. Exporting an older sealed CLI review that omitted the layout also reproduces its original file.
+
+## Reviewing a discrete parallel fan box
+
+Use `parallel-reheat-draft` on a local capture of a supported release 62
+application with a proportional valve. Review the actual terminal references,
+polarity, pin types, request path and execution order. The profile requires
+a fan relay (`SF-C` on OUT1), a separate current contact (`SF-S` on IN2),
+discharge temperature on IN1 and the existing proportional heat signal.
+A different assignment, an unverified request path or an additional output
+requires a separate review. Series fans, variable speed fans and floating
+valves are outside this profile.
+
+```sh
+bms-tool parallel-reheat-draft --application original.moi \
+  --static saved-static.bin --dynamic saved-dynamic.bin \
+  --first-instance 3000000 --purpose observe
+```
+
+Choose an unused starting instance for the actual file. The initial report
+describes a local copy that keeps every original output connection. For a second
+review, use `--purpose control` with the same inputs. The tool reopens and
+rebuilds both versions, checks the complete ordered inventory and requires
+one changed wire feeding `HTG-O`. The upstream enable, damper and fan wiring
+stay intact so that the fan can start before current is proven. To save the
+reviewed version, repeat its command with `--review-sha256` and the digest
+from that review, plus `--output` and a new file path. Changing purpose needs
+a new review. Neither operation communicates with a controller.
+
+The proposed valve obeys the existing automatic heat enable and demand.
+It first requires a valid rolling history, healthy signals and both fan points
+in service. The table shows the additional conditions for the coil.
+
+| Fan request | Current switch | Airflow condition for heat |
+| --- | --- | --- |
+| Off | Off | The 30-second mean primary flow must reach `VLV-LOCKOUT-CFM`, initially 30 CFM. |
+| On | On | Proven fan operation permits recirculation even at low primary flow. |
+| On | Off | Hold closed while awaiting proof. |
+| Off | On | Hold closed and check the contact, relay and any overrides. |
+
+Unreliable proof or an invalid state blocks heat. The hotter of the two
+discharge readings limits the opening to ten percentage points per °F of
+headroom below `MAX-DA-T`. At the default 125°F ceiling the cap is 50% at
+120°F and zero at 125°F. After a high limit trip the temperature must fall
+to 123°F or lower before reopening. The opening rate is limited to five
+percentage points per valid second.
+
+The review establishes a reproducible diagram. For commissioning, confirm
+fan start and stop against independent current feedback, the actual airflow
+path across the coil, sensor quality, restart persistence, program capacity,
+command ownership and valve behavior on the installed release. The local
+report leaves physical proof and transfer qualification open.

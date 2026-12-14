@@ -588,6 +588,11 @@ The [inline monitor](docs/native-inline-monitor.md) also checks an explicitly
 selected Unoccupied module behind a Not Set schedule on supported full
 windows. Commissioning still requires independent confirmation of the
 schedule owner and the actual command priorities after each restart.
+The [parallel reheat draft](docs/native-inline-monitor.md#reviewing-a-discrete-parallel-fan-box)
+recognizes a discrete fan relay and its independent current input. The local
+comparison verifies that only the proportional valve input changes. Live
+qualification still requires matched fan feedback, transfer and restart checks,
+and observed heat protection on each supported release.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.

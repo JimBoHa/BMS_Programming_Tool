@@ -111,6 +111,23 @@ def plan_activities(original, candidate, report):
     if sorted(blocks[i]["name"] for i in tunings) != sorted(TUNINGS):
         raise ValueError("The inline drawing needs both exposed tuning values at the root.")
     protected = old | set(tunings)
+    # Native enum pins cannot cross a Float/Boolean Activity boundary.
+    # Keep the fan profile's checked converters beside the original root signals.
+    converters = report.get("fan_converters", [])
+    if converters:
+        nodes = {i for i, b in blocks.items() if b["object"] in converters}
+        if len(nodes) != len(converters) or any(
+            i in protected or blocks[i]["class_id"] not in (539, 560) for i in nodes
+        ):
+            raise ValueError("Invalid root fan conversion members.")
+        protected.update(nodes)
+        # This final selector has no internal feedback wire. Keeping it at
+        # the root lets a parallel observation become a control draft by
+        # changing only the source at the physical valve input.
+        matches = [i for i, b in blocks.items() if b["object"] == report["runtime"]["command"]]
+        if len(matches) != 1 or matches[0] in protected or blocks[matches[0]]["class_id"] != 562:
+            raise ValueError("Invalid parallel valve selector.")
+        protected.update(matches)
     edges = [
         (by_ref[w["source_ref"]], w["source_port"], by_ref[w["target_ref"]], w["target_port"])
         for w in graph["connections"]

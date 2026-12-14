@@ -91,9 +91,13 @@ def floating_valve_configuration(app, valve):
 
 
 def sources(app, graph, *, allow_floating=False):
+    return _reheat_sources(app, graph, allow_floating=allow_floating)
+
+
+def _reheat_sources(app, graph, *, allow_floating=False, fan_output=None):
     read = app.reader.scalar
     rows = app.records
-    outputs = [r for r in rows if r["class_id"] in (239, 241, 251)]
+    outputs = [r for r in rows if r["class_id"] in (239, 241, 251) and r is not fan_output]
     valve = single(
         (
             r
