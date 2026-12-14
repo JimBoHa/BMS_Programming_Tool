@@ -150,15 +150,21 @@ async def test_verified_parallel_monitor_transfer_and_original_return(native_lin
     image, graph = compile_monitor(
         peer.files, group.FIRST, parallel_fan=True, compact_window=True, window_probe="clock-30"
     )
+    # Match the other native transfer peers. Decode the exact expected bytes
+    # outside the 100 ms reply deadline. A different payload still misses.
+    peer.decode_image(image)
     plan = await monitor.review(service, options)
     assert plan["compilation"] == graph
     assert plan["parallel_fan"] is True
     assert plan["live_review"]["values"]["fan_command"] == 0
     assert plan["live_review"]["values"]["fan_status"] == 0
+    before = peer.decode_image.cache_info()
     result = await service.apply_reviewed(
         accepted(plan), default_edit=False, inline_kind=monitor.KIND
     )
     assert result["result"]["status"] == "verified", result["result"]
+    after = peer.decode_image.cache_info()
+    assert after.misses == before.misses and after.hits > before.hits
     assert result["intent"]["parallel_fan"] is True
     assert monitor.reconstruct(service, result["intent"]) == image == peer.files[3]
     with pytest.raises(ValueError):
