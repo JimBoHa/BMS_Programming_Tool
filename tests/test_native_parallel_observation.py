@@ -105,8 +105,8 @@ def serve_fan(peer):
     peer.do_ReadPropertyRequest = MethodType(properties, peer)
 
 
-def prepare(peer):
-    observation_peer(peer, "", first_instance=group.FIRST, allocated_count=1200)
+def prepare(peer, *, allocated_count=1200):
+    observation_peer(peer, "", first_instance=group.FIRST, allocated_count=allocated_count)
     group.serve_inputs(peer)
     install_budget_peer(peer)
     peer.budget[863] = 210000

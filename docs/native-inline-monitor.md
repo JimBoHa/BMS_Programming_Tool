@@ -1042,3 +1042,30 @@ Reconcile any uncertain receipt before sending another change. Use
 verify the captured application and its command owners. This test preserves
 all original output wiring. A connected parallel valve and its fan proof
 under load require separate qualification.
+
+### Check the complete parallel program with the original outputs
+
+Use the two completed fan-profile trials and both verified returns to the
+same effective program. Capture the controller again. In the retained
+`inline-sequence/draft/review` request select `parallel_fan: true`,
+`prototype_source: "built-in"`, `layout: "ordered-activities"`,
+`sampling: "alternating-pulses"`, `purpose: "observe"` and
+`include_identifier_counts: true`. Use the returned digest, both trial
+receipts and the same parallel and sampling options at
+`inline-sequence/grouped/review`. Local review and export send nothing to
+the controller.
+
+The grouped review checks automatic ownership, wiring and idle status
+before and after checking identifiers. The parallel drawing allows up to
+1,300 additions within the existing limit of 2,550 records and 85% of
+live capacity. A confirmed transfer restarts the application. Keep a
+verified return image and check all previous command owners after restart.
+
+Use `inline-sequence/grouped/observe` to compare the calculation while the
+fan is idle. Each reply includes the relay, current switch and the two
+Boolean signals derived from them. An active signal during this idle test,
+including one seen across a clock transition, invalidates the comparison.
+Keep the evidence and repeat the observation when the fan is off. This
+test checks the primary-air path. It cannot verify the running fan, switch
+closure under load or physical valve travel. The original heating command
+continues to control the valve throughout this observation.

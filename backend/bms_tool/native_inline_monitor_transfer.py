@@ -164,14 +164,26 @@ async def operating_state(
             raise ValueError(f"The {key} terminal has changed or a command is active.")
     fan = {key for key in ("fan_status", "fan_command") if key in points}
     if fan or "parallel_fan" in compilation:
+        from .native_inline_grouped import PROFILE as grouped_profile
         from .native_parallel_observation import fan_at_rest
 
+        trial = (
+            clock_monitor
+            and compilation.get("profile") == PROFILE
+            and compact_diagnostic(compilation)
+        )
+        drawing = (
+            grouped_observation
+            and compilation.get("profile") == grouped_profile
+            and compilation.get("shadow") is True
+            and compilation.get("controls_outputs") is False
+            and compilation.get("old_wires_replaced") == 0
+            and compilation.get("activity_layout", {}).get("record_order") == "parent-first"
+        )
         if (
-            not clock_monitor
-            or compilation.get("profile") != PROFILE
+            not (trial or drawing)
             or compilation.get("parallel_fan") is not True
             or len(fan) != 2
-            or not compact_diagnostic(compilation)
             or floating is not None
             or "sampling_register" in compilation
         ):
