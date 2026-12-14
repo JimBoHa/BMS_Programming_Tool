@@ -424,6 +424,14 @@ error. If late readings are too sparse, the result remains inconclusive
 even when every standard check passes. This option changes read timing
 only. It cannot change the program or establish physical valve behavior.
 
+#### Reviewing slower controller replies
+
+With `controller-time`, one poll can take up to five seconds across the
+network. The two controller timestamps still have to bracket the signals
+within a tenth of a second. The read and replay use the same timing checks.
+An unrecorded pause between requests over 2.5 seconds still fails. A
+host-timed poll keeps its 2.5-second limit.
+
 #### Checking a clock value during a scan
 
 For a `clock-30` diagnostic that publishes its average after the countdown,

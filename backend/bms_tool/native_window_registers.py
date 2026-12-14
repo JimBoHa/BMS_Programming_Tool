@@ -6,6 +6,8 @@ from collections import Counter
 PROFILE = "native-register-readback/1"
 MAX_REQUESTS = 480
 MAX_SECONDS = 420
+HOST_POLL_SECONDS = 2.5
+STAMPED_POLL_SECONDS = 5.0
 LOOKBACK = 4
 
 
@@ -150,7 +152,9 @@ def compare(
             raise ValueError("Invalid sampling observations, timestamps or addressed registers.")
         if (
             last_end is not None and start - last_end > 2.5 and index not in poll_gaps
-        ) or stop - start > 2.5:
+        ) or stop - start > (
+            STAMPED_POLL_SECONDS if device_frames is not None else HOST_POLL_SECONDS
+        ):
             mistakes["observation_interruption"] += 1
         last_end = stop
         phase = countdown(row["clock"])

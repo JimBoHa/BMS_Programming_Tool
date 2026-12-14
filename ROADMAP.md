@@ -10,6 +10,10 @@ can distinguish an early reading of the previous average from a persistent
 calculation error. It requires independent coverage of the full clock cycle
 after the controller has had time to publish its result.
 
+[Controller-timed observations](docs/native-inline-monitor.md#reviewing-slower-controller-replies)
+allow five seconds for a routed reply when the controller's own timestamps
+confirm a short measurement. Pauses between polls still require evidence.
+
 The [grouped schedule and mode check](docs/native-inline-monitor.md#checking-the-schedule-and-mode-after-restart)
 reads the priorities selected during transfer on both the observation
 and connected valve programs. It distinguishes a missing command from its

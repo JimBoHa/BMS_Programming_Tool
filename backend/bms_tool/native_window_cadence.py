@@ -12,7 +12,10 @@ PAUSE = 0.15
 class Cadence:
     """Bound the start of the first elapsed second with every clock bracket."""
 
-    def __init__(self):
+    def __init__(self, *, controller_time=False):
+        self.poll_limit = (
+            retained.STAMPED_POLL_SECONDS if controller_time else retained.HOST_POLL_SECONDS
+        )
         self.lower = -math.inf
         self.upper = math.inf
         self.previous = None
@@ -30,7 +33,7 @@ class Cadence:
         if (
             not 0 <= start <= stop < math.inf
             or start >= retained.MAX_SECONDS
-            or stop - start > 2.5
+            or stop - start > self.poll_limit
             or (
                 self.stop is not None
                 and not 0 <= start - self.stop <= (reads.MAX_GAP if recovered else 2.5)
@@ -106,7 +109,7 @@ class Cadence:
         return max(PAUSE, aim + math.ceil(self.stop + PAUSE - aim) - self.stop)
 
 
-def validate(calibration, observations, *, missed=None):
+def validate(calibration, observations, *, missed=None, controller_time=False):
     """Check the complete acquisition timescale again on journal replay."""
     if (
         not isinstance(calibration, list)
@@ -116,7 +119,7 @@ def validate(calibration, observations, *, missed=None):
     ):
         raise ValueError("Invalid aligned sampling count.")
     gaps = reads.gaps(calibration + observations, missed, retained.MAX_REQUESTS)
-    plan = Cadence()
+    plan = Cadence(controller_time=controller_time)
     for i, row in enumerate(calibration):
         if set(row) != {"requested", "received", "clock", "closing_clock"}:
             raise ValueError("Only clock observations are valid during alignment.")
