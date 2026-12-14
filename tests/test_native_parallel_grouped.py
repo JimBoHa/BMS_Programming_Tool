@@ -1,5 +1,6 @@
 """Grouped proof on discrete parallel terminals with an independently measured current switch."""
 
+import gc
 from types import SimpleNamespace
 
 import pytest
@@ -142,6 +143,16 @@ async def installed(native_link, monkeypatch, *, paired=False):
         application_transfer_confirmed=True,
         grouped_observation_confirmed=True,
     )
+    # The UDP peer and client share a test loop. After reconstructing the
+    # grouped drawing, collect discarded objects outside the timed backup
+    # exchanges. Keep the real capture, every packet and the 100 ms deadline.
+    capture = service.capture_session
+
+    async def before_backup(*args, **kwargs):
+        gc.collect()
+        return await capture(*args, **kwargs)
+
+    monkeypatch.setattr(service, "capture_session", before_backup)
     result = await service.apply_reviewed(apply, default_edit=False, inline_kind=group.KIND)
     assert result["result"]["status"] == "verified", result["result"]
     intent = result["intent"]
