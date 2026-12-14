@@ -13,6 +13,7 @@ import zlib
 from bacpypes3.pdu import PDUData
 from bacpypes3.primitivedata import (
     Boolean,
+    CharacterString,
     ClosingTag,
     Enumerated,
     Integer,
@@ -25,8 +26,10 @@ from bacpypes3.primitivedata import (
     Unsigned,
 )
 
+from .moi_application import _atomic
 from .moi_identity import MoiIdentity, sha
 from .mstp import header_crc
+from .saved_output_restore import output_restore_pair
 
 # Native storage types, independent of product code and expansion count.
 STORAGE = {
@@ -68,6 +71,43 @@ def _inline(data, datatype):
     return _encode([*tags[1:-1], ClosingTag(2)])
 
 
+def _superseded_description(app, record, row, following, *, supported_classes=(526,)):
+    """Recognize an inactive description immediately preceding its active copy."""
+    oid = int.from_bytes(row[2:6], "big")
+    instance = oid & 4194303
+    native_class = int.from_bytes(row[10:12], "big")
+    size = int.from_bytes(following[:2], "big")
+    if (
+        (app.reader.scalar(app.root, 4128), app.reader.scalar(app.root, 4129)) != (62, 62)
+        or int.from_bytes(row[6:8], "big") != 28
+        or row[9] != 7
+        or oid >> 22 != 2
+        or record is None
+        or native_class not in supported_classes
+        or record["class_id"] != native_class
+        or app.reader.scalar(record, 75) != f"analog-value,{instance}"
+        or not 14 <= size <= len(following)
+        or following[2:8] != row[2:8]
+        or following[8] != 0x4F
+        or following[9:12] != row[9:12]
+    ):
+        raise ValueError("Unqualified inactive inline description or missing active partner.")
+    for entry in (row, following[:size]):
+        tags = TagList.decode(PDUData(_inline(bytes(entry[12:-2]), 7)[:-1]))
+        if len(tags) != 1:
+            raise ValueError("A paired inline description requires exactly one character string.")
+        _atomic(tags[0], CharacterString)
+    return {
+        "class": native_class,
+        "instance": instance,
+        "property": 28,
+        "role": "superseded-inline-description",
+        "directory_sha256": sha(row),
+        "active_value_sha256": sha(_inline(bytes(following[12 : size - 2]), 7)),
+        "policy": "Original backup retains this record. The following active description supplies the application value.",
+    }
+
+
 class ParameterApplication:
     def __init__(self, archive, static, dynamic):
         self.application = app = MoiIdentity(archive)
@@ -83,6 +123,7 @@ class ParameterApplication:
             objects[oid] = record
         self.replacements, self.insertions, self.parameters = {}, {}, []
         self.retained_runtime_parameters = []
+        active_masks = {}
         used, selectors, resolved_selectors, offset = {}, {}, set(), 0
         while offset < len(static):
             length = int.from_bytes(static[offset : offset + 2], "big")
@@ -98,8 +139,33 @@ class ParameterApplication:
             repeated_unsaved = flags == 0x27 and selectors.get(selector) == (0x27, cid)
             if cid > 1023 or (selector in selectors and not repeated_unsaved):
                 raise ValueError("Static parameter selector is invalid or duplicated.")
-            selectors[selector] = (flags, cid)
             record = objects.get((cid << 22) | (oid & 4194303))
+            if flags == 0x0F:
+                if (cid, pid, datatype) == (251, 721, 8):
+                    _, active = output_restore_pair(archive, static, offset)
+                    # One native BitString, zero unused bits, followed by the property close.
+                    value = bytes([0x83, 0]) + active + bytes([0x2F])
+                    active_masks[offset + length] = value
+                    receipt = {
+                        "class": cid,
+                        "instance": oid & 4194303,
+                        "property": pid,
+                        "role": "superseded-output-restore-mask",
+                        "directory_sha256": sha(row),
+                        "active_value_sha256": sha(value),
+                    }
+                else:
+                    receipt = _superseded_description(
+                        app,
+                        record,
+                        row,
+                        memoryview(static)[offset + length :],
+                        supported_classes=(526, 527),
+                    )
+                self.retained_runtime_parameters.append(receipt)
+                offset += length
+                continue
+            selectors[selector] = (flags, cid)
             # A directory may retain the root's logical reference identity
             # (for example 8-1) while the native root header uses its assigned
             # BACnet Device instance. Resolve only the exact declared reference
@@ -163,7 +229,10 @@ class ParameterApplication:
                     number = int.from_bytes(payload, "big", signed=kind is Integer)
                     value = _encode([*kind(number).encode(), ClosingTag(2)])
             elif flags == 0x4F:
-                value = _inline(row[12:-2], datatype)
+                if offset in active_masks:
+                    value = active_masks.pop(offset)
+                else:
+                    value = _inline(row[12:-2], datatype)
             else:
                 raise ValueError("Unsupported saved parameter storage flags.")
             # Binary Change_Of_State_Time is a read-only runtime timestamp.

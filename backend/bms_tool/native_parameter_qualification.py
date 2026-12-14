@@ -1,9 +1,11 @@
 """Field transfers need an application type, not merely a valid PSS storage type."""
 
+import math
+
 from bacpypes3.pdu import PDUData
 from bacpypes3.primitivedata import ObjectIdentifier, TagClass, TagList
 
-from .moi_identity import MoiIdentity
+from .moi_identity import MoiIdentity, sha
 
 PROFILE = "native-omitted-application-field-types/1"
 # Native format-family attributes, independently qualified against their
@@ -55,12 +57,22 @@ def qualify_parameter_additions(application, parameter_merge):
     added = [row for row in parameter_merge["changed_parameters"] if row.get("added")]
     if not added:
         return {"profile": PROFILE, "qualified_fields": 0, "model_inventory_used": False}
+    paired = {
+        (r["class"], r["instance"], r["property"]): r
+        for r in parameter_merge.get("retained_runtime_parameters", [])
+        if r.get("active_value_sha256")
+    }
     app = MoiIdentity(application)
     objects = {
         int.from_bytes(app.data[r["offset"] + 6 : r["offset"] + 10], "big"): r for r in app.records
     }
     if len(objects) != len(app.records):
         raise ValueError("Ambiguous native objects prevent omitted-field type qualification.")
+    changed_state_definitions = {
+        (row["class"], row["instance"])
+        for row in parameter_merge["changed_parameters"]
+        if row["property"] in (74, 75, 931)
+    }
     for field in added:
         cid, instance, pid = field["class"], field["instance"], field["property"]
         record = objects.get(cid << 22 | instance)
@@ -70,6 +82,44 @@ def qualify_parameter_additions(application, parameter_merge):
         versions = app.summary()["format_versions"]
         version = (versions["acs"], versions["dmcs"])
         expected = RELEASE_FIELD_TYPES.get(version, {}).get((cid, pid), expected)
+        if versions == {"acs": 62, "dmcs": 62} and (cid, pid) in {
+            (241, 65),  # Analog Output Max Pres Value
+            (241, 69),  # Analog Output Min Pres Value
+            (241, 3930),  # Analog Output Use COV Min Send Time
+            (251, 104),  # Position Adjust Output Relinquish Default
+            (628, 3930),  # Analog Input Use COV Min Send Time
+        }:
+            declared = app.reader.scalar(record, 75)
+            input_object = cid == 628
+            if (
+                not isinstance(declared, str)
+                or (record["properties"].get(75, {}).get("scalar") or {}).get("datatype")
+                != "ObjectIdentifier"
+                or int(ObjectIdentifier(declared)[0]) != (0 if input_object else 1)
+            ):
+                label = "Analog Input" if input_object else "Analog Output"
+                raise ValueError(f"The saved configuration has no declared native {label}.")
+            value = app.reader.scalar(record, pid)
+            if pid in (65, 69, 104):
+                if type(value) is not float or not math.isfinite(value):
+                    raise ValueError(
+                        "Saved output limit or default must be a finite application Real."
+                    )
+                expected = 4
+            else:
+                if type(value) is not bool:
+                    raise ValueError("Saved COV timing selection must be a Boolean.")
+                expected = 1
+        if record is app.root and (cid, pid) == (194, 58) and versions == {"acs": 62, "dmcs": 62}:
+            if any(
+                (row["class"], row["instance"]) == (cid, instance)
+                and row["property"] in (75, 4128, 4129)
+                for row in parameter_merge["changed_parameters"]
+            ):
+                raise ValueError("A changed Device identity or format cannot qualify its Location.")
+            if not isinstance(app.reader.scalar(record, pid), str):
+                raise ValueError("Saved Device Location must be one application CharacterString.")
+            expected = 7
         if version in ANALOG_DEFAULT_FORMATS:
             expected = ANALOG_DEFAULT_TYPES.get((cid, pid), expected)
         if (cid, pid) == (251, 978) and app.summary()["format_versions"] == {"acs": 60, "dmcs": 60}:
@@ -91,12 +141,61 @@ def qualify_parameter_additions(application, parameter_merge):
             declared = app.reader.scalar(record, 75)
             if isinstance(declared, str) and int(ObjectIdentifier(declared)[0]) in (3, 4, 5):
                 expected = 2
+        if (cid, pid) in {(141, 104), (529, 3113)} and versions == {"acs": 62, "dmcs": 62}:
+            # These multistate defaults select their enum from the native object's
+            # Number of States and Enum Set. Only the four-state occupancy set
+            # has been qualified for reconstruction under this release.
+            props = record["properties"]
+            oid = app.reader.scalar(record, 75)
+            if (
+                (cid, instance) in changed_state_definitions
+                or not isinstance(oid, str)
+                or (props.get(75, {}).get("scalar") or {}).get("datatype") != "ObjectIdentifier"
+                or int(ObjectIdentifier(oid)[0]) != 19
+                or props.get(74, {}).get("scalar") != {"datatype": "Unsigned", "value": 4}
+                or props.get(931, {}).get("scalar") != {"datatype": "Enumerated", "value": 345}
+            ):
+                raise ValueError("Unqualified native multistate default definition.")
+            value = app.reader.scalar(record, pid)
+            if type(value) is not int or value not in range(4):
+                raise ValueError("Saved multistate occupancy default is outside its enumeration.")
+            expected = 9  # BACnet application Enumerated
+        history = paired.get((cid, instance, pid))
+        if (cid, pid) == (528, 28) and versions == {"acs": 62, "dmcs": 62}:
+            if any(
+                (r["class"], r["instance"]) == (app.root["class_id"], app.instance)
+                and r["property"] in (4128, 4129)
+                for r in parameter_merge["changed_parameters"]
+            ):
+                raise ValueError(
+                    "A saved format change cannot qualify a Multi-state Value description."
+                )
+            oid = record["properties"].get(75, {}).get("scalar") or {}
+            if (
+                oid.get("datatype") != "ObjectIdentifier"
+                or oid.get("value") != f"multi-state-value,{instance}"
+            ):
+                raise ValueError("Saved description has no matching Multi-state Value.")
+            if not isinstance(app.reader.scalar(record, pid), str):
+                raise ValueError(
+                    "A saved Multi-state Value description must be a character string."
+                )
+            expected = 7
+        if history and versions == {"acs": 62, "dmcs": 62}:
+            if (cid, pid) in {(526, 28), (527, 28)} and history[
+                "role"
+            ] == "superseded-inline-description":
+                expected = 7
+            if (cid, pid) == (251, 721) and history["role"] == "superseded-output-restore-mask":
+                expected = 8
         if expected is None:
             raise ValueError(
                 f"Unqualified omitted application property {cid}:{pid}. Its storage type alone does not establish a transferable application type. Original files are retained."
             )
         prop = record["properties"][pid]
         raw = app.data[prop["value_start_offset"] : prop["value_end_offset"]]
+        if history and sha(raw) != history["active_value_sha256"]:
+            raise ValueError("Reconstructed value differs from the verified active saved record.")
         if raw[-1:] != b"\x2f":
             raise ValueError("Omitted application property has an unclosed value.")
         tags = list(TagList.decode(PDUData(raw[:-1])))

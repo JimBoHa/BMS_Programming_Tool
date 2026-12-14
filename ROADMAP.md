@@ -300,6 +300,10 @@ an explicit export/import workflow; this does not complete wider scheduling.
 [Omitted-field datatype qualification](docs/native-omitted-field-qualification.md)
 now guards fields newly materialized by native transfers. Unknown or mismatched
 application types retain their original snapshots and block transfer review.
+[Parallel draft setting retention](docs/native-omitted-field-qualification.md#retaining-settings-in-a-parallel-reheat-draft)
+checks paired descriptions and output restore masks together with saved
+location and typed configuration fields. Both drawing variants preserve
+the active values. Export requires a new review after a directory change.
 [Backup failure diagnostics](docs/native-backup-failures.md) retain both a failed
 File read and unconfirmed cleanup without retrying either operation.
 [Legacy actuator state verification](docs/native-legacy-actuator-state.md)
