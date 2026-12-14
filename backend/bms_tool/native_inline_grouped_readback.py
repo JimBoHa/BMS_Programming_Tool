@@ -2,13 +2,14 @@
 
 import asyncio
 import math
+import struct
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Literal
 
-from pydantic import Field, StrictBool
+from pydantic import ConfigDict, Field, StrictBool, field_validator
 
 from . import native_inline_activation as signals
 from . import native_inline_grouped as grouped
@@ -22,6 +23,7 @@ from . import native_window_registers as registers
 from . import native_window_stamps as stamps
 from .application_store import checked, utc
 from .device_details import DeviceDetailsRequest
+from .models import StrictModel
 from .moi_identity import MoiIdentity, seal
 from .native_discharge_response import STANDARD, response_for
 from .native_snapshot_restore import Identifier
@@ -277,10 +279,44 @@ def fan_sample(row, fan, errors):
         fan["idle"] += 1
 
 
+class ExpectedValveSettings(StrictModel):
+    """Two explicit comparison values. This model is never used to issue commands."""
+
+    model_config = ConfigDict(frozen=True, revalidate_instances="always")
+    lockout_cfm: float = Field(strict=True, gt=0)
+    max_da_t_f: float = Field(strict=True, gt=0)
+
+    @field_validator("lockout_cfm", "max_da_t_f")
+    @classmethod
+    def as_real(cls, value):
+        # Both settings are BACnet REALs. Do not accept a tolerance band that
+        # could mask a change to either setpoint during a recording.
+        try:
+            stored = struct.unpack(">f", struct.pack(">f", value))[0]
+        except (OverflowError, struct.error) as exc:
+            raise ValueError("Expected a positive finite BACnet REAL.") from exc
+        if not math.isfinite(stored) or stored <= 0:
+            raise ValueError("Expected a positive finite BACnet REAL.")
+        return stored
+
+
 def compare_control(
-    rows, selectors, *, missed=None, connected=False, routed=False, response=STANDARD
+    rows,
+    selectors,
+    *,
+    missed=None,
+    connected=False,
+    routed=False,
+    response=STANDARD,
+    expected_settings=None,
 ):
     """Check each stable controller observation against instantaneous protection limits."""
+    lockout, limit = 30.0, 125.0
+    if expected_settings is not None:
+        if not connected or not isinstance(expected_settings, ExpectedValveSettings):
+            raise ValueError("Expected settings require a connected valve observation.")
+        settings = ExpectedValveSettings.model_validate(expected_settings)
+        lockout, limit = settings.lockout_cfm, settings.max_da_t_f
     errors = Counter()
     extended = connected or routed
     stable = 0
@@ -336,7 +372,12 @@ def compare_control(
             upper = min(upper, end - elapsed)
         if lower >= upper:
             errors["clock_disagreement"] += 1
-        if not same_countdown(row, connected=extended):
+        paired = same_countdown(row, connected=extended)
+        if (paired or expected_settings is not None) and (
+            row["threshold"] != lockout or row["limit"] != limit
+        ):
+            errors["tuning_changed"] += 1
+        if not paired:
             # A transition during transmission can conceal a recovery.
             reset_required = False
             waiting_since = None
@@ -348,8 +389,6 @@ def compare_control(
         mean = row["mean"]
         headroom = row["limit"] - row["duct"]
         cap = response.cap(headroom)
-        if row["threshold"] != 30 or row["limit"] != 125:
-            errors["tuning_changed"] += 1
         if (
             row["count"] != (30 if row["ready"] else 0)
             or mean < 0

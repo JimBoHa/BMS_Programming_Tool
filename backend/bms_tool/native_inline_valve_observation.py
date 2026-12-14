@@ -1,5 +1,7 @@
 """Compare running valve commands with the connected inline limiter. No commands or transfers."""
 
+from functools import partial
+
 from pydantic import Field, StrictBool
 
 from . import native_inline_grouped_readback as readback
@@ -23,6 +25,7 @@ PERMISSIONS = {"heat_enable", "flow_proof", "temperature_proof"}
 class ValveObservation(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
+    expected_settings: readback.ExpectedValveSettings | None = None
     include_permission_inputs: StrictBool = False
     include_network_inputs: StrictBool = False
 
@@ -187,13 +190,18 @@ def discharge_observation(rows):
     }
 
 
-def compare(rows, selectors, missed, *, response=STANDARD):
+def compare(rows, selectors, missed, *, response=STANDARD, expected_settings=None):
     """Separate loop demand, limiter output and the output object's present value."""
     permissions = PERMISSIONS.intersection(selectors)
     if permissions and permissions != PERMISSIONS:
         raise ValueError("The complete set of heating permission inputs is required.")
     protection = readback.compare_control(
-        rows, selectors, missed=missed, connected=True, response=response
+        rows,
+        selectors,
+        missed=missed,
+        connected=True,
+        response=response,
+        expected_settings=expected_settings,
     )
     gaps = reads.gaps(rows, missed, 160)
     settled = []
@@ -233,6 +241,11 @@ def compare(rows, selectors, missed, *, response=STANDARD):
     return {
         "status": status,
         "protection": protection,
+        **(
+            {"expected_settings": expected_settings.model_dump()}
+            if expected_settings is not None
+            else {}
+        ),
         "discharge_observation": discharge_observation(rows),
         **({"permissions": checks} if checks else {}),
         "settled_reads": len(settled),
@@ -283,6 +296,8 @@ async def observe(native, options):
             native.phase("observe-running-heating-command")
             started = utc()
             assess = readback.assessment(intent["compilation"], compare)
+            if options.expected_settings is not None:
+                assess = partial(assess, expected_settings=options.expected_settings)
             rows = await readback.control_trace(
                 native, session, selection, missed=missed, assess=assess
             )

@@ -33,6 +33,10 @@ unconfirmed transitions and leaves physical movement for field testing.
 The opening and closing station checks share a bounded allowance for
 unanswered property reads, including units and quality checks on the I/O.
 
+[Adjusted limit checks](docs/native-inline-monitor.md#checking-an-adjusted-airflow-threshold-or-discharge-limit)
+compare an installed valve against an explicit pair of operating settings.
+The observer records both values and flags changes without issuing commands.
+
 Native reheat drafts preserve an existing zone setpoint description and
 label the two new tuning points separately.
 

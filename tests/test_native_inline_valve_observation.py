@@ -80,6 +80,151 @@ def test_both_protections_active_cannot_isolate_either_cause():
     assert proof["combined_lockout"] > 0
 
 
+def adjusted_control():
+    rows, keys = permission_commands()
+    for row in rows:
+        row.update(threshold=40.0, limit=120.0, duct=row["duct"] - 5)
+    settings = running.readback.ExpectedValveSettings(lockout_cfm=40, max_da_t_f=120)
+    return rows, keys, settings
+
+
+def test_adjusted_comparison_requires_both_expected_values():
+    rows, keys, settings = adjusted_control()
+    before = deepcopy(rows)
+    original = running.compare(rows, keys, [])
+    assert original["status"] == "mismatch"
+    assert original["protection"]["errors"] == {"tuning_changed": len(rows)}
+    assert "expected_settings" not in original
+    declared = running.compare(rows, keys, [], expected_settings=settings)
+    assert declared["status"] == "matched"
+    assert declared["protection"]["taper_reads"] > 0
+    assert declared["permissions"]["flow_lockout"] > 0
+    assert declared["permissions"]["temperature_lockout"] > 0
+    assert declared["expected_settings"] == {"lockout_cfm": 40, "max_da_t_f": 120}
+    assert not declared["physical_position_verified"] and rows == before
+    assert (
+        running.compare(rows[:16], keys, [], expected_settings=settings)["status"] == "inconclusive"
+    )
+
+
+@pytest.mark.parametrize("key,value", [("limit", 119.5), ("threshold", 39.75)])
+@pytest.mark.parametrize("transition", [True, False])
+def test_detect_single_setting_change_during_recording(key, value, transition):
+    rows, keys, settings = adjusted_control()
+    row = rows[43]
+    row[key] = value
+    if transition:
+        row["closing_clock"] -= 1
+    result = running.compare(rows, keys, [], expected_settings=settings)
+    assert result["status"] == "mismatch"
+    assert result["protection"]["errors"]["tuning_changed"] == 1
+
+
+@pytest.mark.parametrize("field", ["lockout_cfm", "max_da_t_f"])
+@pytest.mark.parametrize("value", [True, "90", 0, -5, float("nan"), float("inf"), 1e-80, 1e120])
+def test_adjusted_values_must_be_positive_finite_reals(field, value):
+    with pytest.raises(ValueError):
+        running.readback.ExpectedValveSettings.model_validate(
+            {"lockout_cfm": 35, "max_da_t_f": 121, field: value}
+        )
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        {},
+        {"lockout_cfm": 35},
+        {"max_da_t_f": 121},
+        {"lockout_cfm": 35, "max_da_t_f": 121, "allow_drift": True},
+    ],
+)
+def test_no_partial_pairs_or_tolerance_flags(pair):
+    with pytest.raises(ValueError):
+        running.readback.ExpectedValveSettings.model_validate(pair)
+
+
+def test_compare_fractional_settings_at_their_wire_precision():
+    import struct
+
+    rows, keys, _ = adjusted_control()
+    settings = running.readback.ExpectedValveSettings(lockout_cfm=39.9, max_da_t_f=120)
+    real = struct.unpack(">f", struct.pack(">f", 39.9))[0]
+    for row in rows:
+        row["threshold"] = real
+    result = running.compare(rows, keys, [], expected_settings=settings)
+    assert result["status"] == "matched" and result["expected_settings"]["lockout_cfm"] == real
+    rows[-1]["threshold"] = struct.unpack(">f", struct.pack(">f", 39.900005))[0]
+    assert running.compare(rows, keys, [], expected_settings=settings)["status"] == "mismatch"
+
+
+def test_explicit_settings_never_apply_to_an_unconnected_proposal():
+    rows, keys, settings = adjusted_control()
+    with pytest.raises(ValueError, match="connected valve"):
+        running.readback.compare_control(rows, keys, expected_settings=settings)
+    with pytest.raises(ValueError, match="connected valve"):
+        running.compare(rows, keys, [], expected_settings=settings.model_dump())
+
+
+def test_tuned_recording_keeps_command_and_permission_checks():
+    rows, keys, settings = adjusted_control()
+    rows[70].update(actual_valve=95, proposed_valve=95)
+    rows[-1].update(temperature_proof=True, permit=True)
+    result = running.compare(rows, keys, [], expected_settings=settings)
+    assert result["status"] == "mismatch"
+    assert result["protection"]["errors"]["above_allowed"] > 0
+    assert result["protection"]["errors"]["unsafe_permission"] > 0
+    assert result["permissions"]["inconsistent_reads"] == [len(rows) - 1]
+
+
+@pytest.mark.parametrize(
+    "command,current", [(True, False), (False, True), (False, False), (True, True)]
+)
+def test_adjusted_settings_keep_independent_fan_proof(command, current):
+    from .test_native_parallel_connection import trace
+
+    rows, keys = trace(command, current)
+    settings = running.readback.ExpectedValveSettings(lockout_cfm=36, max_da_t_f=120)
+    for row in rows:
+        row.update(threshold=36, limit=120, duct=row["duct"] - 5)
+    result = running.compare(rows, keys, [], expected_settings=settings)
+    assert result["status"] == "matched"
+    assert result["protection"]["fan"]["disagreement"] == (len(rows) if command != current else 0)
+    if command != current:
+        assert result["permissions"]["flow_lockout"] > 0
+
+
+@pytest.mark.parametrize("low_gain", [True, False])
+def test_adjusted_observation_respects_the_compiled_response(low_gain):
+    from bms_tool.native_discharge_response import EARLY, LOW_GAIN
+
+    response = LOW_GAIN if low_gain else EARLY
+    rows, keys, settings = adjusted_control()
+    for r in rows:
+        elapsed = int(r["requested"]) - 11
+        cap = (0.8 if low_gain else 2.5) * (120 - r["duct"])
+        value = min(max(0, elapsed / 8), max(0, cap)) if r["permit"] else 0
+        r.update(proposed_valve=value, actual_valve=value)
+    assess = running.readback.assessment(response.fields(), running.compare)
+    report = assess(rows, keys, [], expected_settings=settings)
+    assert report["status"] == "matched"
+    assert report["discharge_observation"]["status"] == "above-limit"
+    assert report["discharge_observation"]["maximum_excess_f"] == 1
+    rows[71].update(duct=119.75, proposed_valve=2, actual_valve=2)
+    assert assess(rows, keys, [], expected_settings=settings)["protection"]["errors"][
+        "above_allowed"
+    ]
+
+
+def test_expected_settings_are_absent_from_transfer_and_proposal_models():
+    for schema in (
+        running.readback.GroupedReadback,
+        running.valve.ValveReview,
+        running.valve.ValveApply,
+    ):
+        assert "expected_settings" not in schema.model_fields
+        assert schema.model_config["extra"] == "forbid"
+
+
 def routed_commands(duration=1.25):
     rows = []
     for index in range(48):
