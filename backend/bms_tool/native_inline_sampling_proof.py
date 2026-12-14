@@ -146,6 +146,63 @@ def checked_capture(storage, key, identity, target):
     return backup, files
 
 
+def returned_configuration(restored, current):
+    """Compare a verified return with the later capture, never with a pending write.
+
+    A flow primitive can first persist its calculated zero offset after startup.
+    Recognize only a single appended Real and its complete directory entry.
+    Keep the existing application, directory and value prefixes byte-exact.
+    """
+    directory = current[11]
+    if not (
+        current[3] == restored[3]
+        and len(directory) == len(restored[11]) + 16
+        and directory.startswith(restored[11])
+        and len(current[12]) == len(restored[12]) + 5
+        and current[12].startswith(restored[12])
+    ):
+        restore.fresh_current(restored, current)
+        return None
+
+    row = directory[-16:]
+    oid = int.from_bytes(row[2:6], "big")
+    instance = oid & 4194303
+    if (
+        int.from_bytes(row[:2], "big") != len(row)
+        or oid >> 22 != 570
+        or int.from_bytes(row[6:8], "big") != 3506
+        or row[8:10] != b"\x6f\x04"
+        or int.from_bytes(row[10:12], "big") != 570
+        or int.from_bytes(row[12:14], "big") != len(restored[12])
+    ):
+        raise ValueError("Unexpected saved entry after the verified application return.")
+
+    # Parse both complete directories. This checks selectors, bounds, checksum,
+    # native property types and the finite saved value before inspecting it.
+    _, before, prior, _, _ = restore.merged(restored)
+    _, after, latest, _, _ = restore.merged(current)
+    selector = {"class": 570, "instance": instance, "property": 3506}
+    if (
+        len(latest.parameters) != len(prior.parameters) + 1
+        or latest.parameters[:-1] != prior.parameters
+        or not selector.items() <= latest.parameters[-1].items()
+        or latest.parameters[-1].get("added")
+        or application_shape(before) != application_shape(after)
+    ):
+        raise ValueError("The saved offset does not match the original flow primitive.")
+    values = []
+    for app in (before, after):
+        record = restore.records(app).get(oid)
+        if (
+            record is None
+            or app.reader.scalar(record, 75) != f"570,{instance}"
+            or 3506 not in record["properties"]
+        ):
+            raise ValueError("The calculated offset needs an existing local flow primitive.")
+        values.append(app.reader.scalar(record, 3506))
+    return {**selector, "previous": values[0], "current": values[1]}
+
+
 def recovered(native, target, identity, files, trials, station, options):
     """Recheck one output-free installation and its exact verified return."""
     from . import native_inline_grouped as grouped
@@ -203,9 +260,10 @@ def recovered(native, target, identity, files, trials, station, options):
     ):
         raise ValueError("The prior observation or its recovery failed independent readback.")
     restore.fresh_current(installed, before_return)
-    restore.fresh_current(restored, current_files)
+    offset = returned_configuration(restored, current_files)
     restore.fresh_current(current_files, files)
     return {
+        **({"saved_flow_offset": offset} if offset else {}),
         "monitor_receipt": intent["id"],
         "recovery_receipt": undo["id"],
         "observation_intent_sha256": intent["evidence_sha256"],

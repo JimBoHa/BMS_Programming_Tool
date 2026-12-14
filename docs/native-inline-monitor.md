@@ -676,7 +676,14 @@ from the old observation remains a failed proposal. The new drawing needs its
 own live comparison and a separate review before connecting a valve.
 
 The historical comparison allows the flow module's calculated autocalibration
-offset to vary. Every new review and its fresh backup must still agree.
+offset to vary. A controller can first save this value between a verified return
+and the next capture. Studio accepts one newly appended, checksummed Real for an
+existing flow primitive if the application and all previously stored entries are
+byte-identical. The recovery evidence records the previous and current offsets.
+Review the new capture and its current offset. A change between this review and
+the pre-transfer check still stops the operation. This check never writes a
+sensor calibration.
+
 The controller must have room for the entire drawing, including each port.
 The review rejects projected identifier use above 85% and an increase in
 expanded file bytes that equals or exceeds reported free object memory.
