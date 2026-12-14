@@ -64,6 +64,7 @@ BACKEND = [
     "native_parallel_observation",
     "native_parallel_totals",
     "native_parallel_cycle_copy",
+    "native_parallel_history",
     "native_parallel_grouped",
     "native_parallel_connection",
     "native_root_layout_62",
@@ -84,7 +85,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1180
+BACKEND_CASES = 1194
 BROWSER_CASES = 544
 PREFILL_CASES = 6
 

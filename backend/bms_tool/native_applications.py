@@ -24,6 +24,7 @@ from . import native_inline_monitor_transfer as inline_monitor
 from . import native_inline_shadow as inline_shadow
 from . import native_inline_valve_observation as valve_observation
 from . import native_parallel_cycle_copy as fan_copy
+from . import native_parallel_history as fan_history
 from . import native_parallel_totals as fan_totals
 from . import native_preflight_reads as preflight
 from . import native_window_observation as window_observation
@@ -1747,6 +1748,12 @@ class NativeApplications(
                 result["runtime_calibration"] = await read_runtime_calibration(
                     files[3], self.files.exchange, session
                 )
+                if (snapshot_restore or inline_operation is inline_monitor) and (
+                    "fan_history" in intent["compilation"]
+                ):
+                    result["fan_history_readback"] = await fan_history.confirm(
+                        self, session, intent["compilation"]["fan_history"]
+                    )
                 if (
                     inline_operation is inline_monitor
                     and intent["compilation"].get("root_layout_version") == 2
@@ -1995,6 +2002,11 @@ class NativeApplications(
             validate_terminal_recovery_plan(plan["body"], plan["options"])
             validate_encoded_analog_recovery_plan(plan["body"], plan["options"])
             validate_binary_terminal_recovery_plan(plan["body"], plan["options"])
+        history_required = (snapshot_restore or inline_operation is inline_monitor) and (
+            "fan_history" in plan["body"]["compilation"]
+        )
+        if getattr(request, "fan_history_confirmed", False) is not history_required:
+            raise ValueError("Confirm the exact fan history selection in this review.")
         if (
             not request.application_transfer_confirmed
             or (
@@ -2234,6 +2246,14 @@ class NativeApplications(
                         await self.input_live_guard(session, options, compilation, files)
                     if inline_edit:
                         await inline_heat.live_review(self, session, options, actual, compilation)
+                    if history_required:
+                        if sha(output) != body["payload_sha256"] or (
+                            compilation.get("fan_history") != body["compilation"]["fan_history"]
+                        ):
+                            raise ValueError("The paired fan history changed before transfer.")
+                        checked = await fan_history.confirm(
+                            self, session, compilation["fan_history"]
+                        )
                     # A concurrent import can use the space observed before the fresh backup.
                     self.storage.require_capture_capacity()
                     # Durable payload and original backup exist before the first restore request.
@@ -2305,6 +2325,11 @@ class NativeApplications(
                             "operation_id": request.operation_id,
                             "review_sha256": request.review_sha256,
                             "review_capture_id": body["capture_id"],
+                            **(
+                                {"fan_history_confirmed": True, "fan_history_preflight": checked}
+                                if history_required
+                                else {}
+                            ),
                             "backup_id": backup["id"],
                             "payload_sha256": sha(output),
                             "native_payload_sha256": sha(MoiIdentity(output).data),

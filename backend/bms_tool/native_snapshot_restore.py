@@ -427,7 +427,7 @@ def require_restore_source(report):
         raise ValueError(FACTORY_SOURCE_SCOPE)
 
 
-def compile_restore(storage, desired_request, current_request, fresh_files):
+def compile_restore(storage, desired_request, current_request, fresh_files, *, fan_return=None):
     """Reconstruct desired bytes and independently guard the reviewed current state."""
     output, desired = source(storage, desired_request)
     require_restore_source(desired)
@@ -454,7 +454,15 @@ def compile_restore(storage, desired_request, current_request, fresh_files):
     ):
         raise ValueError("The reviewed current application already matches this retained image.")
     reviewed_guard, prewrite_guard = fresh_current(reviewed_files, fresh_files)
+    fan = {}
+    if fan_return is not None:
+        from .native_parallel_history import return_image
+
+        monitor_id, measured = fan_return
+        output, evidence = return_image(storage, desired, fresh_files, monitor_id, measured, output)
+        fan = {"fan_history": evidence, "fan_monitor_receipt_id": monitor_id}
     report = {
+        **fan,
         "profile": COMPILATION_PROFILE,
         "scope": SCOPE,
         "restore_source_evidence_sha256": desired["evidence_sha256"],
@@ -475,7 +483,17 @@ def _validate_evidence(body):
     desired = body["restore_source"]
     recorded_source(desired)
     c = body["compilation"]
-    if not isinstance(c, dict) or set(c) != {
+    if not isinstance(c, dict):
+        raise ValueError("Missing restore compilation.")
+    paired = "fan_history" in c
+    if paired:
+        from .native_parallel_history import restore_binding
+
+        TypeAdapter(Identifier).validate_python(c["fan_monitor_receipt_id"])
+        restore_binding(body, desired)
+    elif "fan_history_confirmed" in body or "fan_history_preflight" in body:
+        raise ValueError("Missing reviewed fan history.")
+    if set(c) != {
         "profile",
         "scope",
         "restore_source_evidence_sha256",
@@ -488,7 +506,7 @@ def _validate_evidence(body):
         "historical_saved_settings_restored",
         "non_application_runtime_restored",
         "compilation_sha256",
-    }:
+    } | ({"fan_history", "fan_monitor_receipt_id"} if paired else set()):
         raise ValueError("The recorded restore review compilation has an unknown shape.")
     BackupInspectionSource.model_validate(c["reviewed_current"])
     for value in (
@@ -545,8 +563,13 @@ def _validate_evidence(body):
         or c.get("compilation_sha256")
         != seal({k: v for k, v in c.items() if k != "compilation_sha256"})
         or c["restore_source_evidence_sha256"] != desired["evidence_sha256"]
-        or c["compiled_sha256"] != desired["compilation"]["compiled_sha256"]
-        or c["compiled_native_sha256"] != desired["compilation"]["compiled_native_sha256"]
+        or (
+            not paired
+            and (
+                c["compiled_sha256"] != desired["compilation"]["compiled_sha256"]
+                or c["compiled_native_sha256"] != desired["compilation"]["compiled_native_sha256"]
+            )
+        )
         or body.get("payload_sha256") != c["compiled_sha256"]
         or body.get("native_payload_sha256", c["compiled_native_sha256"])
         != c["compiled_native_sha256"]
@@ -595,14 +618,20 @@ def validate_evidence(body):
 
 def reconstruct(storage, body, fresh_files):
     validate_evidence(body)
+    review = body["compilation"]
+    fan_return = None
+    if "fan_history" in review:
+        fan_return = (review["fan_monitor_receipt_id"], review["fan_history"]["measurement"])
     output, desired, compilation = compile_restore(
         storage,
         body["restore_source"]["request"],
-        body["compilation"]["reviewed_current"],
+        review["reviewed_current"],
         fresh_files,
+        fan_return=fan_return,
     )
     if (
         desired != body["restore_source"]
+        or compilation.get("fan_history") != review.get("fan_history")
         or compilation["reviewed_current_guard"] != body["compilation"]["reviewed_current_guard"]
         or compilation["difference"] != body["compilation"]["difference"]
         or compilation["compiled_sha256"] != body["payload_sha256"]
@@ -655,7 +684,12 @@ def verify_restore(storage, intent, after):
     qualify_restore_counters(after, counters)
     return {
         "profile": "native-retained-application-restore-preservation/1",
-        "restored_application_matches_retained_source": True,
+        "restored_application_matches_retained_source": "fan_history" not in intent["compilation"],
+        **(
+            {"restored_with_measured_fan_history": True}
+            if "fan_history" in intent["compilation"]
+            else {}
+        ),
         "effective_saved_application_values_verified": True,
         "identity_unchanged": True,
         "restore_source_capture_id": intent["restore_source"]["request"]["restore_capture_id"],
