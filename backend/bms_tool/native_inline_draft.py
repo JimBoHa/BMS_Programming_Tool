@@ -316,7 +316,7 @@ def from_captures(native, options):
     return candidate, {**report, "review_sha256": digest}
 
 
-def local_draft(options):
+def _local_files(options):
     paths = (options.application, options.static, options.dynamic)
     if len({path.resolve() for path in paths}) != 3 or (
         options.prototype
@@ -327,12 +327,27 @@ def local_draft(options):
         }
     ):
         raise ValueError("Supply distinct application and saved-parameter files.")
-    files = {
+    return {
         n: _bounded(path, size)
         for n, path, size in zip(
             (3, 11, 12), paths, (MAX_SOURCE, 128 * 1024, 128 * 1024), strict=True
         )
     }
+
+
+def inspect_parallel_inputs(options):
+    from .native_parallel_inputs import inspect_inputs
+
+    return inspect_inputs(
+        _local_files(options),
+        variable_speed=options.variable_speed,
+        zone_state=options.zone_state,
+        master_instance=options.master_instance,
+    )
+
+
+def local_draft(options):
+    files = _local_files(options)
     prototype = _bounded(options.prototype, MAX_SOURCE) if options.prototype else None
 
     def compile_layout(layout):
