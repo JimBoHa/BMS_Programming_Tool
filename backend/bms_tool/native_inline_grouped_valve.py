@@ -12,6 +12,7 @@ from . import native_inline_grouped as grouped
 from . import native_inline_grouped_readback as readback
 from . import native_inline_monitor_transfer as monitor
 from . import native_inline_shadow as shadow
+from . import native_parallel_valve_history as measured
 from . import native_preflight_reads as preflight
 from . import native_snapshot_restore as restore
 from .application_preservation import runtime_parameter_changes
@@ -33,6 +34,7 @@ guard_network_commands = grouped.guard_network_commands
 
 
 class ValveReview(DeviceDetailsRequest):
+    fan_history_binding_sha256: restore.Hash | None = None
     parallel_fan: StrictBool = False
     local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
@@ -46,6 +48,7 @@ class ValveReview(DeviceDetailsRequest):
 
 
 class ValveApply(StrictModel):
+    fan_history_confirmed: StrictBool = False
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
     review_sha256: restore.Hash
@@ -55,6 +58,8 @@ class ValveApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if options.fan_history_binding_sha256 is None:
+        exclude.add("fan_history_binding_sha256")
     if not options.parallel_fan:
         exclude.add("parallel_fan")
     if options.local_unoccupied_module is None:
@@ -149,7 +154,7 @@ def drawing_changes(observed, controlled, graph):
     )
 
 
-def connect(files, observation, control, graph, *, parallel_proof=None):
+def connect(files, observation, control, graph, *, parallel_proof=None, measured_pair=None):
     """Use current saved values, never values copied back from the earlier drawing."""
     old, expected = MoiIdentity(observation), MoiIdentity(control)
     stored = MoiIdentity(files[3])
@@ -162,8 +167,31 @@ def connect(files, observation, control, graph, *, parallel_proof=None):
     if parallel_proof is not None:
         from .native_parallel_connection import drawing_changes as parallel_change
 
-        changed, extra, replacements = parallel_change(old, expected, graph, parallel_proof)
+        if measured_pair is not None:
+            from .native_parallel_cycle_copy import carry
+
+            unadjusted, binding = measured_pair
+            if (
+                sha(unadjusted) != binding["unadjusted_sha256"]
+                or sha(observation) != binding["result_sha256"]
+                or carry(unadjusted, binding["measurement"]["points"]) != observation
+            ):
+                raise ValueError("The fan observation does not reproduce its measured history.")
+            changed, extra, replacements = parallel_change(
+                MoiIdentity(unadjusted), expected, graph, parallel_proof
+            )
+            expected = MoiIdentity(carry(control, binding["measurement"]["points"]))
+            left, right = restore.records(old), restore.records(expected)
+            if (
+                list(left) != list(right)
+                or {key for key in left if left[key]["sha256"] != right[key]["sha256"]} != changed
+            ):
+                raise ValueError("Carrying fan history changed another control connection.")
+        else:
+            changed, extra, replacements = parallel_change(old, expected, graph, parallel_proof)
     else:
+        if measured_pair is not None:
+            raise ValueError("Measured fan history requires the paired parallel drawings.")
         changed, extra, replacements = drawing_changes(old, expected, graph)
     live, prior, revised = map(restore.records, (current, old, expected))
     if any(live[k]["sha256"] != prior[k]["sha256"] for k in changed if k in live):
@@ -279,12 +307,17 @@ def compile_valve(native, options, identity, files, *, history=None):
         raise ValueError(
             "The reviewed control draft does not use the observed devices and signals."
         )
+    measured_pair = None
+    if "fan_history" in base:
+        previous = grouped.GroupedReview(**req, operation_id="compare-grouped-fan-history")
+        measured_pair = grouped.local_review(native, previous), base["fan_history"]
     payload, summary = connect(
         files,
         observation,
         control,
         graph,
         parallel_proof=report["comparison"] if options.parallel_fan else None,
+        measured_pair=measured_pair,
     )
     identifiers = draft.compare_identifiers(observation, payload)
     if (
@@ -296,6 +329,11 @@ def compile_valve(native, options, identity, files, *, history=None):
         raise ValueError("Activation must preserve identifiers and add only the reviewed ports.")
     return payload, {
         **summary,
+        **(
+            {"measured_observation_sha256": base["fan_history"]["evidence_sha256"]}
+            if measured_pair
+            else {}
+        ),
         "observation": proof,
         "root": graph["root_ref"],
         "target": source["target"],
@@ -387,6 +425,11 @@ async def review(native, options):
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             lost = []
+            use_history = measured.required(options, graph)
+            if use_history:
+                image, graph, misses = await measured.review(
+                    native, session, options, capture, files, image, graph
+                )
             native.phase("checking grouped valve response and station identity")
             with preflight.scope(session, "valve and station review", lost):
                 live = await guard(native, session, identity, graph)
@@ -397,6 +440,8 @@ async def review(native, options):
                 )
             if lost:
                 live["missed_preflight_reads"] = lost
+            if use_history:
+                live["fan_history_missed_reads"] = misses
             if fallback:
                 live["local_fallback"] = fallback
         device = int(ObjectIdentifier(options.device)[1])
@@ -423,6 +468,11 @@ async def review(native, options):
             can_apply=True,
             scope=(
                 (
+                    "Confirm the measured fan totals and verify them after restart. "
+                    if use_history
+                    else ""
+                )
+                + (
                     "Connect the parallel fan proof and discharge temperature limit to the "
                     if options.parallel_fan
                     else "Connect the observed airflow interlock and discharge temperature limit to the "
@@ -448,6 +498,8 @@ def validate_review(plan):
         or not body.get("can_apply")
         or body.get("valve_request") != receipt_fields(plan["options"])["valve_request"]
         or body["compilation"].get("parallel_fan", False) is not plan["options"].parallel_fan
+        or body["compilation"].get("fan_history", {}).get("copy_binding_sha256")
+        != plan["options"].fan_history_binding_sha256
         or seal(body) != plan["digest"]
     ):
         raise ValueError("The grouped valve review is stale or inconsistent.")
@@ -460,6 +512,7 @@ def fresh_compile(native, body, files):
         raise ValueError("The grouped observation backup has changed.")
     restore.fresh_current(previous, files)
     output, graph = compile_valve(native, options, body["identity"], files)
+    output, graph = measured.replay(native.storage, body, options, files, output, graph)
     if graph != body["compilation"] or sha(output) != body["payload_sha256"]:
         raise ValueError("The grouped valve drawing changed. Capture and review again.")
     return output, graph
@@ -487,6 +540,7 @@ def reconstruct(native, intent):
     result, summary = compile_valve(
         native, options, intent["identity"], files, history=intent["compilation"]["observation"]
     )
+    result, summary = measured.replay(native.storage, intent, options, files, result, summary)
     if (
         summary != intent["compilation"]
         or sha(result) != intent["payload_sha256"]
@@ -505,6 +559,8 @@ def verify(native, intent, files):
         actual, ParameterApplication(files[3], files[11], files[12])
     )
     restore.qualify_restore_counters(files, counters)
+    if "fan_history" in intent["compilation"]:
+        measured.verify_counters(files, intent["compilation"]["fan_history"])
     return {
         "native_graph_verified": True,
         "controls_outputs": True,

@@ -1748,9 +1748,10 @@ class NativeApplications(
                 result["runtime_calibration"] = await read_runtime_calibration(
                     files[3], self.files.exchange, session
                 )
-                if (snapshot_restore or inline_operation in (inline_monitor, inline_grouped)) and (
-                    "fan_history" in intent["compilation"]
-                ):
+                if (
+                    snapshot_restore
+                    or inline_operation in (inline_monitor, inline_grouped, grouped_valve)
+                ) and ("fan_history" in intent["compilation"]):
                     result["fan_history_readback"] = await fan_history.confirm(
                         self, session, intent["compilation"]["fan_history"]
                     )
@@ -2003,7 +2004,7 @@ class NativeApplications(
             validate_encoded_analog_recovery_plan(plan["body"], plan["options"])
             validate_binary_terminal_recovery_plan(plan["body"], plan["options"])
         history_required = (
-            snapshot_restore or inline_operation in (inline_monitor, inline_grouped)
+            snapshot_restore or inline_operation in (inline_monitor, inline_grouped, grouped_valve)
         ) and ("fan_history" in plan["body"]["compilation"])
         if getattr(request, "fan_history_confirmed", False) is not history_required:
             raise ValueError("Confirm the exact fan history selection in this review.")

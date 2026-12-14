@@ -224,13 +224,22 @@ def verify_saved(files, identity, proof):
 def return_image(storage, desired, current, monitor_id, observed, output):
     """Accept only the paired return of a verified, still-installed diagnostic."""
     from . import native_inline_grouped as group
+    from . import native_inline_grouped_valve as valve
     from . import native_inline_monitor_transfer as monitor
+    from . import native_parallel_valve_history as activation
 
     receipt = storage.receipt(monitor_id, include_events=False)
     parent = receipt["intent"]
     grouped = parent.get("change_kind") == group.KIND
-    operation = group if grouped else monitor
-    selection = parent.get("grouped_request", {}) if grouped else parent
+    connected = parent.get("change_kind") == valve.KIND
+    operation = valve if connected else group if grouped else monitor
+    selection = (
+        parent.get("valve_request", {})
+        if connected
+        else parent.get("grouped_request", {})
+        if grouped
+        else parent
+    )
     state = receipt.get("latest_readback") or receipt["result"] or {}
     capture, original_files = original(storage, desired["request"])
     if (
@@ -241,12 +250,21 @@ def return_image(storage, desired, current, monitor_id, observed, output):
         or parent.get("change_kind") != operation.KIND
         or parent.get("identity") != desired["identity"]
         or parent.get("target") != capture["target"]
-        or parent.get("review_capture_id") != capture["id"]
+        or (
+            activation.parent_capture(storage, parent)
+            if connected
+            else parent.get("review_capture_id")
+        )
+        != capture["id"]
         or parent.get("fan_history_confirmed") is not True
         or selection.get("parallel_fan") is not True
     ):
         raise ValueError("Select the verified fan diagnostic and its own original backup.")
-    installed = operation.reconstruct_stored(storage, parent)
+    installed = (
+        activation.installed(storage, parent, state)
+        if connected
+        else operation.reconstruct_stored(storage, parent)
+    )
     if grouped and (
         state.get("native_sha256") != parent["native_payload_sha256"]
         or state.get("receipt_id") != monitor_id
@@ -263,7 +281,10 @@ def return_image(storage, desired, current, monitor_id, observed, output):
     ):
         raise ValueError("The installed diagnostic has no matching live fan history readback.")
     checked = checked_history(capture, original_files, observed["samples"], seal(observed))
-    same_inputs(checked, current)
+    if connected:
+        activation.verify_counters(current, {"measurement": checked}, restoring=True)
+    else:
+        same_inputs(checked, current)
     for name, earlier in previous["points"].items():
         later = checked["points"][name]
         if earlier["object"] != later["object"] or any(
