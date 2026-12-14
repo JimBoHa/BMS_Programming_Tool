@@ -38,8 +38,9 @@ def sample(
     bad_order=False,
     wrong_polarity=False,
     shifted=False,
+    source=drawing_source,
 ):
-    files = drawing_source(model)
+    files = source(model)
     app = MoiIdentity(files[3])
     read = app.reader.scalar
     (root,) = (r for r in app.records if r["class_id"] == 575)

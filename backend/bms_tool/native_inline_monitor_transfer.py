@@ -32,6 +32,7 @@ class MonitorReview(DeviceDetailsRequest):
 
 
 class ClockMonitorReview(MonitorReview):
+    parallel_fan: StrictBool = False
     local_unoccupied_module: str | None = Field(default=None, pattern=MODULE)
     paired_allocation_reads: StrictBool = False
     sample_register: StrictBool = False
@@ -161,6 +162,23 @@ async def operating_state(
             or any(getattr(s, "_choice", None) != "null" for s in slots[:15])
         ):
             raise ValueError(f"The {key} terminal has changed or a command is active.")
+    fan = {key for key in ("fan_status", "fan_command") if key in points}
+    if fan or "parallel_fan" in compilation:
+        from .native_parallel_observation import fan_at_rest
+
+        if (
+            not clock_monitor
+            or compilation.get("profile") != PROFILE
+            or compilation.get("parallel_fan") is not True
+            or len(fan) != 2
+            or not compact_diagnostic(compilation)
+            or floating is not None
+            or "sampling_register" in compilation
+        ):
+            raise ValueError("An explicit parallel fan observation is required.")
+        if readings["valve"] != 0 or readings["damper"] != 0:
+            raise ValueError("Wait for the parallel valve and damper commands to be at rest.")
+        readings.update(await fan_at_rest(native, session, points))
     return readings
 
 
@@ -401,6 +419,7 @@ async def review(native, options):
             pulse_witness=pulse_witness,
             window_probe=window,
             compact_window=getattr(options, "compact_window", False),
+            parallel_fan=getattr(options, "parallel_fan", False),
         )
         config, app = copy.deepcopy(native.bacnet.config), native.bacnet.require()
         async with native.path._path(options) as session:
@@ -446,6 +465,11 @@ async def review(native, options):
             can_apply=True,
             scope=(
                 "Install internal sensor and timer observations"
+                + (
+                    " on an idle parallel fan box with verified relay and current input"
+                    if compilation.get("parallel_fan")
+                    else ""
+                )
                 + (" and a gated timing register" if with_register else "")
                 + (" with a Float activity input" if activity_input else "")
                 + (" and independent retriggerable timer observations" if pulse_witness else "")
@@ -492,6 +516,8 @@ def validate_review(plan):
         or seal(body) != plan["digest"]
         or body.get("first_instance") != plan["options"].first_instance
         or not isinstance(body.get("compilation"), dict)
+        or body.get("parallel_fan", False) is not getattr(plan["options"], "parallel_fan", False)
+        or body["compilation"].get("parallel_fan", False) is not body.get("parallel_fan", False)
         or ("sampling_register" in body["compilation"])
         != getattr(plan["options"], "sample_register", False)
         or ("register_input_activity" in body["compilation"])
@@ -530,6 +556,7 @@ def fresh_compile(native, body, files):
         pulse_witness=reviewed_pulse(body["compilation"]),
         window_probe=reviewed_window(body["compilation"]),
         compact_window=reviewed_compact(body["compilation"]),
+        parallel_fan=body.get("parallel_fan", False),
     )
 
 
@@ -549,6 +576,7 @@ def reconstruct(native, intent):
         window_probe=reviewed_window(intent["compilation"]),
         compact_window=reviewed_compact(intent["compilation"]),
         window_revision=intent["compilation"].get("window_probe", {}).get("revision", 1),
+        parallel_fan=intent.get("parallel_fan", False),
     )
     if (
         report != intent["compilation"]
@@ -644,6 +672,8 @@ scope = allocation_scope
 
 def receipt_fields(options):
     result = {"first_instance": options.first_instance}
+    if getattr(options, "parallel_fan", False):
+        result["parallel_fan"] = True
     if getattr(options, "local_unoccupied_module", None):
         result["local_unoccupied_module"] = options.local_unoccupied_module
     if getattr(options, "paired_allocation_reads", False):
