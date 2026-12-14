@@ -1844,7 +1844,7 @@ class NativeApplications(
             InputApply(**arguments), default_edit=False, input_edit=True
         )
 
-    async def check_application_capacity(self, session, output):
+    async def check_application_capacity(self, session, output) -> int:
         capacity_request = ReadPropertyRequest(objectIdentifier=(10, 3), propertyIdentifier=3380)
         capacity_reply = await self.files.exchange(session, capacity_request, ReadPropertyACK)
         if (
@@ -1858,6 +1858,7 @@ class NativeApplications(
             raise ValueError(
                 "Compiled application exceeds the controller-reported application capacity."
             )
+        return capacity
 
     async def dispatch_reviewed_image(
         self, session, receipt_id, output, chunk, before, *, prefix=""
