@@ -12,7 +12,10 @@ PAUSE = 0.15
 class Cadence:
     """Bound the start of the first elapsed second with every clock bracket."""
 
-    def __init__(self, *, controller_time=False):
+    def __init__(self, *, controller_time=False, bounded_countdown=False):
+        if bounded_countdown and not controller_time:
+            raise ValueError("A bounded countdown requires controller time evidence.")
+        self.bounded_countdown = bounded_countdown
         self.poll_limit = (
             retained.STAMPED_POLL_SECONDS if controller_time else retained.HOST_POLL_SECONDS
         )
@@ -48,7 +51,9 @@ class Cadence:
             self.previous = phase
             self.lower = max(self.lower, start - self.advance - 1)
             self.upper = min(self.upper, stop - self.advance)
-            if self.lower >= self.upper:
+            if retained.incompatible_origin(
+                self.lower, self.upper, bounded_countdown=self.bounded_countdown
+            ):
                 raise ValueError("No common countdown origin across the timing observations.")
         # Only use clocks and request times for planning. A slow round trip
         # leaves little time for a second independent poll within one tick.
@@ -109,7 +114,9 @@ class Cadence:
         return max(PAUSE, aim + math.ceil(self.stop + PAUSE - aim) - self.stop)
 
 
-def validate(calibration, observations, *, missed=None, controller_time=False):
+def validate(
+    calibration, observations, *, missed=None, controller_time=False, bounded_countdown=False
+):
     """Check the complete acquisition timescale again on journal replay."""
     if (
         not isinstance(calibration, list)
@@ -119,7 +126,7 @@ def validate(calibration, observations, *, missed=None, controller_time=False):
     ):
         raise ValueError("Invalid aligned sampling count.")
     gaps = reads.gaps(calibration + observations, missed, retained.MAX_REQUESTS)
-    plan = Cadence(controller_time=controller_time)
+    plan = Cadence(controller_time=controller_time, bounded_countdown=bounded_countdown)
     for i, row in enumerate(calibration):
         if set(row) != {"requested", "received", "clock", "closing_clock"}:
             raise ValueError("Only clock observations are valid during alignment.")

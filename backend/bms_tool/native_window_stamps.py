@@ -14,7 +14,7 @@ from . import native_window_registers as registers
 PROFILE = "controller-window-time/1"
 INDICATION = "airflow-indication/1"
 CLOCK_SETTLING = "clock-settling/1"
-MAX_DIFFERENCE = 500  # BACnet hundredths, inclusive. Only local time vs countdown.
+MAX_DIFFERENCE = registers.MAX_COUNTDOWN_HUNDREDTHS
 DAY = 24 * 3600 * 100
 LOCAL_TIME = 57
 MAX_SPAN = 10  # Hundredths of a second between controller timestamps.
@@ -330,7 +330,11 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
     ):
         raise ValueError("Missing, extra or mismatched controller time brackets.")
     gaps = cadence.validate(
-        calibration, rows, missed=evidence.get("missed_polls"), controller_time=True
+        calibration,
+        rows,
+        missed=evidence.get("missed_polls"),
+        controller_time=True,
+        bounded_countdown=indication or settling,
     )
     clock = Clock(indication=indication or settling)
     measured = []
@@ -353,6 +357,7 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
         device_frames=measured,
         centered=centered,
         indication=indication,
+        bounded_countdown=indication or settling,
         poll_gaps={i - len(calibration) for i in gaps if i >= len(calibration)},
     )
     if gaps:
@@ -370,6 +375,7 @@ def compare(mode, rows, selectors, slots, calibration, evidence, device):
             slots,
             device_frames=later,
             centered=True,
+            bounded_countdown=True,
             poll_gaps={i - len(calibration) for i in gaps if i >= len(calibration)},
         )
         held = []

@@ -160,10 +160,14 @@ async def trace_registers(
     start = time.monotonic()
     observations = []
     hint = None
-    plan = cadence.Cadence(controller_time=timing is not None) if calibration is not None else None
     centered = timing is not None and timing.get("register_layout") == "centered"
     settling = bool(timing and timing.get("profile") == stamps.CLOCK_SETTLING)
     bounded = bool(timing and timing.get("profile") == stamps.INDICATION) or settling
+    plan = (
+        cadence.Cadence(controller_time=timing is not None, bounded_countdown=bounded)
+        if calibration is not None
+        else None
+    )
     clock = (
         stamps.Clock(
             target_rollover=centered,
@@ -248,7 +252,11 @@ async def trace_registers(
         )
     if plan is not None:
         cadence.validate(
-            calibration, observations, missed=missed, controller_time=timing is not None
+            calibration,
+            observations,
+            missed=missed,
+            controller_time=timing is not None,
+            bounded_countdown=bounded,
         )
     return observations
 

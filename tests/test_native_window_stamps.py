@@ -294,6 +294,18 @@ async def test_clock_settling_acquisition_keeps_missed_reads_and_replays(monkeyp
     )
 
 
+@pytest.mark.parametrize("mode", ["clock-30", "airflow-30"])
+@pytest.mark.parametrize("delayed", [True, False])
+async def test_shift_during_acquisition_is_bounded_once_per_trace(monkeypatch, mode, delayed):
+    await acquire_at_peer(
+        monkeypatch,
+        mode,
+        indication=mode == "airflow-30",
+        clock_settling=mode == "clock-30",
+        phase_shift=100 if delayed else -100,
+    )
+
+
 @pytest.mark.parametrize("during", [3, 22])
 async def test_slow_timestamped_controller_reads_are_replayable(monkeypatch, during):
     await acquire_at_peer(
@@ -327,7 +339,7 @@ def test_long_routed_read_does_not_hide_a_wide_station_bracket():
 
 
 async def acquire_at_peer(
-    monkeypatch, mode, *, indication, missed=(), clock_settling=False, slow=None
+    monkeypatch, mode, *, indication, missed=(), clock_settling=False, slow=None, phase_shift=0
 ):
     data = series(mode, 500)
     cells = [f"history-{i}" for i in range(30)]
@@ -349,7 +361,9 @@ async def acquire_at_peer(
         stamp.now += 3.5 if stamp.calls == slow else trip[stamp.calls % len(trip)]
         stamp.calls += 1
         read = int(100 * (stamp.now + 0.54 - 0.07))
-        second = read // 100
+        # Simulate a clock adjustment without changing the controller's
+        # measured register values or the host's request brackets.
+        second = (read - (phase_shift if stamp.calls > 27 else 0)) // 100
         row = data[2 * second].copy()
         for key, (obj, attribute) in keys.items():
             if obj in cells:
@@ -376,6 +390,10 @@ async def acquire_at_peer(
     assert stamp.calls - len(missed) == len(rows) + len(calibration) == len(evidence["bounds"])
     result = timing.compare(mode, rows, signals, cells, calibration, evidence, DEVICE)
     assert result["status"] == "matched", result
+    if phase_shift:
+        assert result["realignments"] > 0
+        with pytest.raises(ValueError, match="common countdown origin"):
+            cadence.validate(calibration, rows, controller_time=True)
     if missed:
         assert result["missed_polls"] == len(missed)
         assert [v[0] for v in evidence["missed_polls"]] == [i - j for j, i in enumerate(missed)]
@@ -743,3 +761,45 @@ def test_exact_bacnet_time_property_required(change):
     else:
         with pytest.raises(ValueError):
             timing._stamp(raw, DEVICE)
+
+
+@pytest.mark.parametrize("mode", ["airflow-30", "clock-30"])
+def test_adjusted_countdown_replays_all_registers_after_a_bounded_phase_shift(mode):
+    data = clock_capture() if mode == "clock-30" else indication_capture(lambda _: 40.0)
+    rows, calibration, evidence = data[1], data[4], data[5]
+    # Independent host and device clocks both show a pause. The sampling
+    # countdown drifts across a fractional second. Never move the values.
+    for i, row in enumerate(rows):
+        if i < 30:
+            continue
+        row["requested"] += 0.8
+        row["received"] += 0.8
+        stamps = evidence["bounds"][i + len(calibration)]
+        stamps[:] = [(value + 80) % timing.DAY for value in stamps]
+    original = copy.deepcopy(data)
+    with pytest.raises(ValueError, match="common countdown origin"):
+        cadence.validate(calibration, rows, controller_time=True)
+    result = timing.compare(*data)
+    assert result["status"] == "matched", result
+    assert not result["errors"]
+    assert result["register_positions"] == 30
+    assert data == original
+    # Force an incorrect lockout decision, not merely two different
+    # numerical means on the same side of the configurable threshold.
+    for row in rows[-60:]:
+        row["mean"] = 0 if mode == "airflow-30" else row["mean"] + 90
+    assert timing.compare(*data)["status"] == "mismatch"
+
+
+def test_host_countdown_bound_is_cumulative_and_only_for_stamped_profiles():
+    with pytest.raises(ValueError, match="controller time"):
+        cadence.Cadence(bounded_countdown=True)
+    plan = cadence.Cadence(controller_time=True, bounded_countdown=True)
+    for at in range(7):
+        plan.add(dict(requested=at, received=at, clock=10, closing_clock=10))
+    with pytest.raises(ValueError, match="common countdown origin"):
+        plan.add(dict(requested=6.01, received=6.01, clock=10, closing_clock=10))
+    ordinary = cadence.Cadence(controller_time=True)
+    ordinary.add(dict(requested=0, received=0, clock=10, closing_clock=10))
+    with pytest.raises(ValueError, match="common countdown origin"):
+        ordinary.add(dict(requested=1.01, received=1.01, clock=10, closing_clock=10))

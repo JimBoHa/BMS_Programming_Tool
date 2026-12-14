@@ -595,14 +595,18 @@ are related. Their agreement measures this trace, not long-term reliability
 or the calibration of the sensor. Recheck the other operating condition
 when all readings are on the same side of the threshold.
 
-The indication accepts up to five seconds of disagreement between the
-controller's local time and sampling countdown over the whole run. When
-the prior estimate loses alignment, the tool excludes the uncertain read
-and estimates the next transition again. It keeps the original bounds
-for the cumulative check. This affects commissioning only. The timing of
-the controller, the maximum 100 ms span inside a single reply, the temperature
-limit and the checks on each proposed valve value
-are unchanged.
+The centered `airflow_indication` and `clock_settling` checks accept up to
+five seconds of disagreement between the controller's local time and the
+sampling countdown over the whole run. Live acquisition, register comparison
+and saved evidence replay all use that same limit. When the prior estimate
+loses alignment, the tool excludes the uncertain read and estimates the
+next transition again. Each adjustment counts against the original bounds.
+
+Host and controller timestamps must still agree within the request brackets
+and the existing 50 ms tolerance. The ordinary timing checks still require a
+common countdown origin. The controller's sampling program, the maximum
+100 ms span inside a single reply, the temperature limit and the checks on
+each proposed valve value are unchanged.
 
 #### Brief communication outages
 
