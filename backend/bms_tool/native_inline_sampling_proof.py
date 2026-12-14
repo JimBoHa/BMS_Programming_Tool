@@ -16,6 +16,10 @@ def application_shape(app):
     The live transfer still checks the full fresh application and parameters.
     Never copy offsets out of an earlier observation or change a calibration.
     """
+    return sha(bytes(_historical_bytes(app)))
+
+
+def _historical_bytes(app):
     data = bytearray(app.data)
     for record in app.records:
         if record["class_id"] != 570:
@@ -34,7 +38,74 @@ def application_shape(app):
         if not 0 <= a < b <= len(data) or b - a != 6 or data[a] != 0x44 or data[b - 1] != 0x2F:
             raise ValueError("Unrecognized calculated offset width.")
         data[a + 1 : b - 1] = bytes(4)
-    return sha(bytes(data))
+    return data
+
+
+def fan_runtime(files):
+    """Collect only the four stored totals on the independently wired fan points."""
+    from .native_parallel_reheat import inspect
+
+    app = restore.merged(files)[1]
+    if app.summary()["format_versions"] != {"acs": 62, "dmcs": 62}:
+        raise ValueError("Fan cycle history needs the release 62 application and data model.")
+    topology = inspect(files)
+    rows = restore.records(app)
+    counts = restore.current_guard(files)[1]
+    data = _historical_bytes(app)
+    totals = {}
+    for key, cid in (("fan_status", 242), ("fan_command", 239)):
+        point = topology["points"][key]
+        instance = int(point.split(",")[1])
+        record = rows.get((cid << 22) | instance)
+        if not record or app.reader.scalar(record, 75) != point:
+            raise ValueError("The physical fan identifier does not match the saved counter.")
+        item = totals[key] = {"point": point}
+        for pid, label in ((15, "changes"), (33, "elapsed")):
+            entries = [
+                v["value"]
+                for v in counts
+                if (v["class"], v["instance"], v["property"]) == (cid, instance, pid)
+            ]
+            if len(entries) != 1:
+                raise ValueError("Both fan objects need unique saved counts and elapsed seconds.")
+            prop = record["properties"][pid]
+            value = entries[0]
+            a, b = prop["value_start_offset"], prop["value_end_offset"]
+            width = b - a - 2
+            if (
+                not 0 <= a < b <= len(data)
+                or width not in (1, 2, 3, 4)
+                or (prop.get("scalar") or {}).get("datatype") != "Unsigned"
+                or data[a] != 0x20 + width
+                or data[b - 1] != 0x2F
+                or int.from_bytes(data[a + 1 : b - 1], "big") != value
+            ):
+                raise ValueError("Unrecognized fan total encoding in an earlier application.")
+            data[a + 1 : b - 1] = bytes(width)
+            item[label] = value
+    return sha(bytes(data)), totals
+
+
+def completed_fan_cycles(earlier, later):
+    """Compare historical observations only. Never alter the live transfer or backup."""
+    old_shape, old = fan_runtime(earlier)
+    new_shape, new = fan_runtime(later)
+    if old_shape != new_shape:
+        raise ValueError("An application change beyond the fan totals requires new observations.")
+    result = {}
+    for key, previous in old.items():
+        changes = new[key]["changes"] - previous["changes"]
+        elapsed = new[key]["elapsed"] - previous["elapsed"]
+        if new[key]["point"] != previous["point"] or changes <= 0 or changes % 2 or elapsed <= 0:
+            raise ValueError("Both fan counters must show complete cycles with increasing runtime.")
+        result[key] = {**new[key], "change_delta": changes, "elapsed_delta": elapsed}
+    if result["fan_command"]["change_delta"] != result["fan_status"]["change_delta"]:
+        raise ValueError("Fan status and command transition counts do not agree.")
+    return {
+        **result,
+        "cycles": result["fan_command"]["change_delta"] // 2,
+        "history_sha256": old_shape,
+    }
 
 
 def completed(receipt, identity, target, kind, profile):
@@ -57,7 +128,9 @@ def completed(receipt, identity, target, kind, profile):
     return intent, result
 
 
-def pair(native, target, identity, mode, trial, returned, shape, *, combine_clock=False):
+def pair(
+    native, target, identity, mode, trial, returned, shape, *, combine_clock=False, newer=None
+):
     intent, result = completed(trial, identity, target, monitor.KIND, monitor.PROFILE)
     undo, post = completed(returned, identity, target, "application-restore", restore.PROFILE)
     probe = intent["compilation"].get("window_probe", {})
@@ -82,9 +155,15 @@ def pair(native, target, identity, mode, trial, returned, shape, *, combine_cloc
         or post["preservation"].get("restore_source_capture_id") != original_id
         or post["preservation"].get("effective_saved_application_values_verified") is not True
         or sha(expected.data) != undo["native_payload_sha256"]
-        or application_shape(expected) != shape
     ):
         raise ValueError("Sampling and recovery must refer to this same effective application.")
+    cycles = None
+    if application_shape(expected) != shape:
+        if newer is None or intent.get("parallel_fan") is not True:
+            raise ValueError("Sampling and recovery must refer to this same effective application.")
+        if application_shape(restore.merged(newer)[1]) != shape:
+            raise ValueError("The next retained application changed.")
+        cycles = completed_fan_cycles(original, newer)
     monitor.reconstruct(native, intent)
     read = journal.paired_clock if combine_clock else journal.latest
     check = read(native.storage, intent, observation.selection(intent["compilation"]))
@@ -105,6 +184,7 @@ def pair(native, target, identity, mode, trial, returned, shape, *, combine_cloc
         raise ValueError("The original return did not start on the observed diagnostic.")
     return {
         "mode": mode,
+        **({"intervening_fan_cycles": cycles} if cycles else {}),
         **({"parallel_fan": True} if intent.get("parallel_fan") is True else {}),
         "monitor_receipt": intent["id"],
         "recovery_receipt": undo["id"],
@@ -250,6 +330,14 @@ def history(native, options, identity, files):
     ):
         raise ValueError("Select the two most recent full trials and their completed recoveries.")
     shape = application_shape(restore.merged(files)[1])
+    parallel = getattr(options, "parallel_fan", False) is True and not prior
+    next_files = None
+    clock_shape = shape
+    if parallel:
+        # Bind each leg in order. A reset between the two returns cannot
+        # be hidden by a larger total in the most recent capture.
+        _, next_files = native.storage.load(flow["intent"]["review_capture_id"])
+        clock_shape = application_shape(restore.merged(next_files)[1])
     trials = {
         "original_shape": shape,
         "clock": pair(
@@ -259,10 +347,20 @@ def history(native, options, identity, files):
             "clock-30",
             clock,
             clock_return,
-            shape,
+            clock_shape,
             combine_clock=options.combine_clock_observations,
+            newer=next_files,
         ),
-        "airflow": pair(native, target, identity, "airflow-30", flow, flow_return, shape),
+        "airflow": pair(
+            native,
+            target,
+            identity,
+            "airflow-30",
+            flow,
+            flow_return,
+            shape,
+            newer=files if parallel else None,
+        ),
     }
     if prior:
         trials["recovered_observation"] = recovered(
