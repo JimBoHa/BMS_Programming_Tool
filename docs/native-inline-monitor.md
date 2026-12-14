@@ -1222,6 +1222,29 @@ latest observation receipt and evidence hash, the new backup and the
 reviewed control draft digest. Review the command owners before applying.
 The tool checks the idle terminals again before transferring the file.
 
+#### Preserve fan totals when connecting the valve
+
+If the observation carried measured fan totals, the valve review first
+rebuilds that observation from the original source. It checks both the
+reviewed and installed drawings with the same four totals before it
+compares the valve wire. A second backup of the running observation
+supplies the current saved settings.
+
+If the fan has cycled since that backup, compare its relay and current
+switch totals again. Provide the new comparison's `copy_binding_sha256`
+as `fan_history_binding_sha256` on the valve review. Check the proposed
+connection, the measured values, and both application digests. If the
+observation already carried measured totals and the readings still match,
+the review records the matched pair without requiring a new copy.
+
+For either measured path include `fan_history_confirmed: true` as well as
+the valve and transfer confirmations at apply. A new cycle before the
+write requires another review. Verify the installed file and saved fan
+totals before using the result. For a return, select the original
+pre-observation backup, the verified **valve** receipt as
+`fan_monitor_receipt_id`, and a fresh comparison against the original.
+Review and confirm that return separately. Keep the original archive.
+
 The two drawings have the same object list and execution order. Only the
 input wire to the proportional heating valve changes. The byte count can
 change when the source port number has a different encoded length. Every
