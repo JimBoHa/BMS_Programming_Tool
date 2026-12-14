@@ -237,6 +237,8 @@ def binding(native, options, identity, *, history=None):
 def compile_valve(native, options, identity, files, *, history=None):
     source, observation, proof = binding(native, options, identity, history=history)
     req = source["grouped_request"]
+    if req.get("parallel_fan") or source["compilation"].get("parallel_fan"):
+        raise ValueError("A parallel fan observation requires separate valve qualification.")
     if req.get("local_unoccupied_module") != options.local_unoccupied_module:
         raise ValueError("The local fallback module differs from the observation.")
     control, report = draft.from_captures(

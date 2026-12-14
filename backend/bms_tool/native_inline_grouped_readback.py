@@ -110,14 +110,35 @@ def selection(image, graph):
         "demand": [block(562, "valid demand or zero"), 85],
         "proposed_valve": [block(562, "protected valve command", "command"), 85],
         "actual_valve": [graph["points"]["valve"], 85],
-        "closing_clock": timer,
     }
+    physical = {graph["points"]["valve"]}
+    if graph.get("parallel_fan") or "fan_converters" in graph:
+        converters = graph.get("fan_converters", [])
+        if (
+            graph.get("parallel_fan") is not True
+            or len(converters) != 6
+            or len(set(converters)) != 6
+            or not added.issuperset(converters)
+        ):
+            raise ValueError("Invalid fan conversion blocks.")
+        for key, name in (("fan_command", "fan_command"), ("fan_contact", "fan_status")):
+            address = graph["points"][name]
+            control[key] = [address, 85]
+            physical.add(address)
+        for key, label in (
+            ("fan_requested", "Fan requested"),
+            ("fan_proven", "Fan current present"),
+        ):
+            matches = inventory.get((560, label), [])
+            if len(matches) != 1 or matches[0] not in converters:
+                raise ValueError("Invalid parallel fan conversion signal.")
+            control[key] = [matches[0], 85]
+    control["closing_clock"] = timer
     samples = [block(562, f"airflow second {index:02d}") for index in range(30)]
     signals_to_check = {addr for addr, pid in list(window.values()) + list(control.values())}
-    physical = graph["points"]["valve"]
     if (
-        physical in added
-        or not (signals_to_check - {physical}).issubset(added)
+        physical.intersection(added)
+        or not (signals_to_check - physical).issubset(added)
         or len(set(samples)) != 30
         or set(samples).intersection(signals_to_check)
         or len(signals_to_check) != len(window) + len(control) - 4
@@ -242,17 +263,25 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
     if len(rows) > 160:
         raise ValueError("Too many guarded-output readings.")
     gaps = reads.gaps(rows, missed, 160)
+    fan = {"fan_command", "fan_contact", "fan_requested", "fan_proven"}
+    if fan.intersection(selectors) and not fan.issubset(selectors):
+        raise ValueError("A parallel fan comparison requires both fan points and both conversions.")
+    parallel = fan.issubset(selectors)
     for index, row in enumerate(rows):
         if set(row) != set(selectors) | {"requested", "received"}:
             raise ValueError("An observation must include every selected signal.")
         for k, v in row.items():
-            if k in ("ready", "permit") or (
-                connected and k in ("heat_enable", "flow_proof", "temperature_proof")
+            if (
+                k in fan
+                or k in ("ready", "permit")
+                or (connected and k in ("heat_enable", "flow_proof", "temperature_proof"))
             ):
                 if type(v) is not bool:
                     raise ValueError("Invalid permission or history flag.")
             elif type(v) not in (int, float) or not math.isfinite(v):
                 raise ValueError("Invalid numeric observation.")
+        if parallel and any(row[k] for k in fan):
+            errors["fan_left_idle"] += 1
         start, end = row["requested"], row["received"]
         if (
             not 0 <= previous_end <= start < end <= 125

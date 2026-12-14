@@ -31,6 +31,7 @@ scope = monitor.allocation_scope
 
 
 class GroupedReview(monitor.MonitorReview):
+    parallel_fan: StrictBool = False
     sampling: Literal["completed-second", "guarded-second", "alternating-pulses"] = (
         "completed-second"
     )
@@ -56,6 +57,8 @@ class GroupedApply(StrictModel):
 
 def receipt_fields(options):
     exclude = {"operation_id"}
+    if not options.parallel_fan:
+        exclude.add("parallel_fan")
     if options.prior_observation_receipt is None and options.prior_return_receipt is None:
         exclude.update(("prior_observation_receipt", "prior_return_receipt"))
     if options.sampling == "completed-second":
@@ -73,6 +76,7 @@ def local_review(native, options):
     expected = draft.RetainedExport(
         **options.model_dump(include=set(monitor.MonitorReview.model_fields)),
         prototype_source="built-in",
+        parallel_fan=options.parallel_fan,
         purpose="observe",
         sampling=options.sampling,
         layout="ordered-activities",
@@ -85,14 +89,24 @@ def local_review(native, options):
 def compile_grouped(identity, files, options, trials):
     if not primitives.supports(identity):
         raise ValueError("No matching completed-second drawing profile for this controller.")
-    payload, report = draft.compile_draft(
-        files, None, options.first_instance, "observe", "ordered-activities", options.sampling
-    )
+    parallel = getattr(options, "parallel_fan", False)
+    if any(trials[k].get("parallel_fan", False) is not parallel for k in ("clock", "airflow")):
+        raise ValueError("Both sampling trials must match the parallel fan selection.")
+    payload, report = draft.reviewed_draft(files, options, "observe")
     graph = report["compilation"]
     original, expanded = MoiIdentity(files[3]), MoiIdentity(payload)
     activity = graph["activity_layout"]
     points = graph["added_objects"]
     count = len(points)
+    if parallel:
+        converters = graph.get("fan_converters", [])
+        if (
+            len(converters) != 6
+            or len(set(converters)) != 6
+            or not set(converters).issubset(points)
+            or not {"fan_status", "fan_command"}.issubset(graph["points"])
+        ):
+            raise ValueError("Missing fan signals in the parallel fan drawing.")
     identifiers = draft.compare_identifiers(files[3], payload)
     if (
         graph["shadow"] is not True
@@ -110,7 +124,7 @@ def compile_grouped(identity, files, options, trials):
         or identifiers["removed"] != 0
         or identifiers["proposed"]["additional_declarations"]
         != identifiers["original"]["additional_declarations"]
-        or not 0 < count <= 1200
+        or not 0 < count <= (1300 if parallel else 1200)
         or activity["root_members"] > 200
         or activity["largest_activity_members"] > 200
         or len(expanded.records) > 2550
@@ -127,6 +141,7 @@ def compile_grouped(identity, files, options, trials):
         raise ValueError("The observed sampling trials do not match this program.")
     return payload, {
         **graph,
+        **({"parallel_fan": True} if parallel else {}),
         "profile": PROFILE,
         "original_record_count": len(original.records),
         "expanded_increase": len(expanded.data) - len(original.data),
@@ -271,8 +286,12 @@ async def review(native, options):
             backup_effects=backup_effects(),
             can_apply=True,
             scope=(
-                "Install the grouped inline observation with the existing control connections. "
-                "The application transfer temporarily interrupts control. Verify all coordinated "
+                (
+                    "Install the parallel fan observation with the existing control connections. "
+                    if options.parallel_fan
+                    else "Install the grouped inline observation with the existing control connections. "
+                )
+                + "The application transfer temporarily interrupts control. Verify all coordinated "
                 "schedule and mode commands after the restart. Verify the running calculation "
                 "separately. This action cannot activate a valve command."
             ),
@@ -291,6 +310,7 @@ def validate_review(plan):
         or body.get("change_kind") != KIND
         or not body.get("can_apply")
         or body.get("grouped_request") != receipt_fields(plan["options"])["grouped_request"]
+        or body["compilation"].get("parallel_fan", False) is not plan["options"].parallel_fan
         or body.get("live_review", {}).get("paired_allocation_reads", False)
         is not plan["options"].paired_allocation_reads
         or seal(body) != plan["digest"]

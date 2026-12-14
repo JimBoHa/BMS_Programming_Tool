@@ -258,6 +258,10 @@ async def check_receipt(
                 if getattr(tick, "connected_valve", False):
                     current["actual_valve"] = current["proposed_valve"]
                 lookups = keys["control"]
+                if "fan_command" in lookups:
+                    current.update(
+                        fan_command=False, fan_contact=False, fan_requested=False, fan_proven=False
+                    )
                 if getattr(tick, "permission_inputs", False):
                     lookups = dict(lookups)
                     last = lookups.pop("closing_clock")
@@ -266,7 +270,7 @@ async def check_receipt(
                         ("flow_proof", "Inline proven average airflow"),
                         ("temperature_proof", "Inline valid discharge permit"),
                     ):
-                        oid, = [
+                        (oid,) = [
                             actual.reader.scalar(row, 75)
                             for row in actual.records
                             if actual.reader.scalar(row, 2390) == label
@@ -306,9 +310,18 @@ async def check_receipt(
                 ]
                 value = (
                     Boolean(current[key])
-                    if key in ("ready", "permit", "odd", "temperature_proof", "flow_proof")
+                    if key
+                    in (
+                        "ready",
+                        "permit",
+                        "odd",
+                        "temperature_proof",
+                        "flow_proof",
+                        "fan_requested",
+                        "fan_proven",
+                    )
                     else Enumerated(int(current[key]))
-                    if key == "heat_enable"
+                    if key in ("heat_enable", "fan_contact", "fan_command")
                     else Real(current[key])
                 )
                 attrs = [

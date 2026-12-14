@@ -98,7 +98,34 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
     return candidate, review
 
 
+def reviewed_draft(files, options, purpose, *, prototype=None):
+    if not getattr(options, "parallel_fan", False):
+        return compile_draft(
+            files,
+            prototype,
+            options.first_instance,
+            purpose,
+            getattr(options, "layout", "ordered-activities"),
+            options.sampling,
+        )
+    from .native_parallel_sequence import compare_pair, compile_parallel
+
+    if prototype is not None or options.sampling != "alternating-pulses":
+        raise ValueError("The parallel fan drawing requires built-in alternating pulses.")
+    image, info = compile_parallel(files, options.first_instance, purpose=purpose)
+    if purpose == "control":
+        observation, _ = compile_parallel(files, options.first_instance, purpose="observe")
+        info["comparison"] = compare_pair(files, observation, image)
+    return image, {
+        **info,
+        "parallel_fan": True,
+        "sampling": options.sampling,
+        "layout": "ordered-activities",
+    }
+
+
 class RetainedDraft(MonitorReview):
+    parallel_fan: StrictBool = False
     prototype_source: Literal["capture", "built-in"] = "capture"
     prototype_capture_id: Identifier | None = None
     prototype_sha256: Hash | None = None
@@ -114,6 +141,12 @@ class RetainedDraft(MonitorReview):
     @model_validator(mode="after")
     def source_fields(self):
         has_capture = self.prototype_source == "capture"
+        if self.parallel_fan and (
+            has_capture
+            or self.sampling != "alternating-pulses"
+            or self.layout != "ordered-activities"
+        ):
+            raise ValueError("Select built-in, ordered alternating pulses for a parallel fan.")
         if any(
             (value is not None) != has_capture
             for value in (self.prototype_capture_id, self.prototype_sha256)
@@ -192,9 +225,7 @@ def from_captures(native, options):
         {"restore_capture_id": source["id"], "restore_snapshot_sha256": source["evidence_sha256"]}
     )
     require_restore_source(recovery)
-    candidate, compiled = compile_draft(
-        files, prototype, options.first_instance, options.purpose, options.layout, options.sampling
-    )
+    candidate, compiled = reviewed_draft(files, options, options.purpose, prototype=prototype)
     report = {
         **compiled,
         "target": {**source["target"], "device": source["device"]},

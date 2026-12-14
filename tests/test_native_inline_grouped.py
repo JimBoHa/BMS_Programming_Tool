@@ -85,7 +85,10 @@ async def absent(self, request):
     results = []
     for access in request.listOfReadAccessSpecs:
         assert [int(p.propertyIdentifier) for p in access.listOfPropertyReferences] == [75]
-        assert FIRST <= int(access.objectIdentifier[1]) < FIRST + 1200
+        if hasattr(self, "expected_fan_identifiers"):
+            assert str(access.objectIdentifier) in self.expected_fan_identifiers
+        else:
+            assert FIRST <= int(access.objectIdentifier[1]) < FIRST + 1200
         self.clearance_reads.append(access.objectIdentifier)
         value = ReadAccessResultElement(
             propertyIdentifier=75,
@@ -127,10 +130,22 @@ async def capture(service, target, mode):
     }
 
 
-async def trial(service, peer, target, mode, monkeypatch, *, method="registers", centered=False):
+async def trial(
+    service,
+    peer,
+    target,
+    mode,
+    monkeypatch,
+    *,
+    method="registers",
+    centered=False,
+    parallel_fan=False,
+):
     source = await capture(service, target, mode)
     baseline = restore.merged(peer.files)[0]
-    image, graph = compile_monitor(peer.files, FIRST, window_probe=mode, compact_window=True)
+    image, graph = compile_monitor(
+        peer.files, FIRST, window_probe=mode, compact_window=True, parallel_fan=parallel_fan
+    )
     peer.decode_image(image)
     options = monitor.ClockMonitorReview(
         **target,
@@ -139,6 +154,7 @@ async def trial(service, peer, target, mode, monkeypatch, *, method="registers",
         window_probe=mode,
         compact_window=True,
         operation_id="review-trial-" + mode,
+        parallel_fan=parallel_fan,
     )
     plan = await monitor.review(service, options)
     result = await service.apply_reviewed(

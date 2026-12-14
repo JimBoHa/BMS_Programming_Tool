@@ -204,13 +204,24 @@ def sample_values(selectors, results):
         value, quality = values
         if not isinstance(quality, Enumerated) or int(quality) != 0:
             raise ValueError(f"The running {name} signal is unreliable.")
-        if name in ("odd", "heat_enable"):
+        if name in ("fan_command", "fan_contact"):
+            if not isinstance(value, Enumerated) or int(value) not in (0, 1):
+                raise ValueError("Invalid binary fan observation.")
+            out[name] = bool(value)
+        elif name in ("odd", "heat_enable"):
             if not isinstance(value, (Boolean, Enumerated)) or int(value) not in (0, 1):
                 if name == "heat_enable":
                     raise ValueError("Invalid heating enable flag.")
                 raise ValueError("Invalid diagnostic odd-second flag.")
             out[name] = bool(value)
-        elif name in ("ready", "permit", "flow_proof", "temperature_proof"):
+        elif name in (
+            "ready",
+            "permit",
+            "flow_proof",
+            "temperature_proof",
+            "fan_requested",
+            "fan_proven",
+        ):
             if not isinstance(value, Boolean):
                 raise ValueError("Invalid Boolean observation.")
             out[name] = bool(value)

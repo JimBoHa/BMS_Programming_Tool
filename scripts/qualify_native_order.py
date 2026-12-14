@@ -62,6 +62,7 @@ BACKEND = [
     "native_inline_paired",
     "native_parallel_reheat",
     "native_parallel_observation",
+    "native_parallel_grouped",
     "native_root_layout_62",
     "distribution_resources",
 ]
@@ -80,7 +81,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1103
+BACKEND_CASES = 1118
 BROWSER_CASES = 544
 PREFILL_CASES = 6
 

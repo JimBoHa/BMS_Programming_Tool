@@ -105,6 +105,7 @@ def pair(native, target, identity, mode, trial, returned, shape, *, combine_cloc
         raise ValueError("The original return did not start on the observed diagnostic.")
     return {
         "mode": mode,
+        **({"parallel_fan": True} if intent.get("parallel_fan") is True else {}),
         "monitor_receipt": intent["id"],
         "recovery_receipt": undo["id"],
         "observed_at": check["finished_at"],
