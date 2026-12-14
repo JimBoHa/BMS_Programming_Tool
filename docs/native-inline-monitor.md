@@ -1102,6 +1102,45 @@ For new grouped reviews, Studio writes each generated Activity before its ports 
 
 New CLI reviews use `--layout ordered-activities` by default. Previously reviewed files can still be reproduced with `--layout activities` or `--layout positioned-activities`. Exporting an older sealed CLI review that omitted the layout also reproduces its original file.
 
+## Inspecting parallel fan inputs before a draft
+
+Use the three files from one controller capture. This check runs locally and
+requires no object allocator. Choose the same fan profile you intend to review.
+
+```sh
+bms-tool parallel-reheat-draft --inspect-inputs --zone-state \
+  --application file-3.bin --static file-11.bin --dynamic file-12.bin
+```
+
+Omit `--zone-state` for a discrete relay. For other programs, select
+`--variable-speed` or `--master-instance` with the expected master device
+number. The controller name, instance, model, file hashes and application
+format identify the source of the result. The format numbers come from the
+application. They do not identify a firmware revision.
+
+- Check `local_inputs` for the duct sensor and the actual SF-S terminal.
+  The integral pressure pickup and network room sensor have separate entries.
+  A terminal in `unassigned_in_capture` may still have a wire connected.
+- A named binary input is only a candidate. `fan_path_matches` means the
+  selected drawing passed the existing fan topology checks, including the
+  local source used by the status block. Check `limitations` when the
+  selected path could not be verified. The full draft still requires its
+  own review.
+- Confirm the current switch in the field at a fan start and a stop.
+  Check its state labels and polarity against the actual circuit. A null
+  polarity means no explicit value was saved. A relay command or an
+  operator display of fan demand cannot prove motor operation.
+- For format 60/60, this command reports the terminal inventory only.
+  It also shows supported historical box flow results, when present, under
+  `historical_box_flow_results`. These readings have no live timestamp and
+  cannot establish current airflow. The original three files remain the
+  source of the stored results.
+
+Inspection creates no program copy, export approval or controller session.
+It cannot be combined with an allocator, purpose, response option or output
+path. It does not qualify a transfer or establish retention of flow history
+across a restart.
+
 ## Reviewing a parallel fan with a master controller
 
 A follower receives its fan request and heating demand over the network.

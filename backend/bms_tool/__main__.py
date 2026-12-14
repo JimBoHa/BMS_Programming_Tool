@@ -68,8 +68,14 @@ def main():
     )
     for name in ("application", "static", "dynamic"):
         parallel.add_argument("--" + name, type=Path, required=True)
-    parallel.add_argument("--first-instance", type=int, required=True)
-    parallel.add_argument("--purpose", choices=("observe", "control"), default="observe")
+    operation = parallel.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--first-instance", type=int)
+    operation.add_argument(
+        "--inspect-inputs",
+        action="store_true",
+        help="List saved input assignments and check the fan proof path without making a draft.",
+    )
+    parallel.add_argument("--purpose", choices=("observe", "control"))
     fan_profile = parallel.add_mutually_exclusive_group()
     fan_profile.add_argument(
         "--master-instance",
@@ -145,6 +151,24 @@ def main():
     elif args.command in ("inline-reheat-draft", "parallel-reheat-draft"):
         from .native_inline_draft import local_draft
 
+        if args.command == "parallel-reheat-draft":
+            if args.inspect_inputs:
+                if (
+                    args.purpose is not None
+                    or args.output is not None
+                    or args.review_sha256 is not None
+                    or args.low_gain
+                    or args.early_taper
+                ):
+                    parser.error(
+                        "--inspect-inputs cannot select a response, draft purpose or export."
+                    )
+                from .native_inline_draft import inspect_parallel_inputs
+
+                print(json.dumps(inspect_parallel_inputs(args), indent=2))
+                return
+            if args.purpose is None:
+                args.purpose = "observe"
         print(json.dumps(local_draft(args), indent=2))
     elif args.command == "caf":
         print(json.dumps(CafArchive(args.file.read_bytes()).summary(), indent=2))

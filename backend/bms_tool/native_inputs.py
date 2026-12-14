@@ -293,14 +293,11 @@ def replace_properties(app, record, replacements):
     return bytes(data[:-1] + additions + data[-1:])
 
 
-class NativeInputCompiler:
-    def __init__(self, files):
-        if set(files) != {3, 11, 12}:
-            raise ValueError("Input editing requires a complete native File 3/11/12 capture.")
-        self.files = dict(files)
-        merged, self.parameters = ParameterApplication(files[3], files[11], files[12]).compile()
-        self.qualification = qualify_parameter_additions(merged, self.parameters)
-        self.app = app = MoiIdentity(merged)
+class NativeInputInventory:
+    """Identify terminal owners without granting editing or transfer capabilities."""
+
+    def __init__(self, app):
+        self.app = app
         versions = app.summary()["format_versions"]
         if (versions["acs"], versions["dmcs"]) not in FORMATS:
             raise ValueError(
@@ -351,6 +348,16 @@ class NativeInputCompiler:
             if obj != f"analog-input,{record_instance(app, r)}":
                 raise ValueError("Analog input public/native identity is inconsistent.")
             self.inputs[obj] = r
+
+
+class NativeInputCompiler(NativeInputInventory):
+    def __init__(self, files):
+        if set(files) != {3, 11, 12}:
+            raise ValueError("Input editing requires a complete native File 3/11/12 capture.")
+        self.files = dict(files)
+        merged, self.parameters = ParameterApplication(files[3], files[11], files[12]).compile()
+        self.qualification = qualify_parameter_additions(merged, self.parameters)
+        super().__init__(MoiIdentity(merged))
 
     def source(self):
         app = self.app

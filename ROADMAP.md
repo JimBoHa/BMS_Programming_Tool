@@ -620,6 +620,11 @@ The [inline monitor](docs/native-inline-monitor.md) also checks an explicitly
 selected Unoccupied module behind a Not Set schedule on supported full
 windows. Commissioning still requires independent confirmation of the
 schedule owner and the actual command priorities after each restart.
+The [parallel input inspection](docs/native-inline-monitor.md#inspecting-parallel-fan-inputs-before-a-draft)
+lists recorded input assignments on format 60/60 and 62/62 applications.
+It separates contact presence from a matching release 62 fan path. Format
+60 historical flow results remain local evidence. Physical proof and
+history retention through a transfer need separate verification.
 The [parallel reheat draft](docs/native-inline-monitor.md#reviewing-a-discrete-parallel-fan-box)
 recognizes a discrete fan relay and its independent current input. The local
 comparison verifies that only the proportional valve input changes. Live
