@@ -35,10 +35,13 @@ unanswered property reads, including units and quality checks on the I/O.
 adds an optional slower opening curve for proportional reheat in ordered
 inline and parallel programs. A connected observation reports measured
 temperature excursions separately from whether the valve command matched
-the drawing. Field response still needs verification under load.
+the drawing. The low gain option limits opening to 0.8 percentage points per
+degree of headroom for high-output coils. Verify peak discharge and room
+warm-up under load.
 
 The [installed inline response review](docs/native-inline-monitor.md#changing-the-response-of-an-installed-inline-valve)
-can apply early taper to a verified standard inline drawing. It preserves
+can apply early taper or low gain to a verified standard inline drawing.
+It preserves
 the existing connections and both limits. A separate confirmation, an idle
 valve check and a fresh recoverable backup are required for this transfer.
 

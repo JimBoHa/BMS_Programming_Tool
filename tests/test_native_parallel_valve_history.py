@@ -116,23 +116,24 @@ async def test_confirmed_valve_keeps_fan_measurements_and_returns(native_link, m
 
 @pytest.mark.parametrize("model", ["MS-VMA1630-0", "FX-PCV1630-0"])
 @pytest.mark.parametrize("release", ["6.2.0.1054", "6.2.2.6"])
-@pytest.mark.parametrize("early_taper", [False, True])
-def test_one_wire_with_measured_history_preserves_the_fan_drawing(model, release, early_taper):
+@pytest.mark.parametrize("response", ["standard", "early-taper", "low-gain"])
+def test_one_wire_with_measured_history_preserves_the_fan_drawing(model, release, response):
     from bms_tool import native_parallel_valve_history as measured
 
     from .test_native_parallel_grouped import inputs
 
     identity, _, options, trials = inputs(model, release)
-    options.early_taper = early_taper
+    options.early_taper = response == "early-taper"
+    options.low_gain = response == "low-gain"
     original = grouped.counters.files(model=model)
     source = grouped.tools.restore.merged(original)[1]
     identity["object-name"] = source.summary()["name"]
     trials["original_shape"] = grouped.tools.proof.application_shape(source)
     observed, graph = grouped.grouped.compile_grouped(identity, original, options, trials)
     control, report = valve.draft.reviewed_draft(original, options, "control")
-    if early_taper:
+    if response != "standard":
         assert graph["discharge_response"] == report["compilation"]["discharge_response"]
-        assert graph["discharge_response"]["profile"] == "early-taper/1"
+        assert graph["discharge_response"]["profile"] == response + "/1"
     else:
         assert "discharge_response" not in graph
     points, saved, digest = totals.retained(original, identity)

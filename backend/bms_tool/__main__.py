@@ -74,7 +74,14 @@ def main():
     parallel.add_argument("--review-sha256")
     parallel.set_defaults(prototype=None, layout="ordered-activities")
     for draft_parser in (inline, parallel):
-        draft_parser.add_argument(
+        response = draft_parser.add_mutually_exclusive_group()
+        response.add_argument(
+            "--low-gain",
+            action="store_true",
+            help="For high-output proportional coils, cap opening at 0.8 percentage points "
+            "per degree Fahrenheit below the discharge limit. Confirm warm-up capacity.",
+        )
+        response.add_argument(
             "--early-taper",
             action="store_true",
             help="Begin tapering heat earlier and ramp up slowly. Requires a proportional "

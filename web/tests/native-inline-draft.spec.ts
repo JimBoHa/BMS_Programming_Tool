@@ -318,6 +318,60 @@ test("early taper is bound to the local draft and invalidates a previous review"
   await expect(response).toHaveValue("standard");
 });
 
+test("low gain requires its own review and advertises reduced capacity", async ({
+  page,
+  nativeScheduleWriteServer,
+}, testInfo) => {
+  const { panel } = await openDraft(page, nativeScheduleWriteServer.directory);
+  const response = panel.getByLabel("Heating valve response", { exact: true });
+  const review = panel.getByRole("button", { name: "Review local program" });
+  const save = panel.getByRole("button", { name: /Save reviewed/ });
+  await panel.getByLabel("Airflow sampling").selectOption("alternating-pulses");
+  await panel
+    .getByLabel("Logic block source", { exact: true })
+    .selectOption("built-in");
+  await response.selectOption("early");
+  await review.click();
+  await expect(save).toBeEnabled();
+  await response.focus();
+  await response.pressSequentially("Low");
+  await expect(response).toHaveValue("low-gain");
+  await expect(save).toHaveCount(0);
+  await expect(panel.getByText(/52% at 60°F and 8% at 115°F/)).toBeVisible();
+  const pending = page.waitForResponse((res) =>
+    res.url().endsWith("/inline-sequence/draft/review"),
+  );
+  await review.focus();
+  await review.press("Enter");
+  const reply = await pending;
+  const request = reply.request().postDataJSON();
+  expect(request.low_gain).toBe(true);
+  expect(request.early_taper).toBeUndefined();
+  const item = await reply.json();
+  expect(item.controller_queries).toBe(false);
+  expect(item.compilation.discharge_response).toEqual({
+    profile: "low-gain/1",
+    throttle_band_f: 125,
+    max_opening_per_tick_pct: 0.125,
+    reset_margin_f: 5,
+  });
+  await expect(save).toBeEnabled();
+  await expect(panel.getByText(/Check warm-up and peak/)).toBeVisible();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 920 });
+    await response.focus();
+    await response.scrollIntoViewIfNeeded();
+    await expect(response).toBeFocused();
+    await expect(response).toBeInViewport({ ratio: 1 });
+    await page.screenshot({
+      path: testInfo.outputPath(`low-gain-${width}.png`),
+    });
+  }
+  await response.selectOption("standard");
+  await expect(save).toHaveCount(0);
+  await expect(panel.getByText(/Check warm-up and peak/)).toHaveCount(0);
+});
+
 test("alternating pulses require a new local review", async ({
   page,
   nativeScheduleWriteServer,

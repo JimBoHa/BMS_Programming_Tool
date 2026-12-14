@@ -194,6 +194,7 @@ export function NativeBackupInspection({
               guardedSampling={source.inline_guarded_second_sampling === true}
               alternatingPulses={source.inline_alternating_pulses === true}
               earlyTaperAvailable={source.inline_early_taper === true}
+              lowGainAvailable={source.inline_low_gain === true}
               catalogue={
                 source.inline_primitive_catalogue === "inline-primitives-62/1"
                   ? source.inline_primitive_catalogue

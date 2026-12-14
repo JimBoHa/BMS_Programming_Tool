@@ -55,8 +55,9 @@ def test_rejects_active_heat_high_air_or_unverified_state():
 
 
 @pytest.mark.parametrize("routed", [False, True])
+@pytest.mark.parametrize("low_gain", [False, True], ids=["early", "low-gain"])
 async def test_response_change_verifies_idle_prior_command_and_restores_it(
-    native_link, monkeypatch, routed
+    native_link, monkeypatch, routed, low_gain
 ):
     peer, _, _, service, target = native_link
 
@@ -74,7 +75,8 @@ async def test_response_change_verifies_idle_prior_command_and_restores_it(
                 layout="ordered-activities",
                 sampling="alternating-pulses",
                 purpose="control",
-                early_taper=True,
+                early_taper=not low_gain,
+                low_gain=low_gain,
                 include_identifier_counts=True,
             ),
         )
@@ -88,7 +90,8 @@ async def test_response_change_verifies_idle_prior_command_and_restores_it(
                 **current,
                 "operation_id": "change-response-review",
                 "control_draft_sha256": drawing["review_sha256"],
-                "early_taper": True,
+                "early_taper": not low_gain,
+                "low_gain": low_gain,
                 "previous_valve": reference,
             }
         )
@@ -111,7 +114,9 @@ async def test_response_change_verifies_idle_prior_command_and_restores_it(
         with pytest.raises(ValueError, match="proportional inline"):
             await valve.review(service, options.model_copy(update={"parallel_fan": True}))
         with pytest.raises(ValueError, match="proportional inline"):
-            await valve.review(service, options.model_copy(update={"early_taper": False}))
+            await valve.review(
+                service, options.model_copy(update={"early_taper": False, "low_gain": False})
+            )
         read = peer_reads.limits
 
         def idle(t):
@@ -157,6 +162,13 @@ async def test_response_change_verifies_idle_prior_command_and_restores_it(
         assert changed["result"]["status"] == "verified", changed["result"]
         intent = changed["intent"]
         assert intent["response_change_confirmed"]
+        assert intent["valve_request"].get("low_gain", False) is low_gain
+        assert ("low_gain" in intent["valve_request"]) is low_gain
+        assert ("early_taper" in intent["valve_request"]) is not low_gain
+        swapped = deepcopy(intent)
+        swapped["valve_request"].update(early_taper=low_gain, low_gain=not low_gain)
+        with pytest.raises(ValueError):
+            valve.reconstruct(service, swapped)
         assert valve.reconstruct(service, intent) == peer.files[3] == candidate
         altered = deepcopy(intent)
         altered["response_change_confirmed"] = False
@@ -173,7 +185,7 @@ async def test_response_change_verifies_idle_prior_command_and_restores_it(
                 "mean": 42.0,
                 "demand": 100.0,
                 "duct": 115.0,
-                "proposed_valve": 25.0,
+                "proposed_valve": 8.0 if low_gain else 25.0,
                 "permit": True,
             }
 
@@ -185,7 +197,7 @@ async def test_response_change_verifies_idle_prior_command_and_restores_it(
             ),
         )
         assert observed["comparison"]["status"] == "matched"
-        assert observed["discharge_response"]["throttle_band_f"] == 40
+        assert observed["discharge_response"]["throttle_band_f"] == (125 if low_gain else 40)
         assert (
             observed["comparison"]["discharge_observation"]["status"]
             == "within-limit-while-sampled"

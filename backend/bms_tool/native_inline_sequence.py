@@ -14,7 +14,7 @@ from bacpypes3.primitivedata import (
 from .moi_application import _list
 from .moi_identity import MoiIdentity, sha
 from .moi_parameters import ParameterApplication
-from .native_discharge_response import EARLY, STANDARD
+from .native_discharge_response import EARLY, LOW_GAIN, STANDARD
 from .native_inline_monitor import MODELS, floating_valve_configuration, sources
 from .native_inputs import archive, encoded, raw_property, record_instance, replace_properties
 from .native_root_layout import assemble_root, verify_layout
@@ -641,7 +641,9 @@ class InlineSequenceCompiler:
         b = self.block("prevF", "Inline odd valve memory")
 
         def bank(label, active, own, other):
-            allowance = " gradual allowance" if self.response == EARLY else " five point allowance"
+            allowance = (
+                " gradual allowance" if self.response != STANDARD else " five point allowance"
+            )
             upper = q("add", label + allowance, other, self.response.opening_step)
             advanced = q("min", label + " bounded opening", target, upper)
             retained = self.select(label + " elapsed second", active, advanced, own)
@@ -935,6 +937,11 @@ class InlineSequenceCompiler:
         self.stage = "late"
         demandok = self.block("reliable", "Inline demand reliable", (513, demand))
         usable = self.select("Inline valid demand or zero", demandok, demand)
+        throttle_label = {
+            STANDARD: "Inline ten degree throttle band",
+            EARLY: "Inline forty degree throttle band",
+            LOW_GAIN: "Inline low gain throttle band",
+        }[self.response]
         cap = q(
             "min",
             "Inline maximum thermal opening",
@@ -943,9 +950,7 @@ class InlineSequenceCompiler:
                 "max",
                 "Inline nonnegative thermal cap",
                 0,
-                q("mul", "Inline forty degree throttle band", dif, 2.5)
-                if self.response == EARLY
-                else q("mul", "Inline ten degree throttle band", dif, 10),
+                q("mul", throttle_label, dif, self.response.gain),
             ),
         )
         target = q(
