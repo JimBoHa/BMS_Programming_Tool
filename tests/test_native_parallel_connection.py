@@ -63,6 +63,91 @@ def test_independent_contact_and_command_under_connected_demand(command, current
         assert running.compare(altered, signals, [])["status"] == "mismatch"
 
 
+@pytest.mark.parametrize(
+    "command,current,reason",
+    [
+        (False, False, "primary_flow_below_threshold"),
+        (True, False, "fan_current_missing"),
+        (False, True, "fan_current_unexpected"),
+        (True, True, None),
+    ],
+)
+def test_isolated_air_lockout_groups_index_the_observed_command(command, current, reason):
+    rows, keys = trace(command, current)
+    result = running.compare(rows, keys, [])
+    assert result["status"] == "matched"
+    proof = result["permissions"]
+    groups = proof["air_lockout_indices"]
+    observed = [i for indices in groups.values() for i in indices]
+    assert len(set(observed)) == len(observed) == proof["flow_lockout"]
+    assert {k for k, indices in groups.items() if indices} == ({reason} if reason else set())
+    if reason is not None:
+        assert 10 in groups[reason]  # low primary flow
+        assert (44 in groups[reason]) == (command != current)  # above threshold
+    assert not set(observed).intersection(result["settling_reads"])
+    assert all(rows[i]["temperature_proof"] and rows[i]["actual_valve"] == 0 for i in observed)
+    assert not result["physical_position_verified"]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"heat_enable": False},
+        {"temperature_proof": False, "duct": 126.0},
+        {"ready": False, "count": 0.0, "mean": 0.0, "flow_proof": False},
+        {"permit": True},
+        {"actual_valve": 1.0},
+        {"proposed_valve": 1.0},
+        {"flow_proof": False},
+        {"closing_clock": 1},
+    ],
+)
+def test_do_not_credit_unsettled_or_competing_fan_proof(edit):
+    rows, keys = trace(True, False)
+    rows[44].update(edit)
+    evidence = running.compare(rows, keys, [])["permissions"]["air_lockout_indices"]
+    assert 43 in evidence["fan_current_missing"]
+    assert all(44 not in indices for indices in evidence.values())
+
+
+@pytest.mark.parametrize("field", ["fan_requested", "fan_proven"])
+def test_conversion_mismatch_does_not_identify_a_physical_contact_failure(field):
+    rows, keys = trace(True, False)
+    rows[44][field] = not rows[44][field]
+    result = running.compare(rows, keys, [])
+    assert result["status"] == "mismatch"
+    groups = result["permissions"]["air_lockout_indices"]
+    assert groups["fan_conversion_mismatch"] == [44]
+    assert 44 not in groups["fan_current_missing"]
+
+
+def test_stopped_fan_and_inline_use_the_same_primary_lockout():
+    rows, keys = trace(False, False)
+    for row in rows:
+        row["demand"] = row["demand"] if row["permit"] else 0.0
+    parallel = running.compare(rows, keys, [])
+    for key in ("fan_command", "fan_contact", "fan_requested", "fan_proven"):
+        del keys[key]
+        for row in rows:
+            del row[key]
+    inline = running.compare(rows, keys, [])
+    assert parallel["status"] == inline["status"] == "matched"
+    assert parallel["permissions"] == inline["permissions"]
+    assert inline["permissions"]["air_lockout_indices"]["primary_flow_below_threshold"]
+    assert inline["low_flow_with_demand"] == 0
+
+
+def test_no_inferred_cause_without_permission_signals():
+    rows, keys = trace(True, False)
+    for field in running.PERMISSIONS:
+        del keys[field]
+        for row in rows:
+            del row[field]
+    result = running.compare(rows, keys, [])
+    assert "permissions" not in result
+    assert result["protection"]["fan"]["disagreement"] > 0
+
+
 @pytest.mark.asyncio
 async def test_observed_parallel_fan_to_single_wire_and_verified_return(native_link, monkeypatch):
     peer, _, _, service, target = native_link
