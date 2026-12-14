@@ -193,7 +193,11 @@ def _coverage(runs):
         # seconds, and never choose a sample based on the value it returned.
         rows, alignment = run["observations"], run["clock_alignment"]
         gaps = cadence.validate(
-            alignment, rows, missed=timing.get("missed_polls"), controller_time=True
+            alignment,
+            rows,
+            missed=timing.get("missed_polls"),
+            controller_time=True,
+            bounded_countdown=True,
         )
         clock = stamps.Clock(indication=True)
         covered = set()

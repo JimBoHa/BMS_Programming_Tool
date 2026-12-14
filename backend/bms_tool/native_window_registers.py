@@ -8,7 +8,15 @@ MAX_REQUESTS = 480
 MAX_SECONDS = 420
 HOST_POLL_SECONDS = 2.5
 STAMPED_POLL_SECONDS = 5.0
+MAX_COUNTDOWN_HUNDREDTHS = 500
 LOOKBACK = 4
+
+
+def incompatible_origin(lower, upper, *, bounded_countdown):
+    """Use the whole trace's bound, even after a controller clock realignment."""
+    if bounded_countdown:
+        return lower - upper > MAX_COUNTDOWN_HUNDREDTHS / 100
+    return lower >= upper
 
 
 def slots(graph):
@@ -109,6 +117,7 @@ def compare(
     centered=False,
     indication=False,
     poll_gaps=(),
+    bounded_countdown=False,
 ):
     """Require a consistent time origin and direct observations for every term in each mean.
 
@@ -124,6 +133,8 @@ def compare(
         raise ValueError("Centered reads require 30 registers and controller timing.")
     if indication and (not centered or mode != "airflow-30"):
         raise ValueError("The airflow indication requires centered airflow observations.")
+    if bounded_countdown and not (centered and (indication or mode == "clock-30")):
+        raise ValueError("A bounded countdown requires centered controller time evidence.")
     if len(rows) > MAX_REQUESTS:
         raise ValueError("Too many observations.")
     if device_frames is not None and len(device_frames) != len(rows):
@@ -167,7 +178,7 @@ def compare(
             last = position
             lower = max(lower, start - advance - 1)
             upper = min(upper, stop - advance)
-        if lower >= upper:
+        if incompatible_origin(lower, upper, bounded_countdown=bounded_countdown):
             mistakes["inconsistent_time_origin"] += 1
         # A device-timed read brackets the signals at their origin. Other
         # methods have only the host round trip to establish a short read.
