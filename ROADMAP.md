@@ -25,6 +25,9 @@ local delay cannot consume the controller's response window.
 The application service also aligns the BACnet and host reply timers for
 each reviewed File 3 block. It waits up to 15 seconds for a matching reply
 and keeps the single-dispatch rule and existing recovery checks.
+During [pending readback](docs/native-backup-failures.md#recover-one-lost-verification-read),
+an operator can allow up to three extra reads for separate missing file blocks.
+The existing one-read allowance remains the default when recovery is enabled.
 
 GitHub is the authoritative implementation baseline, including its newer field
 work and controller-centered interface. Future work starts from current `main`,

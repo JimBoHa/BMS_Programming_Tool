@@ -15,6 +15,100 @@ from .test_native_applications import apply_request, review
 from .test_native_applications import native_link as native_link  # noqa: F401
 
 
+def test_extra_file_read_limit_requires_an_explicit_recovery_request():
+    base = dict(operation_id="check-file-limit", receipt_id="a" * 32)
+    assert NativeReadback(**base).max_extra_file_reads == 1
+    for limit in (2, 3):
+        with pytest.raises(ValidationError):
+            NativeReadback(**base, max_extra_file_reads=limit)
+        parsed = NativeReadback(**base, recover_missing_file_reply=True, max_extra_file_reads=limit)
+        assert parsed.max_extra_file_reads == limit
+    for invalid in (False, True, "2", 2.0, None, -1, 0, 4):
+        with pytest.raises(ValidationError):
+            NativeReadback(**base, recover_missing_file_reply=True, max_extra_file_reads=invalid)
+
+
+@pytest.mark.parametrize(
+    "limit,losses,fault,verified",
+    [
+        (2, 2, "", True),
+        (3, 3, "", True),
+        (2, 3, "", False),
+        (3, 4, "", False),
+        (3, 2, "same", False),
+        (3, 2, "position", False),
+        (3, 2, "server", False),
+    ],
+)
+async def test_extra_file_reads_share_one_budget_and_never_retry_a_retry(
+    native_link, monkeypatch, limit, losses, fault, verified
+):
+    peer, bacnet, _, service, _ = native_link
+    first = await awaiting_read(native_link, monkeypatch)
+    original = peer.do_AtomicReadFileRequest
+    starts = len(peer.events)
+    captures = service.storage.captures()
+    reader = service.files.read
+    blocks = [(11, 0), (12, 0), (3, 0), (3, 64)][:losses]
+    if losses == 2 and not fault:
+        blocks = [(3, 0), (3, 64)]
+    seen = {key: [] for key in blocks}
+
+    async def small(session, file_id, *, chunk, **kwargs):
+        return await reader(session, file_id, chunk=64, **kwargs)
+
+    async def miss(packet):
+        access = packet.accessMethod.streamAccess
+        block = (int(packet.fileIdentifier[1]), int(access.fileStartPosition))
+        if block in seen:
+            assert int(access.requestedOctetCount) == 64
+            seen[block].append(packet.apduInvokeID)
+            if len(seen[block]) == 1:
+                if fault == "server" and block == blocks[1]:
+                    await peer.response(
+                        AbortPDU(True, packet.apduInvokeID, AbortReason.noResponse, context=packet)
+                    )
+                return
+            if block == blocks[1]:
+                if fault == "same":
+                    return
+                if fault == "position":
+                    access.fileStartPosition = 1
+        await original(packet)
+
+    monkeypatch.setattr(service.files, "read", small)
+    monkeypatch.setattr(peer, "do_AtomicReadFileRequest", miss)
+    record = await service.reconcile(
+        operation_id="verify-distinct-blocks",
+        receipt_id=first["intent"]["id"],
+        recover_missing_file_reply=True,
+        max_extra_file_reads=limit,
+    )
+    outcome = record["latest_readback"]
+    recovery = outcome["file_read_recovery"]
+    assert recovery["maximum_extra_reads"] == limit
+    attempts = recovery["attempts"]
+    expected = blocks[:1] if fault == "server" else blocks[:limit]
+    assert [(e["file"], e["offset"]) for e in attempts] == expected
+    for key, ids in seen.items():
+        assert len(ids) == len(set(ids)) == (2 if key in expected else 1)
+    for event in attempts:
+        key = (event["file"], event["offset"])
+        assert seen[key] == [event["original_invoke_id"], event["additional_invoke_id"]]
+        assert event["verified"] is (not (key == blocks[1] and fault in ("same", "position")))
+    events = peer.events[starts:]
+    assert events[0] == ("state", "start-backup") and events[-1] == ("state", "end-backup")
+    assert all(e[0] == "read" for e in events[1:-1])
+    assert record["intent"] == first["intent"] and record["result"] == first["result"]
+    assert not bacnet.app.asap.clientTransactions and not bacnet.lock.locked()
+    if verified:
+        assert not record["pending"] and outcome["status"] == "verified"
+        assert service.storage.load(outcome["verification_capture_id"])[1] == peer.files
+    else:
+        assert record["pending"] and outcome["status"] == "unknown"
+        assert service.storage.captures() == captures and "verification_capture_id" not in outcome
+
+
 async def awaiting_read(link, monkeypatch):
     peer, _, _, service, _ = link
     _, plan = await review(link)
@@ -47,12 +141,27 @@ async def test_readback_option_is_strict_session_scoped_and_never_a_capture_opti
         reply = client.post(api + "/readback", json=body, headers=headers)
         assert reply.status_code == 422
         assert reply.json() == {"detail": "Native transfer receipt is unavailable."}
+        extended = dict(body, max_extra_file_reads=3)
+        assert client.post(api + "/readback", json=extended).status_code == 403
+        reply = client.post(api + "/readback", json=extended, headers=headers)
+        assert reply.status_code == 422 and reply.json() == {
+            "detail": "Native transfer receipt is unavailable."
+        }
+        invalid = client.post(
+            api + "/readback", json=dict(body, max_extra_file_reads=4), headers=headers
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"][0]["loc"][-1] == "max_extra_file_reads"
         wrong = dict(body, recover_missing_file_reply="yes")
         assert client.post(api + "/readback", json=wrong, headers=headers).status_code == 422
         capture = dict(**target, operation_id="check-capture", recover_missing_file_reply=True)
         invalid = client.post(api + "/capture", json=capture, headers=headers)
         assert invalid.status_code == 422
         assert invalid.json()["detail"][0]["loc"][-1] == "recover_missing_file_reply"
+        capture = dict(**target, operation_id="capture-limit", max_extra_file_reads=2)
+        invalid = client.post(api + "/capture", json=capture, headers=headers)
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"][0]["loc"][-1] == "max_extra_file_reads"
         assert not peer.events
         assert client.get("/api/session").json()["field_network_open"] is False
 
