@@ -14,6 +14,8 @@ The [running valve command check](docs/native-inline-monitor.md#checking-the-run
 reports upstream heat demand, the limited command and the controller output
 separately after a verified grouped valve connection. It records gaps and
 unconfirmed transitions and leaves physical movement for field testing.
+The opening and closing station checks share a bounded allowance for
+unanswered property reads, including units and quality checks on the I/O.
 
 [Grouped transfer checks](docs/native-inline-monitor.md#recovering-a-preflight-read)
 can repeat an unanswered station or priority read before a download.

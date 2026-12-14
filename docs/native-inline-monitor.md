@@ -747,6 +747,14 @@ controller target, that `receipt_id` and a new `operation_id` to
 be used here. Check the same station, its active program and its command
 priorities before using an observation to investigate performance.
 
+During the opening and closing station checks, the tool can repeat an
+unanswered property read twice. The two checks share a limit of four
+extra reads. This covers properties such as duct temperature units and
+reliability. Recovered reads appear in `missed_identity_reads` with the
+phase, object, property and time. A changed route, explicit rejection or
+invalid response stops the check. File reads and timed command samples
+retain their own limits. No command or transfer is repeated.
+
 The response separates three readings in percent.
 
 | Field | Meaning |

@@ -6,6 +6,7 @@ from . import native_inline_grouped_readback as readback
 from . import native_inline_grouped_valve as valve
 from . import native_inline_handoff as handoff
 from . import native_observation_reads as reads
+from . import native_preflight_reads as preflight
 from . import native_window_log as log
 from . import native_window_observation as observation
 from .application_store import utc
@@ -38,7 +39,9 @@ def permission_selection(image, graph, ordered):
                 continue
             oid = app.reader.scalar(row, 75)
             parent = (app.reader.scalar(row, 32527) or "").rpartition(".")[0]
-            if (original and parent == root and oid not in added) or (not original and oid in added):
+            if (original and parent == root and oid not in added) or (
+                not original and oid in added
+            ):
                 matches.append(oid)
         if len(matches) != 1 or not matches[0]:
             raise ValueError(f"Missing or ambiguous heating permission signal {label}.")
@@ -206,12 +209,17 @@ async def observe(native, options):
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
 
-            async def station():
-                with observation.identity_budget(session, source, "controller-time", missed=lost):
+            async def station(phase):
+                # The same bounded budget covers both station checks. Leave
+                # File reads and timed control polls on their own budgets.
+                with (
+                    preflight.scope(session, phase, lost),
+                    observation.identity_budget(session, source, "controller-time", missed=lost),
+                ):
                     return await readback.identity(native, session, source)
 
             native.phase("verify-connected-valve")
-            restart = await station()
+            restart = await station("valve observation opening station check")
             limit = int(
                 await native.path._read(session, options.device, "max-apdu-length-accepted")
             )
@@ -231,7 +239,8 @@ async def observe(native, options):
                 )
             native.phase("verify-valve-after-observation")
             await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
-            if await station() != restart or native.storage.receipt(intent["id"]) != record:
+            closing = await station("valve observation closing station check")
+            if closing != restart or native.storage.receipt(intent["id"]) != record:
                 raise ValueError("The connected program restarted or its receipt changed.")
             native.path._guard(session)
         evidence = {

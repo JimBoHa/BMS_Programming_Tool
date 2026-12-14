@@ -148,7 +148,49 @@ async def check_grouped_activation(native_link, monkeypatch, sampling, *, routed
                 running.reviewed(
                     service, request.model_copy(update={"receipt_id": result["intent"]["id"]})
                 )
-            recorded = await running.observe(service, request)
+            if routed:
+                duct = receipt["intent"]["compilation"]["points"]["duct"]
+                previous = peer.do_ReadPropertyRequest
+                attempts = []
+                block = True
+
+                async def lose_units(packet):
+                    if (
+                        str(packet.objectIdentifier) == duct
+                        and int(packet.propertyIdentifier) == 117
+                    ):
+                        attempts.append(packet.apduInvokeID)
+                        if block or len(attempts) in (1, 3):
+                            return
+                    await previous(packet)
+
+                with monkeypatch.context() as isolated:
+                    isolated.setattr(peer, "do_ReadPropertyRequest", lose_units)
+                    with pytest.raises(ValueError, match="No reply during .*opening station check"):
+                        await running.observe(
+                            service, request.model_copy(update={"operation_id": "no-duct-units"})
+                        )
+                    assert len(attempts) == len(set(attempts)) == 3
+                    attempts.clear()
+                    block = False
+                    recorded = await running.observe(service, request)
+                assert (
+                    len(attempts) == 4 and attempts[0] != attempts[1] and attempts[2] != attempts[3]
+                )
+                losses = recorded["missed_identity_reads"]
+                assert 2 <= len(losses) <= 4
+                assert [
+                    row["phase"]
+                    for row in losses
+                    if row["object"] == duct and row["property"] == 117
+                ] == [
+                    "valve observation opening station check",
+                    "valve observation closing station check",
+                ]
+                assert all(row["at"] for row in losses)
+                assert recorded["missed_control_polls"] == []
+            else:
+                recorded = await running.observe(service, request)
             outcome = recorded["comparison"]
             assert recorded["read_only"] and not recorded["authorizes_transfer"]
             assert outcome["status"] == "matched", outcome
