@@ -70,7 +70,13 @@ def main():
         parallel.add_argument("--" + name, type=Path, required=True)
     parallel.add_argument("--first-instance", type=int, required=True)
     parallel.add_argument("--purpose", choices=("observe", "control"), default="observe")
-    parallel.add_argument(
+    fan_profile = parallel.add_mutually_exclusive_group()
+    fan_profile.add_argument(
+        "--zone-state",
+        action="store_true",
+        help="Review a local zone-state fan relay drawing with independent current proof. No transfer.",
+    )
+    fan_profile.add_argument(
         "--variable-speed",
         action="store_true",
         help="Review a local fan PID drawing with independent current proof. No transfer.",

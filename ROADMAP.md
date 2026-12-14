@@ -622,6 +622,10 @@ The [variable-speed draft](docs/native-inline-monitor.md#reviewing-a-variable-sp
 adds a local comparison for a parallel fan PID and independent current switch.
 It considers the current and previous requests and speed together, leaving
 the fan loop intact. Transfer, live proof and restart qualification remain open.
+The [zone-state draft](docs/native-inline-monitor.md#reviewing-a-parallel-fan-driven-by-zone-state)
+compares a local proportional valve change after an existing fan command
+hierarchy. It requires independent current proof and preserves the existing
+zone decision table. This profile has no field transfer path.
 The [parallel fan diagnostic](docs/native-inline-monitor.md#testing-a-parallel-fan-box-without-changing-its-output-connections)
 can transfer a compact clock or airflow test on a verified idle fan box.
 Review and apply check the independent fan points and automatic command

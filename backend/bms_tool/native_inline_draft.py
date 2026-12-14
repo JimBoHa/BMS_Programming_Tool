@@ -135,7 +135,15 @@ def compile_draft(
 
 
 def _parallel_draft(
-    files, first, purpose, early, comparison_key, *, low_gain=False, variable_speed=False
+    files,
+    first,
+    purpose,
+    early,
+    comparison_key,
+    *,
+    low_gain=False,
+    variable_speed=False,
+    zone_state=False,
 ):
     from .native_parallel_sequence import compare_pair, compile_parallel
 
@@ -143,6 +151,8 @@ def _parallel_draft(
     tuning = {"early_taper": True} if early else {"low_gain": True} if low_gain else {}
     if variable_speed is not False:
         tuning["variable_speed"] = variable_speed
+    if zone_state is not False:
+        tuning["zone_state"] = zone_state
     image, report = compile_parallel(files, first, purpose=purpose, **tuning)
     if purpose == "control":
         observed, _ = compile_parallel(files, first, purpose="observe", **tuning)
@@ -337,6 +347,7 @@ def local_draft(options):
                 "valve_connection",
                 low_gain=getattr(options, "low_gain", False),
                 variable_speed=getattr(options, "variable_speed", False),
+                zone_state=getattr(options, "zone_state", False),
             )
         return compile_draft(
             files,
