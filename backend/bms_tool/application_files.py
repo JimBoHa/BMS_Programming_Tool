@@ -216,7 +216,11 @@ class ApplicationFiles:
         )
         await self.exchange(session, request, SimpleAckPDU, before_send=before_send)
 
-    async def read(self, session, file_id, *, chunk=416, recovery=None):
+    async def read(self, session, file_id, *, chunk=416, recovery=None, recovery_limit=1):
+        if type(recovery_limit) is not int or not 1 <= recovery_limit <= 3:
+            raise ValueError("Allow one to three additional backup reads.")
+        if recovery_limit > 1 and recovery is None:
+            raise ValueError("Additional reads require an active verification record.")
         if type(file_id) is not int or not 1 <= file_id <= 4194302:
             raise ValueError("Select an actual File identifier.")
         if type(chunk) is not int or not 32 <= chunk <= 416:
@@ -226,7 +230,16 @@ class ApplicationFiles:
             offset = len(result)
             request = stream_request(file_id, offset, chunk)
             extra = None
-            recoverable = recovery is not None and not recovery and file_id in (3, 11, 12)
+            recoverable = (
+                recovery is not None
+                and file_id in (3, 11, 12)
+                and len(recovery) < recovery_limit
+                and all(
+                    event.get("verified") is True
+                    and (event["file"], event["offset"]) != (file_id, offset)
+                    for event in recovery
+                )
+            )
             try:
                 try:
                     reply = await self.exchange(
@@ -236,8 +249,8 @@ class ApplicationFiles:
                         **({"track_read": True} if recoverable else {}),
                     )
                 except MissingFileReply:
-                    # One additional *read* for the whole verification, within
-                    # the original backup session. No state or write service.
+                    # One extra read per missing block. All files share the
+                    # same budget. The extra exchange is never retried.
                     if not recoverable:
                         raise
                     self.path._guard(session)

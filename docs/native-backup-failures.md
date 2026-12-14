@@ -30,8 +30,11 @@ interface with the existing receipt ID and a new operation ID. The optional
 This option is available only for a pending transfer with a confirmed
 application file and confirmed End Restore. Session authorization still applies.
 
-With this option set, a new verification backup can request one missing
-block again across Files 11, 12 and 3 combined. The client must have finished
+By default, enabling this option allows one extra read across Files 11, 12
+and 3 combined. If several different blocks have gone unanswered, an operator
+can also set `max_extra_file_reads` to 2 or 3 on that readback request.
+The limit must be an integer. A larger limit requires
+`recover_missing_file_reply=true`. The client must have finished
 dispatching the read and been waiting for a reply. A local timeout or the
 client's own no-response indication qualifies only if the wire observer saw
 neither a reply nor a rejected matching packet. The additional request uses
@@ -44,6 +47,9 @@ the original transaction, the new transaction if dispatched, and the recovered
 block length and digest if validated. The block's verification flag concerns
 only that response. Check the enclosing readback status, native file digest,
 preservation results and controller state for the application outcome.
-The earlier failed result remains in the journal. A second loss or an
-unconfirmed End Backup leaves verification unresolved. The option never
+The earlier failed result remains in the journal. Each block can be requested
+one additional time. Its response must pass verification before another
+missing block can use the remaining allowance. A failed extra read, a loss
+after the allowance runs out or an unconfirmed End Backup leaves verification
+unresolved. The option never
 resends a state command or a file write and never starts a restore.

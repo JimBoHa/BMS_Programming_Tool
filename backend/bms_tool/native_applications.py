@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from bacpypes3.apdu import ReadPropertyACK, ReadPropertyRequest
 from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
 from fastapi import APIRouter, Response
-from pydantic import Field, SecretStr, StrictBool, field_validator
+from pydantic import Field, SecretStr, StrictBool, field_validator, model_validator
 
 from . import native_inline_activation as inline_activation
 from . import native_inline_heat_transfer as inline_heat
@@ -241,6 +241,13 @@ def backup_effects():
 
 class NativeReadback(InstanceReconcile):
     recover_missing_file_reply: StrictBool = False
+    max_extra_file_reads: int = Field(default=1, strict=True, ge=1, le=3)
+
+    @model_validator(mode="after")
+    def require_recovery_request(self):
+        if self.max_extra_file_reads > 1 and not self.recover_missing_file_reply:
+            raise ValueError("Enable missing file reply recovery before increasing its limit.")
+        return self
 
 
 class NativeCapture(DeviceDetailsRequest):
@@ -569,7 +576,9 @@ class NativeApplications(
             raise ValueError("Native and standard controller identities disagree.")
         return identity, info
 
-    async def capture_session(self, options, session, *, identity=None, file_recovery=None):
+    async def capture_session(
+        self, options, session, *, identity=None, file_recovery=None, file_recovery_limit=1
+    ):
         self.storage.require_capture_capacity()
         self.phase("capturing original application and saved parameters")
         if identity is None:
@@ -593,6 +602,8 @@ class NativeApplications(
             for file_id in (11, 12, 3):
                 self.phase(f"capturing backup File {file_id}")
                 extra = {} if file_recovery is None else {"recovery": file_recovery}
+                if file_recovery_limit != 1:
+                    extra["recovery_limit"] = file_recovery_limit
                 files[file_id] = await self.files.read(session, file_id, chunk=chunk, **extra)
         except (ValueError, TimeoutError, OSError, sqlite3.Error, asyncio.CancelledError) as exc:
             capture_error = exc
@@ -1447,7 +1458,9 @@ class NativeApplications(
                 max(0, min(RESTORE_READINESS_INTERVAL, deadline - time.monotonic()))
             )
 
-    async def verify(self, session, intent, *, recover_missing_file_reply=False):
+    async def verify(
+        self, session, intent, *, recover_missing_file_reply=False, max_extra_file_reads=1
+    ):
         self.phase("reading back the physical station")
         change_kind = intent.get("change_kind", "instance")
         if change_kind not in (
@@ -1603,8 +1616,13 @@ class NativeApplications(
         try:
             extra = {}
             if recover_missing_file_reply:
-                result["file_read_recovery"] = {"maximum_extra_reads": 1, "attempts": []}
+                result["file_read_recovery"] = {
+                    "maximum_extra_reads": max_extra_file_reads,
+                    "attempts": [],
+                }
                 extra["file_recovery"] = result["file_read_recovery"]["attempts"]
+                if max_extra_file_reads > 1:
+                    extra["file_recovery_limit"] = max_extra_file_reads
             backup, files, _ = await self.capture_session(
                 options, session, identity=observed["identity"], **extra
             )
@@ -2589,6 +2607,8 @@ class NativeApplications(
                 ):
                     raise ValueError("Select a pending application with a confirmed transfer.")
                 extra["recover_missing_file_reply"] = True
+                if request.max_extra_file_reads > 1:
+                    extra["max_extra_file_reads"] = request.max_extra_file_reads
             self.instances._endpoint(options, self.bacnet.require())
             if self.bacnet.config.get("local_address") != intent["connector_config"].get(
                 "local_address"
