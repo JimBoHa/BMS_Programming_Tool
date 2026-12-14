@@ -1062,6 +1062,55 @@ commands. It creates no transfer authorization or replacement recovery
 snapshot. A restart and independent readback would be needed to demonstrate
 controller retention.
 
+### Carry measured fan history through a diagnostic and its return
+
+Use this option when the parallel fan has completed a cycle and its live
+counts and run times are ahead of the saved parameters. It applies only to
+the compact parallel clock and airflow tests on the supported release 62
+profiles. Keep the exact original backup. The local copy remains a separate
+download and the transfer service does not accept a replacement file.
+
+1. Keep the relay and independent current switch idle. Use
+   `inline-monitor/fan-totals/review` with the original capture. If the
+   status is `matched`, use the usual workflow. If it is `live_ahead`,
+   retain the returned `copy_binding_sha256`. Resolve changing or divergent
+   readings before continuing.
+2. Use that digest as `fan_history_binding_sha256` in
+   `inline-monitor/review` for the same capture with `parallel_fan` and
+   `compact_window` enabled. Select `clock-30` or `airflow-30`.
+   Inspect `compilation.fan_history`. Check the relay and proof input,
+   old and measured totals, and the diagnostic and return file digests.
+   The service reconstructs both files, reverses the four counter edits
+   in memory and checks all remaining native bytes.
+3. With the normal application transfer and monitor confirmations,
+   explicitly set `fan_history_confirmed` to true. The service takes a new
+   backup, rebuilds the files and reads the fan totals twice again. A new
+   cycle invalidates the review before dispatch. A transfer interrupts
+   control and the controller restarts.
+4. Check the installed file, saved parameters and `fan_history_readback`.
+   If any result is uncertain, use readback on the same receipt. Do not
+   repeat the transfer. Retain the original, the new backup and the
+   complete receipt.
+5. For the return, review the totals against the original capture again.
+   Supply the fresh binding and the verified monitor receipt ID as
+   `fan_history_binding_sha256` and `fan_monitor_receipt_id` to
+   `application-restore/preview`, along with the original restore source.
+   Check any additional complete fan cycles. The service must still see
+   the installed diagnostic on the same controller. A missing receipt,
+   a different program or a decreasing total blocks this return.
+6. Use the new review and the usual historical restore and transfer
+   confirmations plus `fan_history_confirmed` at
+   `application-restore/apply`. Verify the four totals after restart,
+   the remaining saved configuration and the original program connections.
+   The preservation report identifies the four measured values separately
+   from an exact historical restore.
+
+The original backup keeps its historical values. An ordinary historical
+restore uses those historical values. The paired option sends no individual
+counter or output commands. A successful peer test cannot establish that a
+particular controller will retain the new totals or that the current switch
+is physically wired.
+
 ### Testing a parallel fan box without changing its output connections
 
 First check the backup and local draft. On a compatible unit, use

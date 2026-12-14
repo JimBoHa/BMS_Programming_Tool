@@ -89,6 +89,43 @@ async def read_station(native, session, identity, points):
         raise ValueError("The selected fan controller route changed during inspection.")
 
 
+async def sample_pair(native, session, identity, points):
+    """Read both totals twice with identity, operation and fan-state checks around each pair."""
+    samples = []
+    await read_station(native, session, identity, points)
+    for _ in range(2):
+        sample = {}
+        for name, obj in points.items():
+            sample[name] = {}
+            for key, pid in FIELDS.items():
+                value = int(await native.input_atomic(session, obj, pid, Unsigned))
+                if not 0 <= value <= 4294967295:
+                    raise ValueError("Invalid Unsigned32 fan total.")
+                sample[name][key] = value
+        samples.append(sample)
+        await read_station(native, session, identity, points)
+    return samples
+
+
+def binding(capture, image, rows, status, samples):
+    """Stable evidence excludes timestamps and individual read retries."""
+    return {
+        "profile": PROFILE,
+        "target": capture["target"],
+        "identity": capture["identity"],
+        "capture_id": capture["id"],
+        "snapshot_sha256": capture["evidence_sha256"],
+        "effective_sha256": image,
+        "status": status,
+        "points": rows,
+        "samples": samples,
+        "scope": "Retained and live fan counters only. A transfer requires a separate review.",
+        "authorizes_transfer": False,
+        "device_writes": 0,
+        "read_only": True,
+    }
+
+
 async def review(native, options):
     """Never retain an apply plan, enter backup mode or change either counter."""
     async with native.operation(options.operation_id, "inspect-parallel-fan-totals"):
@@ -98,41 +135,18 @@ async def review(native, options):
             raise ValueError("Reselect the original backup before reading fan totals.")
         identity = capture["identity"]
         points, saved, image = retained(files, identity)
-        samples, missed = [], []
+        missed = []
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             with preflight.scope(session, preflight.FAN_TOTALS, missed):
-                await read_station(native, session, identity, points)
-                for _ in range(2):
-                    sample = {}
-                    for name, obj in points.items():
-                        sample[name] = {}
-                        for key, pid in FIELDS.items():
-                            value = int(await native.input_atomic(session, obj, pid, Unsigned))
-                            if not 0 <= value <= 4294967295:
-                                raise ValueError("Invalid Unsigned32 fan total.")
-                            sample[name][key] = value
-                    samples.append(sample)
-                    await read_station(native, session, identity, points)
+                samples = await sample_pair(native, session, identity, points)
         if native.check_capture(options) != (capture, files):
             raise ValueError("The retained controller capture changed while reading fan totals.")
         rows, status = compare(points, saved, samples)
         result = {
-            "profile": PROFILE,
+            **binding(capture, image, rows, status, samples),
             "observed_at": utc(),
-            "target": capture["target"],
-            "identity": identity,
-            "capture_id": options.capture_id,
-            "snapshot_sha256": options.snapshot_sha256,
-            "effective_sha256": image,
-            "status": status,
-            "points": rows,
-            "samples": samples,
             "missed_reads": missed,
-            "scope": "Retained and live fan counters only. A transfer requires a separate review.",
-            "authorizes_transfer": False,
-            "device_writes": 0,
-            "read_only": True,
         }
         if status == "live_ahead":
             # Time and individual read retries can differ on a second live observation.

@@ -11,6 +11,7 @@ from bacpypes3.object import Object
 from bacpypes3.primitivedata import Boolean, Enumerated, ObjectIdentifier, Real, Unsigned
 from pydantic import Field, StrictBool
 
+from . import native_parallel_history as history
 from .application_preservation import runtime_parameter_changes
 from .application_store import PROFILE as APPLICATION_PROFILE
 from .application_store import utc
@@ -32,6 +33,7 @@ class MonitorReview(DeviceDetailsRequest):
 
 
 class ClockMonitorReview(MonitorReview):
+    fan_history_binding_sha256: Hash | None = None
     parallel_fan: StrictBool = False
     local_unoccupied_module: str | None = Field(default=None, pattern=MODULE)
     paired_allocation_reads: StrictBool = False
@@ -74,6 +76,7 @@ class MonitorApply(StrictModel):
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
     review_sha256: Hash
     monitor_confirmed: StrictBool
+    fan_history_confirmed: StrictBool = False
     application_transfer_confirmed: StrictBool
 
 
@@ -405,6 +408,11 @@ async def review(native, options):
 
     async with native.operation(options.operation_id, "review-inline-monitor"):
         native.available(options)
+        binding = getattr(options, "fan_history_binding_sha256", None)
+        if binding is not None and (
+            not options.parallel_fan or options.window_probe not in ("clock-30", "airflow-30")
+        ):
+            raise ValueError("Fan history requires a parallel clock or airflow observation.")
         capture, files = native.check_capture(options)
         if capture["evidence_sha256"] != options.snapshot_sha256:
             raise ValueError("The retained physical backup changed. Review the current capture.")
@@ -453,6 +461,12 @@ async def review(native, options):
             )
             if fallback:
                 guard["local_fallback"] = fallback
+            if binding is not None:
+                measurement, misses = await history.measure(
+                    native, session, capture, files, binding
+                )
+                out, compilation = history.install(capture, files, measurement, out, compilation)
+                guard["fan_history_missed_reads"] = misses
         instance = int(ObjectIdentifier(options.device)[1])
         body = dict(
             profile=APPLICATION_PROFILE,
@@ -480,6 +494,11 @@ async def review(native, options):
                 + (
                     " on an idle parallel fan box with verified relay and current input"
                     if compilation.get("parallel_fan")
+                    else ""
+                )
+                + (
+                    " carrying both measured fan counters and elapsed times into the diagnostic and its reviewed return image"
+                    if binding is not None
                     else ""
                 )
                 + (" and a gated timing register" if with_register else "")
@@ -530,6 +549,8 @@ def validate_review(plan):
         or not isinstance(body.get("compilation"), dict)
         or body.get("parallel_fan", False) is not getattr(plan["options"], "parallel_fan", False)
         or body["compilation"].get("parallel_fan", False) is not body.get("parallel_fan", False)
+        or body["compilation"].get("fan_history", {}).get("copy_binding_sha256")
+        != getattr(plan["options"], "fan_history_binding_sha256", None)
         or ("sampling_register" in body["compilation"])
         != getattr(plan["options"], "sample_register", False)
         or ("register_input_activity" in body["compilation"])
@@ -558,7 +579,7 @@ def fresh_compile(native, body, files):
     if reviewed["evidence_sha256"] != body["snapshot_sha256"]:
         raise ValueError("The reviewed original backup has changed.")
     fresh_current(before, files)
-    return compile_monitor(
+    out, report = compile_monitor(
         files,
         body["first_instance"],
         allow_floating="floating_valve" in body["compilation"],
@@ -570,12 +591,17 @@ def fresh_compile(native, body, files):
         compact_window=reviewed_compact(body["compilation"]),
         parallel_fan=body.get("parallel_fan", False),
     )
+    return history.monitor(body, reviewed, files, out, report)
 
 
 def reconstruct(native, intent):
+    return reconstruct_stored(native.storage, intent)
+
+
+def reconstruct_stored(storage, intent):
     if intent.get("operation_profile") != PROFILE or intent.get("monitor_confirmed") is not True:
         raise ValueError("The monitor receipt has no matching confirmed operation.")
-    _, files = native.storage.load(intent["backup_id"])
+    _, files = storage.load(intent["backup_id"])
     out, report = compile_monitor(
         files,
         intent["first_instance"],
@@ -590,6 +616,13 @@ def reconstruct(native, intent):
         window_revision=intent["compilation"].get("window_probe", {}).get("revision", 1),
         parallel_fan=intent.get("parallel_fan", False),
     )
+    if "fan_history" in intent["compilation"]:
+        history.confirm_recorded(intent, intent["compilation"]["fan_history"])
+        capture, source_files = storage.load(intent["review_capture_id"])
+        fresh_current(source_files, files)
+        out, report = history.monitor(intent, capture, files, out, report)
+    elif "fan_history_confirmed" in intent:
+        raise ValueError("The recorded fan history is missing.")
     if (
         report != intent["compilation"]
         or sha(out) != intent["payload_sha256"]

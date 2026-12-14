@@ -15,6 +15,7 @@ from .native_snapshot_restore import (
     PROFILE,
     SCOPE,
     Hash,
+    Identifier,
     RestoreSource,
     compile_restore,
     require_restore_source,
@@ -25,10 +26,13 @@ from .property_evidence import PropertyEvidence
 
 
 class RestorePreview(RestoreSource, DeviceDetailsRequest):
+    fan_history_binding_sha256: Hash | None = None
+    fan_monitor_receipt_id: Identifier | None = None
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
 
 
 class RestoreApply(StrictModel):
+    fan_history_confirmed: StrictBool = False
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
     review_sha256: Hash
@@ -53,6 +57,9 @@ class NativeSnapshotRestoreOperations:
         from .native_applications import PLAN_SECONDS, backup_effects
 
         options = RestorePreview(**arguments)
+        if (options.fan_history_binding_sha256 is None) != (options.fan_monitor_receipt_id is None):
+            raise ValueError("Select both the installed diagnostic and its fan history.")
+        fan_return = None
         request = options.model_dump(include=set(RestoreSource.model_fields))
         _, desired = self.restore_source(request)
         require_restore_source(desired)
@@ -70,11 +77,20 @@ class NativeSnapshotRestoreOperations:
                         "Current identity/firmware differs from the retained restore source."
                     )
                 current, files, _ = await self.capture_session(options, session, identity=actual)
+                if options.fan_monitor_receipt_id is not None:
+                    from . import native_parallel_history as history
+
+                    capture, source_files = history.original(self.storage, request)
+                    measured, misses = await history.measure(
+                        self, session, capture, source_files, options.fan_history_binding_sha256
+                    )
+                    fan_return = (options.fan_monitor_receipt_id, measured)
             output, reloaded, compilation = compile_restore(
                 self.storage,
                 request,
                 {"capture_id": current["id"], "snapshot_sha256": current["evidence_sha256"]},
                 files,
+                fan_return=fan_return,
             )
             if reloaded != desired:
                 raise ValueError("The retained restore source changed during current capture.")
@@ -105,12 +121,25 @@ class NativeSnapshotRestoreOperations:
                 "created_at": utc(),
                 "expires_at": (datetime.now(UTC) + timedelta(seconds=PLAN_SECONDS)).isoformat(),
             }
+            if fan_return:
+                body["fan_history_missed_reads"] = misses
+                body["parameter_policy"] = (
+                    "Return the verified diagnostic to its original saved settings with both "
+                    "measured fan counts and elapsed times. The original backup stays unchanged."
+                )
             validate_evidence(body)
             return self.retain_plan(body, options, app, config)
 
     @staticmethod
     def validate_restore_plan(body, options):
         validate_evidence(body)
+        compilation = body["compilation"]
+        if (
+            compilation.get("fan_monitor_receipt_id") != options.fan_monitor_receipt_id
+            or compilation.get("fan_history", {}).get("copy_binding_sha256")
+            != options.fan_history_binding_sha256
+        ):
+            raise ValueError("The selected fan diagnostic or its measured totals changed.")
         if body["restore_source"]["request"] != options.model_dump(
             include=set(RestoreSource.model_fields)
         ):

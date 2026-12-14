@@ -602,7 +602,11 @@ compares two live samples with the selected capture before transfer review.
 It reports unsaved runtime separately from changed or inconsistent readings.
 The [local fan history copy](docs/native-inline-monitor.md#save-a-local-copy-with-recent-fan-history)
 uses a second pair of readings to carry measured totals into a separate draft.
-Transfer review, recovery and live retention of those totals remain open.
+[Paired fan history](docs/native-inline-monitor.md#carry-measured-fan-history-through-a-diagnostic-and-its-return)
+can include those four measurements in a separately reviewed clock or
+airflow diagnostic and in the return to the original program. Both
+operations require explicit confirmation, a stable idle fan and a fresh
+comparison. Independent field retention still needs verification.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.
