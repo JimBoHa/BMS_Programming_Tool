@@ -54,7 +54,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Both Chromium jobs also run the complete authored backend transfer group.
     # Allow time for the additional round trips without changing test deadlines.
-    timeout-minutes: 65
+    timeout-minutes: ${{ matrix.browser == 'chromium' && 120 || 65 }}
     strategy:
       fail-fast: false
       matrix:
