@@ -1,6 +1,12 @@
 """Identify a discrete parallel fan and its independent physical proof in a release-62 drawing."""
 
-from bacpypes3.primitivedata import CharacterString, Enumerated, ObjectIdentifier, TagClass
+from bacpypes3.primitivedata import (
+    CharacterString,
+    Enumerated,
+    ObjectIdentifier,
+    TagClass,
+    Unsigned,
+)
 
 from .moi_application import _atomic, _expect
 from .moi_identity import MoiIdentity, sha
@@ -39,14 +45,24 @@ def topology(app, graph):
     ):
         raise ValueError("The parallel profile requires a supported release-62 terminal.")
 
+    def require_field(row, prop, kind, expected):
+        tags = row["properties"].get(prop, {}).get("tags", [])
+        try:
+            if len(tags) == 1 and _atomic(tags[0], kind) == expected:
+                return
+        except (ValueError, TypeError):
+            pass
+        raise ValueError(f"Unverified fan field {prop} or incompatible native datatype.")
+
     def point(cid, name, terminal, pin, number, oid):
         p = single(
             (r for r in app.records if r["class_id"] == cid and read(r, 2390) == name),
             f"Expected one local {name}.",
         )
+        require_field(p, pin, Unsigned, number)
+        require_field(p, 931, Enumerated, 83)
         if (
-            (read(p, 31), read(p, pin), read(p, 931), read(p, 4), read(p, 46))
-            != (terminal, number, 83, "On", "Off")
+            (read(p, 31), read(p, 4), read(p, 46)) != (terminal, "On", "Off")
             or read(p, 75) != str(ObjectIdentifier((oid, record_instance(app, p))))
             or any(
                 r is not p
@@ -61,11 +77,10 @@ def topology(app, graph):
     command = point(239, "SF-C", "BO OUT1", 990, 1, 4)
     proof = point(242, "SF-S", "UI IN2", 519, 2, 3)
     points = _reheat_sources(app, graph, fan_output=command)
-    if (
-        read(command, 518) != 0
-        or read(points["duct"], 519) != 1
-        or read(points["duct"], 31) != "UI IN1"
-    ):
+    require_field(command, 518, Enumerated, 0)
+    require_field(points["duct"], 519, Unsigned, 1)
+    require_field(points["valve"], 990, Unsigned, 4)
+    if read(points["duct"], 31) != "UI IN1":
         raise ValueError("Unrecognized supply fan output or discharge temperature assignment.")
     blocks = graph["blocks"]
     order = graph["execution_order"]
@@ -102,7 +117,12 @@ def topology(app, graph):
             if ref.rpartition(".")[0] == block["ref"] and read(r, 3365) == pin
         )
         child = single(candidates, "Missing or ambiguous fan pin.")
-        if (child["class_id"], read(child, 74), read(child, 931)) != (cid, 2, 647):
+        require_field(child, 3365, Enumerated, pin)
+        require_field(child, 74, Unsigned, 2)
+        require_field(child, 931, Enumerated, 647)
+        if 3113 in child["properties"]:
+            require_field(child, 3113, Enumerated, 0)
+        if child["class_id"] != cid:
             raise ValueError("The fan program requires two-state Off/On ports.")
         return child
 

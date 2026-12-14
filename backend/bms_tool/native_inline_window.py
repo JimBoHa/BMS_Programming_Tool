@@ -54,10 +54,19 @@ async def check_capacity(native, session, identity, compilation):
     ):
         raise ValueError("Window observation needs the proportional 62/62 clock profile.")
     resources = compilation["window_probe"]["resources"]
+    fan = compilation.get("parallel_fan") is True
+    if fan and (
+        not compact_diagnostic(compilation)
+        or not {"fan_command", "fan_status"}.issubset(compilation.get("points", {}))
+        or not 0 < compilation["new_records"] <= 600
+        or not 0 < resources["records"] - compilation["new_records"] <= 1300
+        or compilation.get("expanded_increase", 0) <= 0
+    ):
+        raise ValueError("Outside the separate parallel fan observation envelope.")
     # Commissioning envelope for this fixed diagnostic, not a loader specification.
     if (
         resources["root_members"] > 200
-        or resources["records"] > 1800
+        or resources["records"] > (1900 if fan else 1800)
         or resources["root_bytes"] > 5500
     ):
         raise ValueError("Window diagnostic exceeds its reviewed drawing or record envelope.")
@@ -66,6 +75,8 @@ async def check_capacity(native, session, identity, compilation):
         return int(await native.input_atomic(session, identity["device"], pid, Unsigned))
 
     maximum, used, free = await read(1291), await read(1292), await read(863)
+    if fan and free <= compilation["expanded_increase"]:
+        raise ValueError("Insufficient space for the complete parallel fan observation.")
     new = len(compilation["added_objects"])
     if not 0 < used < maximum or new != compilation["new_records"] or free <= 0:
         raise ValueError("The live object budget or memory reading is inconsistent.")

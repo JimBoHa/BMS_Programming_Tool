@@ -247,9 +247,20 @@ def compile_monitor(
     window_probe="off",
     window_revision=2,
     compact_window=False,
+    parallel_fan=False,
 ):
     from .native_inline_window import MODES
 
+    if type(parallel_fan) is not bool or (
+        parallel_fan
+        and (
+            not compact_window
+            or window_revision != 2
+            or window_probe not in ("clock-30", "airflow-30")
+            or not preserve_root_layout
+        )
+    ):
+        raise ValueError("The parallel fan requires a complete compact clock or airflow window.")
     if not isinstance(compact_window, bool) or (compact_window and window_probe == "off"):
         raise ValueError("Select a complete window before choosing a three-input sum.")
     if window_probe not in MODES or (window_probe != "off" and sample_register):
@@ -288,7 +299,12 @@ def compile_monitor(
     g = app.reader.diagram(ref, retained_activity_refs=True)
     if any(read(r, 2390) in (CLOCK, PREVIOUS) for r in app.records):
         raise ValueError("This application already includes the sampling monitor.")
-    physical = sources(app, g, allow_floating=allow_floating)
+    if parallel_fan:
+        from .native_parallel_reheat import topology
+
+        physical, _ = topology(app, g)
+    else:
+        physical = sources(app, g, allow_floating=allow_floating)
     valve = physical["valve"]
     floating = floating_valve_configuration(app, valve) if valve["class_id"] == 251 else None
     taken = {
@@ -557,6 +573,14 @@ def compile_monitor(
         **({"register_input_activity": activity} if activity is not None else {}),
         "added_objects": identifiers,
         "points": {k: read(v, 75) for k, v in physical.items()},
+        **(
+            {
+                "parallel_fan": True,
+                "expanded_increase": len(actual.data) - len(MoiIdentity(files[3]).data),
+            }
+            if parallel_fan
+            else {}
+        ),
         **({"floating_valve": floating} if floating is not None else {}),
         "saved_settings": merge["matched_parameters"],
         "parameter_qualification": qualification,

@@ -1010,3 +1010,35 @@ fan start and stop against independent current feedback, the actual airflow
 path across the coil, sensor quality, restart persistence, program capacity,
 command ownership and valve behavior on the installed release. The local
 report leaves physical proof and transfer qualification open.
+
+### Testing a parallel fan box without changing its output connections
+
+First check the backup and local draft. On a compatible unit, use
+`inline-monitor/review` with `parallel_fan: true`, `compact_window: true`
+and `window_probe: "clock-30"` or `"airflow-30"`. Keep the original capture,
+route and instance range in the request. Omitting the parallel option keeps
+the existing inline check. A fan profile must have the captured relay and
+current switch, with an inactive default wherever a fan pin supplies one.
+
+The review reads the fan terminals, type, polarity, state labels, service,
+reliability, status flags and values. Both points must be off, the automatic
+relay entry must be inactive at priority 16 and priorities 1–15 must be empty.
+The valve and damper commands must also be zero. The tool repeats these
+checks after checking the proposed object identifiers and before transfer.
+A fan current input that is off during review does not demonstrate that it
+will close during operation.
+
+The separate compact fan diagnostic allows up to 1,300 original records
+and 600 additions. The root stays within 200 members and 5,500 bytes.
+Projected usage cannot exceed 85% of the reported object capacity. Free
+object memory must exceed the increase in expanded file size. Those limits
+screen candidate files. A successful restart and independent readback
+establish whether the installed controller accepted that specific file.
+
+Apply a reviewed observation once using `inline-monitor/apply` during an
+approved service window. The download interrupts controller processing.
+Reconcile any uncertain receipt before sending another change. Use
+`inline-monitor/observe` to verify the sampling behavior, then restore and
+verify the captured application and its command owners. This test preserves
+all original output wiring. A connected parallel valve and its fan proof
+under load require separate qualification.

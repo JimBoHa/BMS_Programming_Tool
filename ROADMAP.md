@@ -593,6 +593,10 @@ recognizes a discrete fan relay and its independent current input. The local
 comparison verifies that only the proportional valve input changes. Live
 qualification still requires matched fan feedback, transfer and restart checks,
 and observed heat protection on each supported release.
+The [parallel fan diagnostic](docs/native-inline-monitor.md#testing-a-parallel-fan-box-without-changing-its-output-connections)
+can transfer a compact clock or airflow test on a verified idle fan box.
+Review and apply check the independent fan points and automatic command
+priority. These observation transfers preserve the original output wiring.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.
