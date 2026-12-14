@@ -248,6 +248,28 @@ def same_countdown(row, *, connected):
     )
 
 
+def fan_permits(row):
+    """A stopped fan can use measured primary air. A requested fan needs current."""
+    active = row["fan_command"]
+    return row["ready"] and (
+        active == row["fan_requested"]
+        and row["fan_contact"] == row["fan_proven"]
+        and active == row["fan_contact"]
+        and (active or row["mean"] >= row["threshold"])
+    )
+
+
+def fan_sample(row, fan, errors):
+    if row["fan_command"] != row["fan_requested"] or row["fan_contact"] != row["fan_proven"]:
+        errors["fan_conversion"] += 1
+    if row["fan_command"] != row["fan_contact"]:
+        fan["disagreement"] += 1
+    elif row["fan_command"]:
+        fan["proven_running"] += 1
+    else:
+        fan["idle"] += 1
+
+
 def compare_control(rows, selectors, *, missed=None, connected=False):
     """Check each stable controller observation against instantaneous protection limits."""
     errors = Counter()
@@ -267,6 +289,7 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
     if fan.intersection(selectors) and not fan.issubset(selectors):
         raise ValueError("A parallel fan comparison requires both fan points and both conversions.")
     parallel = fan.issubset(selectors)
+    feedback = {"proven_running": 0, "disagreement": 0, "idle": 0}
     for index, row in enumerate(rows):
         if set(row) != set(selectors) | {"requested", "received"}:
             raise ValueError("An observation must include every selected signal.")
@@ -280,7 +303,7 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
                     raise ValueError("Invalid permission or history flag.")
             elif type(v) not in (int, float) or not math.isfinite(v):
                 raise ValueError("Invalid numeric observation.")
-        if parallel and any(row[k] for k in fan):
+        if parallel and not connected and any(row[k] for k in fan):
             errors["fan_left_idle"] += 1
         start, end = row["requested"], row["received"]
         if (
@@ -309,6 +332,8 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
             waiting_since = None
             continue
         stable += 1
+        if parallel and connected:
+            fan_sample(row, feedback, errors)
         valve = row["proposed_valve"]
         mean = row["mean"]
         headroom = row["limit"] - row["duct"]
@@ -323,7 +348,12 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
             errors["inconsistent_history"] += 1
         if not (0 <= valve <= 100 and 0 <= row["actual_valve"] <= 100):
             errors["output_range"] += 1
-        if row["permit"] and (not row["ready"] or mean < row["threshold"] or headroom <= 0):
+        flow_ok = (
+            fan_permits(row)
+            if parallel and connected
+            else row["ready"] and mean >= row["threshold"]
+        )
+        if row["permit"] and (not flow_ok or headroom <= 0):
             errors["unsafe_permission"] += 1
         if headroom <= 0:
             reset_required = True
@@ -359,6 +389,7 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
         "stable_reads": stable,
         "countdown_advance": elapsed,
         "low_flow_reads": low,
+        **({"fan": feedback} if parallel and connected else {}),
         "at_limit_reads": at_limit,
         "taper_reads": taper,
         "positive_proposals": positive,

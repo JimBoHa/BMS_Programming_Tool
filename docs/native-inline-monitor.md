@@ -1069,3 +1069,35 @@ Keep the evidence and repeat the observation when the fan is off. This
 test checks the primary-air path. It cannot verify the running fan, switch
 closure under load or physical valve travel. The original heating command
 continues to control the valve throughout this observation.
+
+### Connect a verified parallel valve
+
+After the grouped idle observation, capture the unchanged running
+application again and keep the verified return file. Use the original
+source capture to review a local parallel control draft. Include
+`parallel_fan: true` at `inline-sequence/grouped/valve/review`. Supply the
+latest observation receipt and evidence hash, the new backup and the
+reviewed control draft digest. Review the command owners before applying.
+The tool checks the idle terminals again before transferring the file.
+
+The two drawings have the same object list and execution order. Only the
+input wire to the proportional heating valve changes. The byte count can
+change when the source port number has a different encoded length. Every
+other record comes from the running program with its current saved values.
+The original fan command, current switch, heating enable and damper remain
+in place. Confirm firmware, settings, command priorities and the installed
+application after restart.
+
+The connected valve observation checks the physical points and both
+conversions. After the history window is ready, the valve may respond to
+heating demand when the fan is requested and the current switch is on.
+When both are off, primary airflow must reach its adjustable threshold. A
+disagreement between command and switch blocks heat even above that
+threshold. The temperature and heating enable conditions still apply.
+Request permission inputs to check these separately.
+
+The comparison counts idle, proven running and disagreement readings.
+A closed valve during a missing fan proof can be a correct interlock
+response. Check the disagreement count separately and verify fan start
+and stop before accepting the installation. A file match or a matched
+command cannot establish mechanical valve movement or air delivery.

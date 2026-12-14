@@ -38,7 +38,9 @@ def permission_selection(image, graph, ordered):
                 continue
             oid = app.reader.scalar(row, 75)
             parent = (app.reader.scalar(row, 32527) or "").rpartition(".")[0]
-            if (original and parent == root and oid not in added) or (not original and oid in added):
+            if (original and parent == root and oid not in added) or (
+                not original and oid in added
+            ):
                 matches.append(oid)
         if len(matches) != 1 or not matches[0]:
             raise ValueError(f"Missing or ambiguous heating permission signal {label}.")
@@ -76,7 +78,7 @@ def reviewed(native, options):
         or preserved.get("controls_outputs") is not True
     ):
         raise ValueError("Select this controller's verified heating valve connection receipt.")
-    # Reconstruct the active file, including the two changed connections. Only the
+    # Reconstruct the active file, including the reviewed connections. Only the
     # I/O definitions and signal locations come from the earlier observed program.
     image = valve.reconstruct(native, intent)
     graph = intent["compilation"]
@@ -110,8 +112,9 @@ def permission_evidence(rows, settled, pending):
     for i in sorted(settled + pending):
         row = rows[i]
         enabled, flow, temp = row["heat_enable"], row["flow_proof"], row["temperature_proof"]
+        coil_air = readback.fan_permits(row) if "fan_command" in row else flow
         if (
-            row["permit"] != (enabled and flow and temp)
+            row["permit"] != (enabled and coil_air and temp)
             or flow != (row["ready"] and row["mean"] >= row["threshold"])
             or (temp and row["duct"] >= row["limit"])
         ):
@@ -124,9 +127,9 @@ def permission_evidence(rows, settled, pending):
             evidence["heating_disabled"] += 1
         elif not row["ready"] or row["actual_valve"] > 0.1 or row["proposed_valve"] > 0.01:
             continue
-        elif not flow and not temp:
+        elif not coil_air and not temp:
             evidence["combined_lockout"] += 1
-        elif not flow:
+        elif not coil_air:
             evidence["flow_lockout"] += 1
         elif not temp and row["duct"] >= row["limit"]:
             evidence["temperature_lockout"] += 1
