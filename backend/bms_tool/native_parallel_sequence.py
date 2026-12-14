@@ -92,6 +92,10 @@ class ParallelSequence(AlternatingPulseInlineCompiler):
         available = self.select("Both fan points in service", fault, 0.0, 1.0)
         trusted = self.select("Verified fan service or zero", both, available)
         checks.append(q("gt", "Fan service proven", trusted, 0.5))
+        return self.checked_airflow(primary, checks, request, status)
+
+    def checked_airflow(self, primary, checks, request, status):
+        q = self.arithmetic
         running = q(
             "and",
             "Fan request with current proof",
@@ -111,18 +115,88 @@ class ParallelSequence(AlternatingPulseInlineCompiler):
         return self.combine([*checks, flow], "and", "Valid parallel airflow proof")
 
 
-def compile_parallel(files, first_instance, *, purpose, early_taper=False, low_gain=False):
+class VariableSpeedSequence(ParallelSequence):
+    """Read the original selector and PID, leaving their speed and enable wires intact."""
+
+    output_names = frozenset({"HTG-O", "DPR-O", "SF-O"})
+
+    def physical_sources(self):
+        points, self.fan_signals = topology(self.application, self.g, variable_speed=True)
+        return points
+
+    def checked_airflow(self, primary, checks, request, status):
+        q = self.arithmetic
+        previous = self.fan_signals["previous_request"]
+        speed = self.fan_signals["fan_speed"]
+        # The fan loop runs before the selector, from its previous value.
+        # A startup or coast-down must not create a one-scan primary-air bypass.
+        checks.append(self._enum("Prior fan request reliable", previous))
+        current_on = self._enum("Fan requested", request, 1)
+        current_off = self._enum("No fan request", request, 0)
+        prior_on = self._enum("Previous fan request", previous, 1)
+        prior_off = self._enum("Previous fan off", previous, 0)
+        checks.extend(
+            [
+                q("or", "Fan request in range", current_on, current_off),
+                q("or", "Prior fan request in range", prior_on, prior_off),
+                self.block("reliable", "Fan speed reliable", (513, speed)),
+                q("ge", "Nonnegative fan speed", speed, 0.0),
+                q("ge", "Fan speed at most 100", 100.0, speed),
+            ]
+        )
+        requested = self.combine(
+            [current_on, prior_on, q("gt", "Positive fan speed", speed, 0.0)],
+            "or",
+            "Fan operation requested",
+        )
+        running = q(
+            "and",
+            "Fan request with current proof",
+            requested,
+            self._enum("Fan current present", status, 1),
+        )
+        through_primary = self.combine(
+            [
+                primary,
+                current_off,
+                prior_off,
+                q("ge", "Fan speed at zero", 0.0, speed),
+                self._enum("No fan current", status, 0),
+            ],
+            "and",
+            "Primary air without fan request",
+        )
+        flow = q("or", "Air across parallel coil", running, through_primary)
+        return self.combine([*checks, flow], "and", "Valid parallel airflow proof")
+
+
+def compile_parallel(
+    files, first_instance, *, purpose, early_taper=False, low_gain=False, variable_speed=False
+):
     if purpose not in ("observe", "control"):
         raise ValueError("Choose an observation or control draft.")
-    compiler = ParallelSequence(files, catalogue(files[3]), first_instance)
+    if type(variable_speed) is not bool:
+        raise ValueError("Choose a binary relay or variable-speed fan explicitly.")
+    cls = VariableSpeedSequence if variable_speed else ParallelSequence
+    compiler = cls(files, catalogue(files[3]), first_instance)
     compiler.response = choice(early_taper, low_gain)
     qualification = qualify_parameter_additions(compiler.application.source, compiler.merge)
     compiler.body()
     image, report = compiler.export(
         shadow=purpose == "observe", grouped=True, position_additions=True, parent_first=True
     )
+    details = {"profile": "native-parallel-reheat-draft/1"}
+    if variable_speed:
+        details = {
+            "profile": "native-variable-speed-reheat-draft/1",
+            "fan_signals": {k: list(v) for k, v in compiler.fan_signals.items()},
+            "fan_terminals": {
+                k: compiler.read(compiler.physical[k], 31)
+                for k in ("fan_command", "fan_status", "duct")
+            },
+        }
     return image, {
-        "profile": "native-parallel-reheat-draft/1",
+        **details,
         "purpose": purpose,
         "inputs_sha256": {str(i): sha(files[i]) for i in (3, 11, 12)},
         "primitive_catalogue": VERSION,
@@ -134,7 +208,9 @@ def compile_parallel(files, first_instance, *, purpose, early_taper=False, low_g
     }
 
 
-def compare_pair(files, observation, control, *, early_taper=False, low_gain=False):
+def compare_pair(
+    files, observation, control, *, early_taper=False, low_gain=False, variable_speed=False
+):
     """Independently rebuild both images. Only the valve input may change."""
     from collections import Counter
 
@@ -198,7 +274,12 @@ def compare_pair(files, observation, control, *, early_taper=False, low_gain=Fal
         raise ValueError("Only the physical heating valve input may be connected.")
     for role, doc in (("observe", old), ("control", new)):
         image, _ = compile_parallel(
-            files, first, purpose=role, early_taper=early_taper, low_gain=low_gain
+            files,
+            first,
+            purpose=role,
+            early_taper=early_taper,
+            low_gain=low_gain,
+            variable_speed=variable_speed,
         )
         if MoiIdentity(image).data != doc.data:
             raise ValueError("The drawing cannot be reproduced from the selected source files.")

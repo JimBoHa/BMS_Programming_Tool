@@ -367,7 +367,7 @@ class InlineSequenceCompiler:
         )
         allowed = {240: {81, 85, 1433}, 527: {3368}}
         if any(source_record is self.physical.get(key) for key in ("fan_status", "fan_command")):
-            allowed.update({239: {81}, 242: {81}})
+            allowed.update({239: {81}, 241: {81}, 242: {81}})
         required(
             property_id in allowed.get(source_record["class_id"], set())
             and boolean == (property_id in {81, 3368}),

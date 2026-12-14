@@ -70,6 +70,11 @@ def main():
         parallel.add_argument("--" + name, type=Path, required=True)
     parallel.add_argument("--first-instance", type=int, required=True)
     parallel.add_argument("--purpose", choices=("observe", "control"), default="observe")
+    parallel.add_argument(
+        "--variable-speed",
+        action="store_true",
+        help="Review a local fan PID drawing with independent current proof. No transfer.",
+    )
     parallel.add_argument("--output", type=Path)
     parallel.add_argument("--review-sha256")
     parallel.set_defaults(prototype=None, layout="ordered-activities")

@@ -62,6 +62,7 @@ BACKEND = [
     "native_inline_valve_observation",
     "native_inline_paired",
     "native_parallel_reheat",
+    "native_parallel_speed",
     "native_parallel_observation",
     "native_parallel_totals",
     "native_parallel_cycle_copy",
@@ -90,7 +91,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1282
+BACKEND_CASES = 1301
 BROWSER_CASES = 546
 PREFILL_CASES = 6
 
