@@ -62,6 +62,17 @@ def main():
     )
     inline.add_argument("--output", type=Path)
     inline.add_argument("--review-sha256")
+    parallel = sub.add_parser(
+        "parallel-reheat-draft",
+        help="Review a local parallel fan reheat draft with independent current proof.",
+    )
+    for name in ("application", "static", "dynamic"):
+        parallel.add_argument("--" + name, type=Path, required=True)
+    parallel.add_argument("--first-instance", type=int, required=True)
+    parallel.add_argument("--purpose", choices=("observe", "control"), default="observe")
+    parallel.add_argument("--output", type=Path)
+    parallel.add_argument("--review-sha256")
+    parallel.set_defaults(prototype=None, layout="ordered-activities")
     for name in ("validate", "simulate", "export", "caf"):
         p = sub.add_parser(name)
         p.add_argument("file", type=Path)
@@ -100,7 +111,7 @@ def main():
         from .native_inline_heat import local_copy
 
         print(json.dumps(local_copy(args), indent=2))
-    elif args.command == "inline-reheat-draft":
+    elif args.command in ("inline-reheat-draft", "parallel-reheat-draft"):
         from .native_inline_draft import local_draft
 
         print(json.dumps(local_draft(args), indent=2))
