@@ -2008,6 +2008,10 @@ class NativeApplications(
         ) and ("fan_history" in plan["body"]["compilation"])
         if getattr(request, "fan_history_confirmed", False) is not history_required:
             raise ValueError("Confirm the exact fan history selection in this review.")
+        if inline_operation is grouped_valve and request.response_change_confirmed is not (
+            plan["options"].previous_valve is not None
+        ):
+            raise ValueError("Confirm only the heating response change selected in this review.")
         if (
             not request.application_transfer_confirmed
             or (
@@ -2261,10 +2265,18 @@ class NativeApplications(
                     private_folder = self.storage.directory / backup["id"]
                     private_write(private_folder / "reviewed-application.bin", output)
                     self.available(options)
+                    # Submission already consumed a current token before any field checks.
+                    # Only a reviewed, output-independent large drawing may explicitly
+                    # reserve extra validation time on a slow trunk.
+                    dispatch_by = (
+                        inline_grouped.dispatch_deadline(plan)
+                        if inline_operation is inline_grouped
+                        else plan["expires"]
+                    )
                     if (
                         self.bacnet.require() is not plan["app"]
                         or self.bacnet.config != plan["config"]
-                        or time.monotonic() >= plan["expires"]
+                        or time.monotonic() >= dispatch_by
                         or seal(self.credentials.get()) != plan["credentials_digest"]
                     ):
                         raise ValueError(
@@ -2346,6 +2358,12 @@ class NativeApplications(
                                     ),
                                     **inline_operation.receipt_fields(options),
                                     inline_operation.CONFIRMATION: True,
+                                    **(
+                                        {"response_change_confirmed": True}
+                                        if inline_operation is grouped_valve
+                                        and request.response_change_confirmed
+                                        else {}
+                                    ),
                                 }
                                 if inline_operation
                                 else {

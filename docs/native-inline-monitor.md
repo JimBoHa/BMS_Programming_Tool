@@ -776,6 +776,14 @@ and a fresh backup of the running observation.
    inputs as in the grouped review. Inspect the two existing destinations,
    the additional output port and the fresh response trace. A later grouped
    observation, restart, modified tuning or changed source requires review.
+   For a slow routed connection, you can include `"routed_valve_reads": true`
+   in this review. The review and the last check before transfer will count
+   a reply taking up to five seconds only when both controller ticks match.
+   A change of tick excludes that reading. A longer reply fails the check.
+   The review reports the longest poll in seconds. At least 30 stable reads,
+   35 seconds of controller progress, full airflow history and all output
+   checks are still required. Omitting the option preserves the original
+   timing rules and receipt format. This setting never retries a write.
 3. POST the one-use token, review digest and new operation ID to
    `inline-sequence/grouped/valve/apply` with both `valve_connection_confirmed`
    and `application_transfer_confirmed`. Studio repeats the checks, backs up
@@ -814,12 +822,59 @@ primary airflow is high. When both fan signals are off, primary airflow
 can permit heat. The running fan path also requires a valid history.
 Mismatched fan signals inhibit heat.
 
-Use `--early-taper` for local CLI drafts or `early_taper: true` on both
+For a new installation use `--early-taper` for local CLI drafts or
+`early_taper: true` on both
 retained draft reviews, the grouped observation review and the grouped
 valve review. The same response must appear in all four reviews. A change
 requires a fresh review and observation. Omitting the option retains the
 standard response, including its original receipt format. The early option
 applies only to supported proportional outputs.
+
+### Changing the response of an installed inline valve
+
+Use this API workflow when an existing grouped proportional inline program
+commands the valve closed at the limit but the measured air temperature
+continues to climb during a loading cycle. First check the probe, airflow,
+actual shutoff and direction of travel. Persistent heat with a closed command
+requires a field check. A slower opening curve cannot correct a valve that
+will not close.
+
+This operation uses the latest verified standard valve receipt. It keeps the
+airflow interlock, heating enable, physical output and adjustable settings
+in the drawing throughout the change. The controller restarts during the
+transfer. Arrange a suitable operating window and verify who owns the
+schedule and mode commands. Keep the complete pre-change capture for recovery.
+
+1. **Edit.** Observe the connected valve. Retain the result's
+   `last_restore_time`, `native_sha256` and `receipt_id`. Review a local
+   control draft with `early_taper: true` using the original observation's
+   source capture, built-in ordered Activities, first instance, sampling
+   method and identifier comparison. Capture the currently installed
+   application and saved settings separately.
+2. **Review.** At `inline-sequence/grouped/valve/review`, use the current
+   capture and its snapshot digest. Keep the original observation receipt,
+   observation digest, local fallback, routed-read selection and handoff
+   objects. Set `early_taper: true`, supply the new `control_draft_sha256`
+   and place the three connected valve observation fields from step 1 in
+   `previous_valve`. The review independently reconstructs the installed
+   program. Inspect all four constants and three labels in `changed_fields`.
+   Added objects and connection changes must both be empty.
+3. **Apply.** Use a fresh operation ID and the one-use review token and
+   digest at `inline-sequence/grouped/valve/apply`. Confirm
+   `application_transfer_confirmed`, `valve_connection_confirmed` and
+   `response_change_confirmed` together. A rejected confirmation consumes
+   the review. Review and preflight both require zero proposed and actual
+   heat commands with discharge below the limit during a healthy observation.
+   Restart, program or settings changes require another review.
+4. **Verify.** Check the transfer receipt, running file, saved parameters
+   and command priorities. Observe using the new receipt. Verify both peak
+   discharge and room recovery under demand. Retain a second backup after
+   confirming operation. If the transfer is uncertain, reconcile its receipt
+   before any other change. Use the reviewed snapshot restore workflow with
+   the pre-change capture if recovery is necessary.
+
+This change applies once to an eligible standard inline program. Parallel
+programs retain their separate observation and fan proof requirements.
 
 ### Checking the running heating valve command
 
@@ -828,6 +883,14 @@ controller target, that `receipt_id` and a new `operation_id` to
 `inline-sequence/grouped/valve/observe`. An observation-only receipt cannot
 be used here. Check the same station, its active program and its command
 priorities before using an observation to investigate performance.
+
+During the opening and closing station checks, the tool can repeat an
+unanswered property read twice. The two checks share a limit of four
+extra reads. This covers properties such as duct temperature units and
+reliability. Recovered reads appear in `missed_identity_reads` with the
+phase, object, property and time. A changed route, explicit rejection or
+invalid response stops the check. File reads and timed command samples
+retain their own limits. No command or transfer is repeated.
 
 The response separates three readings in percent.
 
@@ -877,6 +940,24 @@ the original pre-transfer review and controller timing unchanged.
 Changing and settling readings stay in the record. This read-only request
 neither commands the valve nor modifies the transfer receipt. A matching
 output value cannot establish valve travel, hot water flow or heat delivery.
+
+### Allowing for long serial preflight checks
+
+For a large grouped observation, the caller may request
+`extended_preflight: true` during review. The reviewed drawing must add at
+least 1,000 records and keep all original output connections. The review
+returns two time limits.
+
+- Submit the one-use confirmation before `expires_at`, as usual. An expired
+  approval cannot start an operation.
+- The service must finish its in-progress checks before
+  `preflight_expires_at`, ten minutes after the submission deadline.
+
+The extra time is for a fresh backup, identity, allocation, network input
+and output checks on the same connection. The service still checks the
+credentials and interface immediately before dispatch. The option neither
+reissues a write nor extends a valve connection, restore or other change.
+Omitting it keeps the single deadline for submission and preflight.
 
 ## Reviewing the inline reheat sequence offline
 

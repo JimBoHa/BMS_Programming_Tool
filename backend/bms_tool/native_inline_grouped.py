@@ -29,6 +29,7 @@ KIND = "inline-grouped-observation"
 CONFIRMATION = "grouped_observation_confirmed"
 INPUT = r"^multi-state-value,(0|[1-9][0-9]{0,6})$"
 scope = monitor.allocation_scope
+EXTRA_PREFLIGHT_SECONDS = 10 * 60
 
 
 class GroupedReview(monitor.MonitorReview):
@@ -43,6 +44,7 @@ class GroupedReview(monitor.MonitorReview):
     local_unoccupied_module: str | None = Field(default=None, pattern=monitor.MODULE)
     paired_allocation_reads: StrictBool = False
     combine_clock_observations: StrictBool = False
+    extended_preflight: StrictBool = False
     clock_receipt: restore.Identifier
     flow_receipt: restore.Identifier
     draft_review_sha256: restore.Hash
@@ -77,7 +79,30 @@ def receipt_fields(options):
         exclude.add("paired_allocation_reads")
     if not options.combine_clock_observations:
         exclude.add("combine_clock_observations")
+    if not options.extended_preflight:
+        exclude.add("extended_preflight")
     return {"grouped_request": options.model_dump(exclude=exclude)}
+
+
+def preflight_window(options, graph, expires):
+    """Only the service may use extra time, after a timely one-use confirmation."""
+    if not options.extended_preflight:
+        return {}
+    if (
+        graph.get("shadow") is not True
+        or graph.get("controls_outputs") is not False
+        or graph.get("old_wires_replaced") != 0
+        or graph.get("added_records", 0) < 1000
+    ):
+        raise ValueError("Extended preflight requires a large output-independent observation.")
+    cutoff = datetime.fromisoformat(expires) + timedelta(seconds=EXTRA_PREFLIGHT_SECONDS)
+    return {"preflight_expires_at": cutoff.isoformat()}
+
+
+def dispatch_deadline(plan):
+    """Never change the token expiration or let a supplied timestamp select a time limit."""
+    validate_review(plan)
+    return plan["expires"] + (EXTRA_PREFLIGHT_SECONDS if plan["options"].extended_preflight else 0)
 
 
 def local_review(native, options):
@@ -166,7 +191,7 @@ def compile_grouped(identity, files, options, trials):
     }
 
 
-async def budget(native, session, identity, graph):
+async def budget(native, session, identity, graph, *, response_change=False):
     device = identity["device"]
 
     async def read(pid):
@@ -179,7 +204,19 @@ async def budget(native, session, identity, graph):
         await read(863),
     )
     points = graph["added_objects"]
-    if not points and not (
+    if response_change:
+        if (
+            points
+            or not graph.get("response_change")
+            or graph.get("parallel_fan")
+            or graph.get("controls_outputs") is not True
+            or graph["identifier_counts"]["added"]
+            or graph["identifier_counts"]["removed"]
+            or graph["connections"]
+            or len(graph["changed_fields"]) != 7
+        ):
+            raise ValueError("The heating response must reuse its entire installed drawing.")
+    elif not points and not (
         graph.get("parallel_fan") is True
         and graph.get("controls_outputs") is True
         and graph["identifier_counts"]["added"] == graph["identifier_counts"]["removed"] == 0
@@ -340,6 +377,7 @@ async def review(native, options):
             expires_at=(datetime.now(UTC) + timedelta(seconds=PLAN_SECONDS)).isoformat(),
             **receipt_fields(options),
         )
+        body.update(preflight_window(options, compilation, body["expires_at"]))
         return native.retain_plan(body, options, app, config)
 
 
@@ -357,6 +395,8 @@ def validate_review(plan):
         or body.get("live_review", {}).get("paired_allocation_reads", False)
         is not plan["options"].paired_allocation_reads
         or seal(body) != plan["digest"]
+        or {k: body[k] for k in ("preflight_expires_at",) if k in body}
+        != preflight_window(plan["options"], body["compilation"], body["expires_at"])
     ):
         raise ValueError("The grouped observation review is stale or inconsistent.")
 

@@ -56,7 +56,13 @@ async def test_early_taper_observation_activation_and_recovery(native_link, monk
     await check_grouped_activation(native_link, monkeypatch, "alternating-pulses", early_taper=True)
 
 
-async def check_grouped_activation(native_link, monkeypatch, sampling, *, early_taper=False):
+async def test_routed_valve_review_apply_and_recovery(native_link, monkeypatch):
+    await check_grouped_activation(native_link, monkeypatch, "alternating-pulses", routed=True)
+
+
+async def check_grouped_activation(
+    native_link, monkeypatch, sampling, *, early_taper=False, routed=False, after_connection=None
+):
     peer, _, _, service, target = native_link
     result, source, baseline = await installed(
         native_link, monkeypatch, sampling=sampling, early_taper=early_taper
@@ -87,6 +93,7 @@ async def check_grouped_activation(native_link, monkeypatch, sampling, *, early_
         **source2,
         operation_id="valve-test-review",
         early_taper=early_taper,
+        routed_valve_reads=routed,
         observation_receipt_id=result["intent"]["id"],
         observation_sha256="0" * 64,
         control_draft_sha256=review["review_sha256"],
@@ -112,6 +119,13 @@ async def check_grouped_activation(native_link, monkeypatch, sampling, *, early_
             await valve.review(service, use)
         peer.changed_priority = False
         plan = await valve.review(service, use)
+        for part in ("compilation", "live_review", "valve_request"):
+            if routed:
+                assert plan[part]["routed_valve_reads"] is True
+            else:
+                assert "routed_valve_reads" not in plan[part]
+        if routed:
+            assert 0 < plan["live_review"]["longest_poll_seconds"] <= 5
         assert (
             plan["compilation"]["controls_outputs"] and plan["live_review"]["confirmed_absent"] == 1
         )
@@ -129,6 +143,7 @@ async def check_grouped_activation(native_link, monkeypatch, sampling, *, early_
             "result"
         ]
         assert receipt["result"]["preservation"]["controls_outputs"]
+        assert receipt["intent"]["valve_request"] == plan["valve_request"]
         assert not receipt["result"]["preservation"]["runtime_valve_response_verified"]
         assert MoiIdentity(peer.files[3]).data == MoiIdentity(expected).data
         assert valve.reconstruct(service, receipt["intent"]) == peer.files[3]
@@ -146,7 +161,49 @@ async def check_grouped_activation(native_link, monkeypatch, sampling, *, early_
                 running.reviewed(
                     service, request.model_copy(update={"receipt_id": result["intent"]["id"]})
                 )
-            recorded = await running.observe(service, request)
+            if routed:
+                duct = receipt["intent"]["compilation"]["points"]["duct"]
+                previous = peer.do_ReadPropertyRequest
+                attempts = []
+                block = True
+
+                async def lose_units(packet):
+                    if (
+                        str(packet.objectIdentifier) == duct
+                        and int(packet.propertyIdentifier) == 117
+                    ):
+                        attempts.append(packet.apduInvokeID)
+                        if block or len(attempts) in (1, 3):
+                            return
+                    await previous(packet)
+
+                with monkeypatch.context() as isolated:
+                    isolated.setattr(peer, "do_ReadPropertyRequest", lose_units)
+                    with pytest.raises(ValueError, match="No reply during .*opening station check"):
+                        await running.observe(
+                            service, request.model_copy(update={"operation_id": "no-duct-units"})
+                        )
+                    assert len(attempts) == len(set(attempts)) == 3
+                    attempts.clear()
+                    block = False
+                    recorded = await running.observe(service, request)
+                assert (
+                    len(attempts) == 4 and attempts[0] != attempts[1] and attempts[2] != attempts[3]
+                )
+                losses = recorded["missed_identity_reads"]
+                assert 2 <= len(losses) <= 4
+                assert [
+                    row["phase"]
+                    for row in losses
+                    if row["object"] == duct and row["property"] == 117
+                ] == [
+                    "valve observation opening station check",
+                    "valve observation closing station check",
+                ]
+                assert all(row["at"] for row in losses)
+                assert recorded["missed_control_polls"] == []
+            else:
+                recorded = await running.observe(service, request)
             outcome = recorded["comparison"]
             assert recorded["read_only"] and not recorded["authorizes_transfer"]
             assert outcome["status"] == "matched", outcome
@@ -178,6 +235,8 @@ async def check_grouped_activation(native_link, monkeypatch, sampling, *, early_
             assert not any(item[0] == "state" for item in peer.events[mark:])
             assert receipt == service.storage.receipt(receipt["intent"]["id"])
             assert peer.files[3] == expected
+            if after_connection:
+                await after_connection(tick, source, use, receipt, detail, expected)
 
     await check_receipt(peer, service, target, monkeypatch, result, after_proof=activate)
     assert restore.merged(peer.files)[1].data == MoiIdentity(expected).data
