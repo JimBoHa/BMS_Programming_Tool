@@ -8,7 +8,7 @@ from bms_tool import native_inline_grouped_readback as review
 from bms_tool import native_inline_grouped_valve as valve
 from bms_tool import native_inline_valve_observation as running
 from bms_tool.moi_identity import MoiIdentity
-from bms_tool.native_discharge_response import EARLY, response_for
+from bms_tool.native_discharge_response import EARLY, LOW_GAIN, STANDARD, choice, response_for
 from bms_tool.native_parallel_sequence import compare_pair, compile_parallel
 
 from .test_native_inline_floating import floating_source
@@ -104,6 +104,118 @@ def test_early_taper_excludes_floating_and_unmatched_layouts():
         inline(floating_source(), "observe", early_taper=True)
     with pytest.raises(ValueError, match="alternating pulses"):
         draft.compile_draft(joined(), None, FIRST, "observe", "flat", early_taper=True)
+
+
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+@pytest.mark.parametrize("sampling", ["completed-second", "guarded-second", "alternating-pulses"])
+def test_low_gain_reuses_airflow_wires_and_changes_only_the_permitted_fields(model, sampling):
+    from bms_tool.native_valve_response_change import delta
+
+    files = joined(model)
+    args = (files, None, FIRST, "control", "ordered-activities", sampling)
+    installed, previous = draft.compile_draft(*args)
+    result, report = draft.compile_draft(*args, low_gain=True)
+    graph = report["compilation"]
+    assert graph["discharge_response"] == {
+        "profile": "low-gain/1",
+        "throttle_band_f": 125,
+        "max_opening_per_tick_pct": 0.125,
+        "reset_margin_f": 5,
+    }
+    for key in ("points", "runtime", "control_edges", "new_avs", "valve_wiring"):
+        assert graph[key] == previous["compilation"][key]
+    assert graph["new_avs"]["MAX-DA-T"]["default"] == 125
+    assert graph["new_avs"]["VLV-LOCKOUT-CFM"]["default"] == 30
+    assert graph["activity_layout"]["flattened_schedule_verified"]
+    changes = delta(MoiIdentity(installed), MoiIdentity(result))
+    assert len(changes) == 7
+    assert sorted(x["proposed"] for x in changes.values() if x["property"] == 3113) == [
+        0.125,
+        0.125,
+        0.800000011920929,
+        5,
+    ]
+    names = {x["proposed"] for x in changes.values() if x["property"] == 2390}
+    assert names == {
+        "Inline low gain throttle band",
+        "Inline even valve gradual allowance",
+        "Inline odd valve gradual allowance",
+    }
+    assert response_for(graph) == LOW_GAIN
+    assert response_for(previous["compilation"]) == STANDARD
+
+
+def test_low_gain_is_exclusive_and_rejects_floating_or_arbitrary_tuning():
+    assert choice() == STANDARD and choice(True) == EARLY
+    assert [LOW_GAIN.cap(t) for t in (-5, 0, 10, 20, 65, 125, 200)] == pytest.approx(
+        [0, 0, 8, 16, 52, 100, 100]
+    )
+    with pytest.raises(ValueError, match="only one"):
+        inline(joined(), "control", early_taper=True, low_gain=True)
+    with pytest.raises(ValueError, match="only one"):
+        compile_parallel(sample(), FIRST, purpose="observe", early_taper=True, low_gain=True)
+    with pytest.raises(ValueError, match="proportional"):
+        inline(floating_source(), "control", low_gain=True)
+    with pytest.raises(ValueError, match="ordered"):
+        draft.compile_draft(joined(), None, FIRST, "control", "flat", low_gain=True)
+    bad = LOW_GAIN.fields()
+    bad["discharge_response"]["throttle_band_f"] = 40
+    with pytest.raises(ValueError, match="changed discharge"):
+        response_for(bad)
+
+
+@pytest.mark.parametrize("parallel", [False, True], ids=["inline", "parallel"])
+def test_low_gain_cli_binds_the_choice_to_a_local_file(parallel, tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+
+    from bms_tool.__main__ import main
+
+    files = sample() if parallel else joined()
+    kind = "parallel" if parallel else "inline"
+    argv = ["bms-tool", kind + "-reheat-draft", "--first-instance", str(FIRST)]
+    if not parallel:
+        argv.extend(["--built-in-blocks", "--sampling", "alternating-pulses"])
+    for name, key in (("application", 3), ("static", 11), ("dynamic", 12)):
+        path = tmp_path / name
+        path.write_bytes(files[key])
+        argv.extend(["--" + name, str(path)])
+    monkeypatch.setattr(sys, "argv", [*argv, "--low-gain", "--early-taper"])
+    with pytest.raises(SystemExit) as failure:
+        main()
+    assert failure.value.code == 2
+    assert "--low-gain" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "argv", [*argv, "--low-gain"])
+    main()
+    review = json.loads(capsys.readouterr().out)
+    assert not review["local_copy_written"]
+    assert response_for(review["compilation"]) == LOW_GAIN
+    out = tmp_path / "local.moi"
+    save = [*argv, "--output", str(out), "--review-sha256", review["review_sha256"]]
+    monkeypatch.setattr(sys, "argv", [*save, "--early-taper"])
+    with pytest.raises(ValueError, match="Review"):
+        main()
+    assert not out.exists()
+    monkeypatch.setattr(sys, "argv", [*save, "--low-gain"])
+    main()
+    assert json.loads(capsys.readouterr().out)["local_copy_written"]
+    assert not MoiIdentity(out.read_bytes()).reader.errors
+
+
+def test_low_gain_readback_refuses_outputs_accepted_by_early_taper():
+    rows = control()
+    for row in rows:
+        elapsed = int(row["requested"]) - 11
+        row["proposed_valve"] = (
+            min(max(0, elapsed / 8), max(0, 0.8 * (125 - row["duct"]))) if row["permit"] else 0
+        )
+    check = review.assessment(LOW_GAIN.fields())
+    assert check(rows, limits(0))["status"] == "matched"
+    high = deepcopy(rows)
+    high[70].update(duct=124.5, proposed_valve=1)
+    assert check(high, limits(0))["errors"]["above_allowed"]
+    assert 1 < EARLY.cap(0.5)
+    assert "above_allowed" not in review.assessment(EARLY.fields())(high, limits(0))["errors"]
 
 
 def test_slow_response_has_an_independent_output_check():

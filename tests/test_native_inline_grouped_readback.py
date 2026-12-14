@@ -282,13 +282,18 @@ async def check_receipt(
                 if control_begin is None:
                     control_begin = tick.now
                 current = limits(tick.now - control_begin)
-                if intent["grouped_request"].get("early_taper"):
+                if intent["grouped_request"].get("early_taper") or intent["grouped_request"].get(
+                    "low_gain"
+                ):
                     # Independent peer response. After 27 seconds of demand the
                     # fixture reaches the discharge trip, with an immediate cut.
                     seconds = int(tick.now - control_begin)
                     current["proposed_valve"] = (
                         max(0, seconds - 11) / 8 if current["permit"] else 0.0
                     )
+                if intent["grouped_request"].get("low_gain"):
+                    cap = max(0, 0.8 * (current["limit"] - current["duct"]))
+                    current["proposed_valve"] = min(current["proposed_valve"], cap)
                 if getattr(tick, "connected_valve", False):
                     current["actual_valve"] = current["proposed_valve"]
                 lookups = keys["control"]

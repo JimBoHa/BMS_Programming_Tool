@@ -217,6 +217,7 @@ async def installed(
     centered=False,
     sampling="completed-second",
     early_taper=False,
+    low_gain=False,
     extended=False,
 ):
     peer, _, _, service, target = native_link
@@ -240,6 +241,7 @@ async def installed(
         first_instance=FIRST,
         operation_id="review-local-grouped-program",
         early_taper=early_taper,
+        low_gain=low_gain,
         prototype_source="built-in",
         layout="ordered-activities",
         sampling=sampling,
@@ -255,6 +257,7 @@ async def installed(
         first_instance=FIRST,
         operation_id="review-grouped-observation",
         early_taper=early_taper,
+        low_gain=low_gain,
         extended_preflight=extended,
         draft_review_sha256=report["review_sha256"],
         clock_receipt=clock,
@@ -319,13 +322,16 @@ async def installed(
     assert grouped.reconstruct(service, result["intent"]) == expected
     intent = result["intent"]
     fields = intent["grouped_request"]
-    if early_taper:
-        assert fields["early_taper"]
-        old = {k: v for k, v in fields.items() if k != "early_taper"}
+    if early_taper or low_gain:
+        option = "low_gain" if low_gain else "early_taper"
+        assert fields[option]
+        assert ("low_gain" in fields) == low_gain
+        assert ("early_taper" in fields) == early_taper
+        old = {k: v for k, v in fields.items() if k != option}
         with pytest.raises(ValueError, match="saved response"):
             grouped.reconstruct(service, {**intent, "grouped_request": old})
     else:
-        assert "early_taper" not in fields
+        assert "early_taper" not in fields and "low_gain" not in fields
     if sampling in ("guarded-second", "alternating-pulses"):
         assert fields["sampling"] == sampling
         altered = {k: v for k, v in fields.items() if k != "sampling"}

@@ -14,7 +14,7 @@ from .device_details import DeviceDetailsRequest
 from .models import StrictModel
 from .moi_identity import MoiIdentity, sha
 from .moi_parameters import ParameterApplication
-from .native_discharge_response import EARLY, STANDARD, response_for
+from .native_discharge_response import EARLY, LOW_GAIN, STANDARD, response_for, selected
 from .native_inputs import archive
 
 PROFILE = "inline-response-change/1"
@@ -61,10 +61,15 @@ def delta(before, after):
         values = before.reader.scalar(old, field), after.reader.scalar(new, field)
         counts[values] += 1
         changes[key] = dict(record=key, property=field, previous=values[0], proposed=values[1])
-    if names != Counter(LABELS.items()) or numbers != Counter(
-        {(2, 5): 1, (5, 0.125): 2, (10, 2.5): 1}
+    labels = dict(LABELS)
+    profile = EARLY
+    if ("Inline ten degree throttle band", "Inline low gain throttle band") in names:
+        labels["Inline ten degree throttle band"] = "Inline low gain throttle band"
+        profile = LOW_GAIN
+    if names != Counter(labels.items()) or numbers != Counter(
+        {(2, profile.reset): 1, (5, profile.opening_step): 2, (10, profile.gain): 1}
     ):
-        raise ValueError("Only the standard to early taper response changes are supported.")
+        raise ValueError("Only the standard to early taper or low gain changes are supported.")
     return changes
 
 
@@ -137,8 +142,9 @@ def compile_change(native, options, identity, files, history):
     from . import native_inline_valve_observation as running
 
     previous = options.previous_valve
-    if not options.early_taper or options.parallel_fan or options.fan_history_binding_sha256:
-        raise ValueError("Select early taper on a standard proportional inline valve.")
+    response = selected(options)
+    if response == STANDARD or options.parallel_fan or options.fan_history_binding_sha256:
+        raise ValueError("Select early taper or low gain on a standard proportional inline valve.")
     intent = native.storage.receipt(previous.receipt_id)["intent"]
     prior = intent.get("valve_request", {})
     graph = intent.get("compilation", {})
@@ -150,6 +156,7 @@ def compile_change(native, options, identity, files, history):
         or prior.get("previous_valve") is not None
         or "response_change" in graph
         or prior.get("early_taper")
+        or prior.get("low_gain")
         or response_for(graph) != STANDARD
         or prior.get("parallel_fan")
         or prior.get("routed_valve_reads", False) is not options.routed_valve_reads
@@ -184,7 +191,8 @@ def compile_change(native, options, identity, files, history):
                 operation_id="compare-valve-response",
                 prototype_source="built-in",
                 purpose="control",
-                early_taper=early,
+                early_taper=early and response == EARLY,
+                low_gain=early and response == LOW_GAIN,
                 sampling=req.get("sampling", "completed-second"),
                 layout="ordered-activities",
                 include_identifier_counts=True,
@@ -201,7 +209,7 @@ def compile_change(native, options, identity, files, history):
         or proposed["identity"] != identity
         or source["points"] != graph["points"]
         or response_for(source) != STANDARD
-        or response_for(desired) != EARLY
+        or response_for(desired) != response
         or any(
             source[key] != desired[key]
             for key in (
@@ -223,7 +231,7 @@ def compile_change(native, options, identity, files, history):
     return image, {
         "profile": valve.PROFILE,
         **summary,
-        **EARLY.fields(),
+        **response.fields(),
         "response_change": {"profile": PROFILE, **previous.model_dump()},
         **({"routed_valve_reads": True} if options.routed_valve_reads else {}),
         "controls_outputs": True,
@@ -265,7 +273,7 @@ async def guard(native, session, identity, graph):
         or graph["target"] != source["target"]
         or source["native_payload_sha256"] != reference["native_sha256"]
         or response_for(source["compilation"]) != STANDARD
-        or response_for(graph) != EARLY
+        or response_for(graph) not in (EARLY, LOW_GAIN)
     ):
         raise ValueError("The prior heating response or selected controller changed.")
     lost, misses, recovery = [], [], []

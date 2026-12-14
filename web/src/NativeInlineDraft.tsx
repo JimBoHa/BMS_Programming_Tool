@@ -37,6 +37,7 @@ export function NativeInlineDraft({
   guardedSampling,
   alternatingPulses,
   earlyTaperAvailable = false,
+  lowGainAvailable = false,
   catalogue,
   identifierCounts = false,
   groupedLayout = "activities",
@@ -48,6 +49,7 @@ export function NativeInlineDraft({
   guardedSampling?: boolean;
   alternatingPulses?: boolean;
   earlyTaperAvailable?: boolean;
+  lowGainAvailable?: boolean;
   catalogue?: string;
   identifierCounts?: boolean;
   groupedLayout?: "activities" | "positioned-activities" | "ordered-activities";
@@ -64,7 +66,9 @@ export function NativeInlineDraft({
     catalogue ? "built-in" : source.capture_id,
   );
   const [purpose, setPurpose] = useState("observe");
-  const [earlyTaper, setEarlyTaper] = useState(false);
+  const [valveResponse, setValveResponse] = useState("standard");
+  const earlyTaper = valveResponse === "early";
+  const lowGain = valveResponse === "low-gain";
   const [layout, setLayout] = useState<string>(groupedLayout);
   const [sampling, setSampling] = useState(
     edgeSampling ? "clock-edge" : "paired",
@@ -98,7 +102,8 @@ export function NativeInlineDraft({
     layout,
     sampling,
     canTaperEarly,
-    earlyTaper,
+    lowGainAvailable,
+    valveResponse,
     guardedSampling,
     alternatingPulses,
     first,
@@ -123,6 +128,7 @@ export function NativeInlineDraft({
     Number(first) <= 4194302 &&
     (builtIn || Boolean(donor)) &&
     (!earlyTaper || canTaperEarly) &&
+    (!lowGain || (canTaperEarly && lowGainAvailable)) &&
     (sampling !== "guarded-second" ||
       Boolean(edgeSampling && guardedSampling)) &&
     (sampling !== "alternating-pulses" ||
@@ -160,6 +166,7 @@ export function NativeInlineDraft({
       ...(identifierCounts ? { include_identifier_counts: true } : {}),
       ...(sampling !== "paired" ? { sampling } : {}),
       ...(earlyTaper ? { early_taper: true } : {}),
+      ...(lowGain ? { low_gain: true } : {}),
     };
     pendingRef.current = selection;
     setPendingSelection(selection);
@@ -196,9 +203,10 @@ export function NativeInlineDraft({
           r.purpose !== purpose ||
           r.layout !== layout ||
           (r.sampling ?? "paired") !== sampling ||
-          (earlyTaper
-            ? response?.profile !== "early-taper/1" ||
-              response.throttle_band_f !== 40 ||
+          (earlyTaper || lowGain
+            ? response?.profile !==
+                (lowGain ? "low-gain/1" : "early-taper/1") ||
+              response.throttle_band_f !== (lowGain ? 125 : 40) ||
               response.max_opening_per_tick_pct !== 0.125 ||
               response.reset_margin_f !== 5
             : response !== undefined) ||
@@ -251,7 +259,7 @@ export function NativeInlineDraft({
               value={sampling}
               onChange={(e) =>
                 reset(() => {
-                  setEarlyTaper(false);
+                  setValveResponse("standard");
                   setSampling(e.target.value);
                 })
               }
@@ -302,7 +310,7 @@ export function NativeInlineDraft({
             value={donorId}
             onChange={(e) =>
               reset(() => {
-                setEarlyTaper(false);
+                setValveResponse("standard");
                 setDonor(e.target.value);
               })
             }
@@ -336,7 +344,7 @@ export function NativeInlineDraft({
             value={layout}
             onChange={(e) =>
               reset(() => {
-                setEarlyTaper(false);
+                setValveResponse("standard");
                 setLayout(e.target.value);
               })
             }
@@ -360,18 +368,21 @@ export function NativeInlineDraft({
             Heating valve response
             <select
               aria-label="Heating valve response"
-              value={earlyTaper ? "early" : "standard"}
-              onChange={(e) =>
-                reset(() => setEarlyTaper(e.target.value === "early"))
-              }
+              value={valveResponse}
+              onChange={(e) => reset(() => setValveResponse(e.target.value))}
             >
               <option value="standard">Standard</option>
               <option value="early">Early taper for slow coils</option>
+              {lowGainAvailable && (
+                <option value="low-gain">Low gain for high-output coils</option>
+              )}
             </select>
             <span>
-              {earlyTaper
-                ? "Limit heat over the last 40°F. Open by at most 0.125 percentage points per timer tick. Reopen 5°F below the limit after a trip."
-                : "Limit heat over the last 10°F. Open by at most 5 percentage points per timer tick. Reopen 2°F below the limit after a trip."}
+              {lowGain
+                ? "Allow 0.8 percentage points of opening per °F below the limit. With a 125°F limit, the cap is 52% at 60°F and 8% at 115°F. Check warm-up capacity."
+                : earlyTaper
+                  ? "Limit heat over the last 40°F. Open by at most 0.125 percentage points per timer tick. Reopen 5°F below the limit after a trip."
+                  : "Limit heat over the last 10°F. Open by at most 5 percentage points per timer tick. Reopen 2°F below the limit after a trip."}
             </span>
           </label>
         )}
@@ -406,6 +417,8 @@ export function NativeInlineDraft({
             : "The draft connects the valve to the protected heat command."}
           {earlyTaper &&
             " Early taper selected. Verify discharge temperature under load."}
+          {lowGain &&
+            " Low gain selected. Check warm-up and peak temperature under load."}
         </p>
       )}
       {identifierCounts && applicable && (

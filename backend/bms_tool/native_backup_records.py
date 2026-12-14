@@ -131,6 +131,7 @@ class NativeBackupRecords:
                 report["inline_alternating_pulses"] = True
                 if valve_class == 241:
                     report["inline_early_taper"] = True
+                    report["inline_low_gain"] = True
         return report
 
     def capabilities(self, request):

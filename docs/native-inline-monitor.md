@@ -807,6 +807,7 @@ drafts use alternating pulses and a separate fan status input.
 | --- | ---: | ---: | ---: |
 | Standard | 10°F | 5 percentage points | 2°F below the limit |
 | Early taper for slow coils | 40°F | 0.125 percentage points | 5°F below the limit |
+| Low gain for high-output coils | 125°F | 0.125 percentage points | 5°F below the limit |
 
 The ceiling limits room demand. It does not call for heat on its own.
 With a 125°F ceiling, early taper caps the valve at 50% at 105°F, 25% at
@@ -815,20 +816,29 @@ With a 125°F ceiling, early taper caps the valve at 50% at 105°F, 25% at
 ramp. A full increase from closed takes at least 800 timer ticks, so
 check room warm-up and capacity as well as the peak discharge temperature.
 
-Early taper changes neither airflow proof nor fan proof. On an inline
+Low gain allows 0.8 percentage points of opening per degree Fahrenheit
+below the ceiling. With a 125°F ceiling, it caps the valve at 52% at
+60°F, 16% at 105°F and 8% at 115°F. At 125°F it commands zero and blocks
+heat until discharge falls to 120°F or below. The 125°F band stays fixed
+when the adjustable ceiling changes. Low gain can reduce available heating
+capacity even during a cold start. Check that the occupied space reaches
+its setpoint. The coil can continue heating the air after a close command.
+Check peak discharge and verify actual shutoff in the field.
+
+All three responses use the same proof conditions. On an inline
 box the measured airflow average must meet the lockout threshold. On a
 parallel box a requested fan requires independent current proof even if
 primary airflow is high. When both fan signals are off, primary airflow
 can permit heat. The running fan path also requires a valid history.
 Mismatched fan signals inhibit heat.
 
-For a new installation use `--early-taper` for local CLI drafts or
-`early_taper: true` on both
-retained draft reviews, the grouped observation review and the grouped
-valve review. The same response must appear in all four reviews. A change
-requires a fresh review and observation. Omitting the option retains the
-standard response, including its original receipt format. The early option
-applies only to supported proportional outputs.
+For a new installation choose at most one of `--early-taper` and
+`--low-gain` for local CLI drafts. In the API set `early_taper: true` or
+`low_gain: true` on both retained draft reviews, the grouped observation
+review and the grouped valve review. The same response must appear in all
+four reviews. A change requires a fresh review and observation. Omitting
+both options retains the standard response and its original receipt
+format. Both options require supported proportional outputs.
 
 ### Changing the response of an installed inline valve
 
@@ -847,14 +857,14 @@ schedule and mode commands. Keep the complete pre-change capture for recovery.
 
 1. **Edit.** Observe the connected valve. Retain the result's
    `last_restore_time`, `native_sha256` and `receipt_id`. Review a local
-   control draft with `early_taper: true` using the original observation's
+   control draft with `early_taper: true` or `low_gain: true` using the original observation's
    source capture, built-in ordered Activities, first instance, sampling
    method and identifier comparison. Capture the currently installed
    application and saved settings separately.
 2. **Review.** At `inline-sequence/grouped/valve/review`, use the current
    capture and its snapshot digest. Keep the original observation receipt,
    observation digest, local fallback, routed-read selection and handoff
-   objects. Set `early_taper: true`, supply the new `control_draft_sha256`
+   objects. Select the same response as in step 1, supply `control_draft_sha256`
    and place the three connected valve observation fields from step 1 in
    `previous_valve`. The review independently reconstructs the installed
    program. Inspect all four constants and three labels in `changed_fields`.
@@ -994,7 +1004,7 @@ disconnected. It returns `can_apply: false` and issues no transfer token.
 | Proposed tuning point | Default | Intended control action |
 | --- | --- | --- |
 | VLV-LOCKOUT-CFM | 30 CFM | Heat requires a complete 30-second window of measured airflow at or above the threshold. |
-| MAX-DA-T | 125°F | The standard curve limits the opening over the last 10°F and resets after a 2°F recovery. Early taper uses 40°F and a 5°F recovery. |
+| MAX-DA-T | 125°F | The standard curve limits the opening over the last 10°F and resets after a 2°F recovery. Early taper uses 40°F and low gain uses 125°F. Both reset after a 5°F recovery. |
 
 The draft takes one corroborated airflow sample per elapsed second. Thirty
 registers hold the rolling history. Two timers with different periods check

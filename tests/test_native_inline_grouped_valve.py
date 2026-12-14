@@ -56,16 +56,27 @@ async def test_early_taper_observation_activation_and_recovery(native_link, monk
     await check_grouped_activation(native_link, monkeypatch, "alternating-pulses", early_taper=True)
 
 
+async def test_low_gain_observation_activation_and_recovery(native_link, monkeypatch):
+    await check_grouped_activation(native_link, monkeypatch, "alternating-pulses", low_gain=True)
+
+
 async def test_routed_valve_review_apply_and_recovery(native_link, monkeypatch):
     await check_grouped_activation(native_link, monkeypatch, "alternating-pulses", routed=True)
 
 
 async def check_grouped_activation(
-    native_link, monkeypatch, sampling, *, early_taper=False, routed=False, after_connection=None
+    native_link,
+    monkeypatch,
+    sampling,
+    *,
+    early_taper=False,
+    low_gain=False,
+    routed=False,
+    after_connection=None,
 ):
     peer, _, _, service, target = native_link
     result, source, baseline = await installed(
-        native_link, monkeypatch, sampling=sampling, early_taper=early_taper
+        native_link, monkeypatch, sampling=sampling, early_taper=early_taper, low_gain=low_gain
     )
     peer.grouped_settings = {
         x["object"]: name for name, x in result["intent"]["compilation"]["new_avs"].items()
@@ -78,6 +89,7 @@ async def check_grouped_activation(
             **source,
             operation_id="control-local-program",
             early_taper=early_taper,
+            low_gain=low_gain,
             first_instance=FIRST,
             prototype_source="built-in",
             layout="ordered-activities",
@@ -93,6 +105,7 @@ async def check_grouped_activation(
         **source2,
         operation_id="valve-test-review",
         early_taper=early_taper,
+        low_gain=low_gain,
         routed_valve_reads=routed,
         observation_receipt_id=result["intent"]["id"],
         observation_sha256="0" * 64,
@@ -107,9 +120,11 @@ async def check_grouped_activation(
         with pytest.raises(ValueError, match="latest matching"):
             await valve.review(service, options)
         use = options.model_copy(update={"observation_sha256": proof["evidence_sha256"]})
-        if early_taper:
+        if early_taper or low_gain:
             with pytest.raises(ValueError, match="discharge response"):
-                await valve.review(service, use.model_copy(update={"early_taper": False}))
+                await valve.review(
+                    service, use.model_copy(update={"early_taper": False, "low_gain": False})
+                )
         tick.restarted = True
         with pytest.raises(ValueError, match="restarted"):
             await valve.review(service, use)
@@ -208,8 +223,10 @@ async def check_grouped_activation(
             assert recorded["read_only"] and not recorded["authorizes_transfer"]
             assert outcome["status"] == "matched", outcome
             assert outcome["discharge_observation"]["status"] == "above-limit"
-            if early_taper:
-                assert recorded["discharge_response"]["profile"] == "early-taper/1"
+            if early_taper or low_gain:
+                assert recorded["discharge_response"]["profile"] == (
+                    "low-gain/1" if low_gain else "early-taper/1"
+                )
             assert outcome["settled_reads"] >= 30
             assert not outcome["physical_position_verified"]
             assert "permissions" not in outcome
