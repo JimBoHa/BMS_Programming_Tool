@@ -54,6 +54,16 @@ and the priority arrays that may need to be restored after a restart.
 | Trial interrupted during a File 3 write | The journal must end at the interrupted block. The station must retain its identity, have exited download mode and report Download Required. The entire live file must be an exact nonempty prefix at a possible dispatch boundary. |
 | Trial acknowledged but unable to start | First read back the pending receipt. It must identify a complete acknowledged application image, a specific restore time and the original backup. The same controller model, firmware, route and vendor must still report No Application and Download Required. |
 
+A smaller trial can replace a larger original. The length of the trial
+or its remaining file establishes only a lower bound on available storage.
+When the retained export exceeds that bound, the service reads application
+capacity from File 3. The review records `capacity_check.prior_bound` and
+`capacity_check.reported_bytes` in bytes. Verify that the reported capacity
+covers the full export. Apply repeats the capacity and identity checks.
+The return stops before any restore command if the reply is missing,
+changes or reports too little space. Returns within the proven bound
+keep their existing checks and require no extra capacity request.
+
 1. Under `/api/bacnet/controller/native-application/inline-sequence/failed-start`,
    POST the target, `receipt_id` and a new `operation_id` to `/review`.
    Compare the identity, failed image digest, length of data checked and

@@ -63,7 +63,7 @@ BROWSER = [
     "change-ledger",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 683
+BACKEND_CASES = 695
 BROWSER_CASES = 539
 PREFILL_CASES = 6
 
