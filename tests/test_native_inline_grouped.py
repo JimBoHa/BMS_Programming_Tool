@@ -1,5 +1,6 @@
 """Exercise two distinct diagnostic applications, return, and a separate output-free trial."""
 
+import asyncio
 import gc
 from copy import deepcopy
 from types import MethodType, SimpleNamespace
@@ -424,8 +425,27 @@ async def review_after_return(native_link, monkeypatch, sampling):
         application_transfer_confirmed=True,
         grouped_observation_confirmed=True,
     )
-    applied = await service.apply_reviewed(options, default_edit=False, inline_kind=grouped.KIND)
-    assert applied["result"]["status"] == "verified"
+    # Exercise a routed reply slower than the loopback fixture's 100 ms budget.
+    # Keep every allocation check and prove each identifier is queried once.
+    previous = len(peer.clearance_reads)
+    original_read = peer.do_ReadPropertyMultipleRequest
+
+    async def delayed(request):
+        if len(peer.clearance_reads) == previous:
+            await asyncio.sleep(0.18)
+        await original_read(request)
+
+    with monkeypatch.context() as scoped:
+        # Use a bounded reply window for this peer only. Other tests still
+        # exercise the short timeout, cancellation and missing replies.
+        scoped.setattr(service.files, "timeout", 1.0)
+        scoped.setattr(peer, "do_ReadPropertyMultipleRequest", delayed)
+        applied = await service.apply_reviewed(
+            options, default_edit=False, inline_kind=grouped.KIND
+        )
+    assert applied["result"]["status"] == "verified", applied["result"]["errors"]
+    queried = [str(obj) for obj in peer.clearance_reads[previous:]]
+    assert queried == plan["compilation"]["added_objects"]
     assert not applied["pending"] and peer.files[3] == expected
     assert grouped.reconstruct(service, applied["intent"]) == expected
     assert applied["result"]["preservation"]["existing_control_connections_preserved"]
