@@ -1015,6 +1015,29 @@ path across the coil, sensor quality, restart persistence, program capacity,
 command ownership and valve behavior on the installed release. The local
 report leaves physical proof and transfer qualification open.
 
+### Check whether a fan cycle is missing from a backup
+
+Before reviewing a transfer on a discrete fan box, compare its saved relay and
+current-switch totals with the controller. Use the existing native application
+API and POST to `inline-monitor/fan-totals/review` with the exact selected
+device and route, an `operation_id`, `capture_id` and `snapshot_sha256`.
+The read-only check requires a release 62 drawing with independent fan proof,
+both points at rest and a healthy controller. It reads the change count and
+elapsed active seconds twice, with identity and idle checks around both samples.
+
+| Result | Interpretation and next step |
+| --- | --- |
+| `matched` | Both readings match all four saved totals. Continue the separate transfer review. |
+| `live_ahead` | Both points show the same positive even increase in transitions and more active seconds. A complete cycle may still be unsaved. Wait for storage, take a new backup and compare again. |
+| `unstable` | The readings changed during the check. Wait for idle conditions and repeat. |
+| `diverged` | A decrease, incomplete cycle or other discrepancy needs investigation. Retain the current data and check both points. |
+
+The result includes the two readings, saved values, differences and missed
+reads. An unanswered counter read can be repeated twice within the existing
+four-retry preflight budget. A rejected request, changed route, bad input or
+missing saved total stops the check. It does not start backup mode, issue a
+transfer token, set counters or prove physical fan operation.
+
 ### Testing a parallel fan box without changing its output connections
 
 First check the backup and local draft. On a compatible unit, use

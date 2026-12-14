@@ -24,6 +24,12 @@ FIELDS = frozenset(
     )
 )
 ATOMIC = frozenset((81, 85, 103, 117, 787, 863, 1291, 1292, 3368))
+FAN_TOTALS = "parallel fan runtime inspection"
+
+
+def atomic_property(session, pid):
+    """Only the separate fan inspection can retry change counts and elapsed time."""
+    return pid in ATOMIC or (pid in (15, 33) and KEY in session and session[KEY][0] == FAN_TOTALS)
 
 
 class NoPropertyReply(TimeoutError):
