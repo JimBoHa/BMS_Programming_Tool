@@ -188,7 +188,7 @@ class NativeInputOperations:
         return output, body
 
     async def input_atomic(self, session, obj, pid, datatype):
-        if preflight.KEY in session and pid in preflight.ATOMIC:
+        if preflight.KEY in session and preflight.atomic_property(session, pid):
             return await preflight.checked(
                 self.path,
                 session,

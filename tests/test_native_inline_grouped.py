@@ -440,8 +440,21 @@ async def review_after_return(native_link, monkeypatch, sampling):
         application_transfer_confirmed=True,
         grouped_observation_confirmed=True,
     )
-    applied = await service.apply_reviewed(options, default_edit=False, inline_kind=grouped.KIND)
-    assert applied["result"]["status"] == "verified"
+    # A full collection inside the simulated controller's allocation reply
+    # blocked the shared event loop for 115 ms. Collect discarded drawings
+    # before the real preflight, keeping every exchange and its 100 ms deadline.
+    guard = grouped.guard
+
+    async def before_allocation(*args, **kwargs):
+        gc.collect()
+        return await guard(*args, **kwargs)
+
+    with monkeypatch.context() as local:
+        local.setattr(grouped, "guard", before_allocation)
+        applied = await service.apply_reviewed(
+            options, default_edit=False, inline_kind=grouped.KIND
+        )
+    assert applied["result"]["status"] == "verified", applied["result"]["errors"]
     assert not applied["pending"] and peer.files[3] == expected
     assert grouped.reconstruct(service, applied["intent"]) == expected
     assert applied["result"]["preservation"]["existing_control_connections_preserved"]

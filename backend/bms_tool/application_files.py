@@ -133,7 +133,7 @@ class ApplicationFiles:
             and expected is ReadPropertyACK
             and before_send is None
             and request.propertyArrayIndex is None
-            and int(request.propertyIdentifier) in preflight.ATOMIC
+            and preflight.atomic_property(session, int(request.propertyIdentifier))
         )
         dispatch = ReadDispatch() if poll or track_file or station_read else None
         try:
