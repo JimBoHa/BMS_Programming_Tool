@@ -788,6 +788,39 @@ and a fresh backup of the running observation.
    receipt keeps `runtime_valve_response_verified` false because file integrity
    and an operating controller do not prove actuator movement.
 
+### Choosing the heating valve response
+
+Use **Heating valve response** in the local inline draft to review a
+proportional valve on an ordered drawing with built-in blocks. Select
+completed seconds, guarded seconds or alternating pulses first. Parallel
+drafts use alternating pulses and a separate fan status input.
+
+| Response | Begin limiting below MAX-DA-T | Maximum increase per timer tick | Recovery after a trip |
+| --- | ---: | ---: | ---: |
+| Standard | 10°F | 5 percentage points | 2°F below the limit |
+| Early taper for slow coils | 40°F | 0.125 percentage points | 5°F below the limit |
+
+The ceiling limits room demand. It does not call for heat on its own.
+With a 125°F ceiling, early taper caps the valve at 50% at 105°F, 25% at
+115°F and zero at 125°F. A trip blocks heat until discharge falls to
+120°F or below. A reduction takes effect without waiting for the opening
+ramp. A full increase from closed takes at least 800 timer ticks, so
+check room warm-up and capacity as well as the peak discharge temperature.
+
+Early taper changes neither airflow proof nor fan proof. On an inline
+box the measured airflow average must meet the lockout threshold. On a
+parallel box a requested fan requires independent current proof even if
+primary airflow is high. When both fan signals are off, primary airflow
+can permit heat. The running fan path also requires a valid history.
+Mismatched fan signals inhibit heat.
+
+Use `--early-taper` for local CLI drafts or `early_taper: true` on both
+retained draft reviews, the grouped observation review and the grouped
+valve review. The same response must appear in all four reviews. A change
+requires a fresh review and observation. Omitting the option retains the
+standard response, including its original receipt format. The early option
+applies only to supported proportional outputs.
+
 ### Checking the running heating valve command
 
 After the grouped **valve connection** has a verified receipt, POST the
@@ -808,6 +841,15 @@ The operator can see a request for full heat while both commands are zero.
 For example, when the measured mean is below the lockout setting, examine
 `low_flow_with_demand` alongside the command readings. If flow stays above
 the setting throughout the run, this run alone cannot confirm low-flow shutoff.
+
+Check `comparison.discharge_observation` even if the command comparison
+matches. It reports the peak paired temperature, maximum excess, the
+indices above the active limit and how often the command was already
+zero on those samples. A high reading across a timer transition is listed
+separately. Missing or unpaired readings cannot establish a safe result.
+An output reading is a command. Check actuator travel, airflow, the probe
+and coil response separately. A reported excursion with zero command
+needs investigation before extending the rollout.
 
 Set `include_permission_inputs` to true to see why the heating loop stopped.
 The service resolves the original `HTG-EN` and the airflow and temperature
@@ -871,13 +913,13 @@ disconnected. It returns `can_apply: false` and issues no transfer token.
 | Proposed tuning point | Default | Intended control action |
 | --- | --- | --- |
 | VLV-LOCKOUT-CFM | 30 CFM | Heat requires a complete 30-second window of measured airflow at or above the threshold. |
-| MAX-DA-T | 125°F | The valve opening limit drops from 100% to zero over the last 10°F below the ceiling. Heat can resume after a 2°F recovery. |
+| MAX-DA-T | 125°F | The standard curve limits the opening over the last 10°F and resets after a 2°F recovery. Early taper uses 40°F and a 5°F recovery. |
 
 The draft takes one corroborated airflow sample per elapsed second. Thirty
 registers hold the rolling history. Two timers with different periods check
 that the clock advances in order, including across a missed minute. Invalid
 airflow data or timing restarts airflow proof. An invalid discharge reading
-also inhibits heat. The valve can reopen by up to five percentage points per
+also inhibits heat. The standard response can reopen by up to five percentage points per
 second. Independent simulation exercises these connections and the discharge
 limit.
 

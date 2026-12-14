@@ -261,6 +261,63 @@ test("separate timers require a fresh offline review before saving", async ({
   await expect(review).toBeEnabled();
 });
 
+test("early taper is bound to the local draft and invalidates a previous review", async ({
+  page,
+  nativeScheduleWriteServer,
+}, testInfo) => {
+  const { panel } = await openDraft(page, nativeScheduleWriteServer.directory);
+  const response = panel.getByLabel("Heating valve response", { exact: true });
+  const review = panel.getByRole("button", { name: "Review local program" });
+  const save = panel.getByRole("button", { name: /Save reviewed/ });
+  const sampler = panel.getByRole("combobox", { name: "Airflow sampling" });
+  const donor = panel.getByLabel("Logic block source", { exact: true });
+  await sampler.selectOption("alternating-pulses");
+  await expect(response).toHaveCount(0);
+  await donor.selectOption("built-in");
+  await expect(response).toHaveValue("standard");
+  await review.click();
+  await expect(save).toBeEnabled();
+  await response.focus();
+  await response.pressSequentially("Early");
+  await expect(response).toHaveValue("early");
+  await expect(save).toHaveCount(0);
+  await expect(panel.getByText(/last 40°F/)).toBeVisible();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await response.focus();
+    await response.scrollIntoViewIfNeeded();
+    await expect(response).toBeFocused();
+    await expect(response).toBeInViewport({ ratio: 1 });
+    await page.screenshot({
+      path: testInfo.outputPath(`early-taper-${width}.png`),
+    });
+  }
+  const pending = page.waitForResponse((res) =>
+    res.url().endsWith("/inline-sequence/draft/review"),
+  );
+  await review.focus();
+  await review.press("Enter");
+  const draft = await (await pending).json();
+  expect(draft.compilation.discharge_response).toEqual({
+    profile: "early-taper/1",
+    throttle_band_f: 40,
+    max_opening_per_tick_pct: 0.125,
+    reset_margin_f: 5,
+  });
+  expect(draft.controller_queries).toBe(false);
+  await expect(save).toBeEnabled();
+  await expect(
+    panel.getByText(/Verify discharge temperature under load/),
+  ).toBeVisible();
+  await sampler.selectOption("completed-second");
+  await expect(save).toHaveCount(0);
+  await expect(response).toHaveValue("standard");
+  await sampler.selectOption("paired");
+  await expect(response).toHaveCount(0);
+  await sampler.selectOption("alternating-pulses");
+  await expect(response).toHaveValue("standard");
+});
+
 test("alternating pulses require a new local review", async ({
   page,
   nativeScheduleWriteServer,

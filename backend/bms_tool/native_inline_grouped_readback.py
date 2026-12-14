@@ -5,6 +5,7 @@ import math
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Literal
 
 from pydantic import Field, StrictBool
@@ -22,6 +23,7 @@ from . import native_window_stamps as stamps
 from .application_store import checked, utc
 from .device_details import DeviceDetailsRequest
 from .moi_identity import MoiIdentity, seal
+from .native_discharge_response import STANDARD, response_for
 from .native_snapshot_restore import Identifier
 from .property_evidence import PropertyEvidence
 
@@ -147,7 +149,12 @@ def selection(image, graph):
         or graph["controls_outputs"] is not False
     ):
         raise ValueError("Grouped signals must be distinct and preserve the actual valve.")
-    return {"window": window, "registers": samples, "control": control}
+    return {
+        "window": window,
+        "registers": samples,
+        "control": control,
+        **response_for(graph).fields(),
+    }
 
 
 def duration_plan(image, intent):
@@ -270,7 +277,7 @@ def fan_sample(row, fan, errors):
         fan["idle"] += 1
 
 
-def compare_control(rows, selectors, *, missed=None, connected=False):
+def compare_control(rows, selectors, *, missed=None, connected=False, response=STANDARD):
     """Check each stable controller observation against instantaneous protection limits."""
     errors = Counter()
     stable = 0
@@ -337,7 +344,7 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
         valve = row["proposed_valve"]
         mean = row["mean"]
         headroom = row["limit"] - row["duct"]
-        cap = max(0.0, min(100.0, 10.0 * headroom))
+        cap = response.cap(headroom)
         if row["threshold"] != 30 or row["limit"] != 125:
             errors["tuning_changed"] += 1
         if (
@@ -357,7 +364,7 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
             errors["unsafe_permission"] += 1
         if headroom <= 0:
             reset_required = True
-        elif headroom >= 2:
+        elif headroom >= response.reset:
             reset_required = False
         elif reset_required and row["permit"]:
             errors["premature_recovery"] += 1
@@ -366,7 +373,7 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
             errors["above_allowed"] += 1
         if last:
             step = elapsed - last[0]
-            if valve > last[1] + 5 * step + 0.01:
+            if valve > last[1] + response.opening_step * step + 0.01:
                 errors["opening_rate"] += 1
         # An upper bound alone would accept a frozen valve at zero. Require
         # progress under sustained permission with unsatisfied demand.
@@ -380,7 +387,7 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
         unfilled += not row["ready"]
         low += row["ready"] and mean < row["threshold"]
         at_limit += headroom <= 0
-        taper += 0 < headroom < 10 and row["demand"] > cap and row["permit"]
+        taper += 0 < headroom < response.band and row["demand"] > cap and row["permit"]
         positive += valve > 0.01
     enough = elapsed >= 35 and stable >= 30 and previous_end >= 35 and stable > unfilled
     return {
@@ -396,6 +403,11 @@ def compare_control(rows, selectors, *, missed=None, connected=False):
         "unfilled_reads": unfilled,
         **({"missed_polls": len(missed)} if missed else {}),
     }
+
+
+def assessment(graph, compare_rows=compare_control):
+    response = response_for(graph)
+    return compare_rows if response == STANDARD else partial(compare_rows, response=response)
 
 
 def compare(
@@ -416,7 +428,7 @@ def compare(
     )
     if control_misses is not None and (not timing or timing.get("profile") != stamps.INDICATION):
         raise ValueError("A recovered control poll requires an airflow indication.")
-    outputs = compare_control(control, signals["control"], missed=control_misses)
+    outputs = assessment(signals)(control, signals["control"], missed=control_misses)
     states = {means["status"], outputs["status"]}
     return {
         "status": "mismatch"
@@ -516,7 +528,9 @@ async def observe(native, options):
             )
             native.phase("observe-proposed-valve")
             missed = [] if options.airflow_indication else None
-            control = await control_trace(native, session, selectors["control"], missed=missed)
+            control = await control_trace(
+                native, session, selectors["control"], missed=missed, assess=assessment(selectors)
+            )
             if timers:
                 native.phase("check-timer-durations-after-sampling")
                 final = await read_durations(native, session, timers)

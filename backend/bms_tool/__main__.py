@@ -73,6 +73,14 @@ def main():
     parallel.add_argument("--output", type=Path)
     parallel.add_argument("--review-sha256")
     parallel.set_defaults(prototype=None, layout="ordered-activities")
+    for draft_parser in (inline, parallel):
+        draft_parser.add_argument(
+            "--early-taper",
+            action="store_true",
+            help="Begin tapering heat earlier and ramp up slowly. Requires a proportional "
+            "valve with built-in ordered Activities. Inline drafts use completed seconds, "
+            "guarded seconds or alternating pulses.",
+        )
     for name in ("validate", "simulate", "export", "caf"):
         p = sub.add_parser(name)
         p.add_argument("file", type=Path)

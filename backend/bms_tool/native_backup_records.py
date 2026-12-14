@@ -117,7 +117,8 @@ class NativeBackupRecords:
         from . import native_inline_draft
 
         report = {**self.envelope(snapshot, files), "application": application.summary()}
-        if native_inline_draft.offered(snapshot, files[3]):
+        valve_class = native_inline_draft.valve_class(snapshot, files[3])
+        if valve_class is not None:
             report["inline_draft_profile"] = native_inline_draft.PROFILE
             report["inline_edge_sampling"] = True
             report["inline_completed_second_sampling"] = True
@@ -128,6 +129,8 @@ class NativeBackupRecords:
                 report["inline_primitive_catalogue"] = native_inline_draft.primitives.VERSION
                 report["inline_guarded_second_sampling"] = True
                 report["inline_alternating_pulses"] = True
+                if valve_class == 241:
+                    report["inline_early_taper"] = True
         return report
 
     def capabilities(self, request):

@@ -11,6 +11,7 @@ from . import native_inline_primitives as primitives
 from .file_access import sync_directory
 from .moi_application import MAX_SOURCE
 from .moi_identity import MoiIdentity, seal, sha
+from .native_discharge_response import EARLY
 from .native_inline_monitor import MODELS, sources
 from .native_inline_monitor_transfer import MonitorReview
 from .native_inline_sequence_62 import (
@@ -27,19 +28,25 @@ PROFILE = "native-inline-local-program-draft/1"
 
 
 def offered(snapshot, image):
+    return valve_class(snapshot, image) is not None
+
+
+def valve_class(snapshot, image):
     identity = snapshot.get("identity") or {}
     if not snapshot.get("source_identity_matches") or identity.get("model-name") not in MODELS:
-        return False
+        return None
     try:
         app = MoiIdentity(image)
         roots = [r for r in app.records if r["class_id"] == 575]
         if len(roots) != 1 or app.summary()["format_versions"] != {"acs": 62, "dmcs": 62}:
-            return False
+            return None
         root = app.reader.scalar(roots[0], 32527)
-        sources(app, app.reader.diagram(root, retained_activity_refs=True), allow_floating=True)
+        physical = sources(
+            app, app.reader.diagram(root, retained_activity_refs=True), allow_floating=True
+        )
+        return physical["valve"]["class_id"]
     except (KeyError, TypeError, ValueError):
-        return False
-    return True
+        return None
 
 
 def _bounded(path, limit):
@@ -50,7 +57,21 @@ def _bounded(path, limit):
     return content
 
 
-def compile_draft(files, prototype, first_instance, purpose, layout, sampling="paired"):
+def require_grouped_response(built_in, layout, sampling):
+    if (
+        not built_in
+        or layout != "ordered-activities"
+        or sampling not in ("completed-second", "guarded-second", "alternating-pulses")
+    ):
+        raise ValueError(
+            "Early taper requires built-in ordered Activities with completed seconds, "
+            "guarded seconds or alternating pulses."
+        )
+
+
+def compile_draft(
+    files, prototype, first_instance, purpose, layout, sampling="paired", *, early_taper=False
+):
     if purpose not in ("observe", "control") or layout not in (
         "activities",
         "positioned-activities",
@@ -68,9 +89,15 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
     if sampling not in compilers:
         raise ValueError("Unknown inline sampling method.")
     built_in = prototype is None
+    if early_taper:
+        require_grouped_response(built_in, layout, sampling)
     if built_in:
         prototype = primitives.catalogue(files[3])
     compiler = compilers[sampling](files, prototype, first_instance)
+    if early_taper:
+        if compiler.floating_valve is not None:
+            raise ValueError("Early taper requires a proportional heating output.")
+        compiler.response = EARLY
     qualification = qualify_parameter_additions(compiler.application.source, compiler.merge)
     compiler.body()
     candidate, details = compiler.export(
@@ -98,7 +125,19 @@ def compile_draft(files, prototype, first_instance, purpose, layout, sampling="p
     return candidate, review
 
 
+def _parallel_draft(files, first, purpose, early, comparison_key):
+    from .native_parallel_sequence import compare_pair, compile_parallel
+
+    tuning = {"early_taper": True} if early else {}
+    image, report = compile_parallel(files, first, purpose=purpose, **tuning)
+    if purpose == "control":
+        observed, _ = compile_parallel(files, first, purpose="observe", **tuning)
+        report[comparison_key] = compare_pair(files, observed, image, **tuning)
+    return image, report
+
+
 def reviewed_draft(files, options, purpose, *, prototype=None):
+    early = getattr(options, "early_taper", False)
     if not getattr(options, "parallel_fan", False):
         return compile_draft(
             files,
@@ -107,15 +146,11 @@ def reviewed_draft(files, options, purpose, *, prototype=None):
             purpose,
             getattr(options, "layout", "ordered-activities"),
             options.sampling,
+            early_taper=early,
         )
-    from .native_parallel_sequence import compare_pair, compile_parallel
-
     if prototype is not None or options.sampling != "alternating-pulses":
         raise ValueError("The parallel fan drawing requires built-in alternating pulses.")
-    image, info = compile_parallel(files, options.first_instance, purpose=purpose)
-    if purpose == "control":
-        observation, _ = compile_parallel(files, options.first_instance, purpose="observe")
-        info["comparison"] = compare_pair(files, observation, image)
+    image, info = _parallel_draft(files, options.first_instance, purpose, early, "comparison")
     return image, {
         **info,
         "parallel_fan": True,
@@ -125,6 +160,7 @@ def reviewed_draft(files, options, purpose, *, prototype=None):
 
 
 class RetainedDraft(MonitorReview):
+    early_taper: StrictBool = False
     parallel_fan: StrictBool = False
     prototype_source: Literal["capture", "built-in"] = "capture"
     prototype_capture_id: Identifier | None = None
@@ -147,6 +183,8 @@ class RetainedDraft(MonitorReview):
             or self.layout != "ordered-activities"
         ):
             raise ValueError("Select built-in, ordered alternating pulses for a parallel fan.")
+        if self.early_taper:
+            require_grouped_response(not has_capture, self.layout, self.sampling)
         if any(
             (value is not None) != has_capture
             for value in (self.prototype_capture_id, self.prototype_sha256)
@@ -262,18 +300,15 @@ def local_draft(options):
     prototype = _bounded(options.prototype, MAX_SOURCE) if options.prototype else None
 
     def compile_layout(layout):
+        early = getattr(options, "early_taper", False)
         if getattr(options, "command", None) == "parallel-reheat-draft":
-            from .native_parallel_sequence import compare_pair, compile_parallel
-
             if prototype is not None or layout != "ordered-activities":
                 raise ValueError(
                     "The parallel profile uses built-in blocks and ordered Activities."
                 )
-            image, report = compile_parallel(files, options.first_instance, purpose=options.purpose)
-            if options.purpose == "control":
-                observed, _ = compile_parallel(files, options.first_instance, purpose="observe")
-                report["valve_connection"] = compare_pair(files, observed, image)
-            return image, report
+            return _parallel_draft(
+                files, options.first_instance, options.purpose, early, "valve_connection"
+            )
         return compile_draft(
             files,
             prototype,
@@ -281,12 +316,17 @@ def local_draft(options):
             options.purpose,
             layout,
             getattr(options, "sampling", "paired"),
+            early_taper=early,
         )
 
     candidate, review = compile_layout(options.layout or "ordered-activities")
     fingerprint = seal(review)
     if options.output is not None:
-        if options.layout is None and options.review_sha256 != fingerprint:
+        if (
+            options.layout is None
+            and options.review_sha256 != fingerprint
+            and not getattr(options, "early_taper", False)
+        ):
             # Older CLI reviews omitted the layout when they sealed an "activities" export.
             candidate, review = compile_layout("activities")
             fingerprint = seal(review)

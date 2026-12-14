@@ -10,6 +10,7 @@ from bacpypes3.primitivedata import (
 )
 
 from .moi_identity import sha
+from .native_discharge_response import EARLY
 from .native_inline_monitor import atoms, record
 from .native_inline_primitives import VERSION, catalogue
 from .native_inline_sequence_62 import AlternatingPulseInlineCompiler
@@ -110,10 +111,12 @@ class ParallelSequence(AlternatingPulseInlineCompiler):
         return self.combine([*checks, flow], "and", "Valid parallel airflow proof")
 
 
-def compile_parallel(files, first_instance, *, purpose):
+def compile_parallel(files, first_instance, *, purpose, early_taper=False):
     if purpose not in ("observe", "control"):
         raise ValueError("Choose an observation or control draft.")
     compiler = ParallelSequence(files, catalogue(files[3]), first_instance)
+    if early_taper:
+        compiler.response = EARLY
     qualification = qualify_parameter_additions(compiler.application.source, compiler.merge)
     compiler.body()
     image, report = compiler.export(
@@ -132,7 +135,7 @@ def compile_parallel(files, first_instance, *, purpose):
     }
 
 
-def compare_pair(files, observation, control):
+def compare_pair(files, observation, control, *, early_taper=False):
     """Independently rebuild both images. Only the valve input may change."""
     from collections import Counter
 
@@ -195,7 +198,7 @@ def compare_pair(files, observation, control):
     ):
         raise ValueError("Only the physical heating valve input may be connected.")
     for role, doc in (("observe", old), ("control", new)):
-        image, _ = compile_parallel(files, first, purpose=role)
+        image, _ = compile_parallel(files, first, purpose=role, early_taper=early_taper)
         if MoiIdentity(image).data != doc.data:
             raise ValueError("The drawing cannot be reproduced from the selected source files.")
     return {

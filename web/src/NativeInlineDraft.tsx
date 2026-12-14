@@ -36,6 +36,7 @@ export function NativeInlineDraft({
   completedSampling,
   guardedSampling,
   alternatingPulses,
+  earlyTaperAvailable = false,
   catalogue,
   identifierCounts = false,
   groupedLayout = "activities",
@@ -46,6 +47,7 @@ export function NativeInlineDraft({
   completedSampling?: boolean;
   guardedSampling?: boolean;
   alternatingPulses?: boolean;
+  earlyTaperAvailable?: boolean;
   catalogue?: string;
   identifierCounts?: boolean;
   groupedLayout?: "activities" | "positioned-activities" | "ordered-activities";
@@ -62,6 +64,7 @@ export function NativeInlineDraft({
     catalogue ? "built-in" : source.capture_id,
   );
   const [purpose, setPurpose] = useState("observe");
+  const [earlyTaper, setEarlyTaper] = useState(false);
   const [layout, setLayout] = useState<string>(groupedLayout);
   const [sampling, setSampling] = useState(
     edgeSampling ? "clock-edge" : "paired",
@@ -76,6 +79,13 @@ export function NativeInlineDraft({
   const alive = useRef(true);
   const donor = candidates.find((x) => x.id === donorId);
   const builtIn = donorId === "built-in" && Boolean(catalogue);
+  const canTaperEarly =
+    earlyTaperAvailable &&
+    builtIn &&
+    layout === "ordered-activities" &&
+    ["completed-second", "guarded-second", "alternating-pulses"].includes(
+      sampling,
+    );
   const current = useRef("");
   const selection = JSON.stringify([
     source.capture_id,
@@ -87,6 +97,8 @@ export function NativeInlineDraft({
     purpose,
     layout,
     sampling,
+    canTaperEarly,
+    earlyTaper,
     guardedSampling,
     alternatingPulses,
     first,
@@ -110,6 +122,7 @@ export function NativeInlineDraft({
     Number(first) >= 1 &&
     Number(first) <= 4194302 &&
     (builtIn || Boolean(donor)) &&
+    (!earlyTaper || canTaperEarly) &&
     (sampling !== "guarded-second" ||
       Boolean(edgeSampling && guardedSampling)) &&
     (sampling !== "alternating-pulses" ||
@@ -146,6 +159,7 @@ export function NativeInlineDraft({
       layout,
       ...(identifierCounts ? { include_identifier_counts: true } : {}),
       ...(sampling !== "paired" ? { sampling } : {}),
+      ...(earlyTaper ? { early_taper: true } : {}),
     };
     pendingRef.current = selection;
     setPendingSelection(selection);
@@ -164,6 +178,7 @@ export function NativeInlineDraft({
       } else {
         const r = await api(base + "/review", request);
         if (!active()) return;
+        const response = r.compilation?.discharge_response;
         if (
           r.profile !== profile ||
           r.snapshot_sha256 !== source.snapshot_sha256 ||
@@ -181,6 +196,12 @@ export function NativeInlineDraft({
           r.purpose !== purpose ||
           r.layout !== layout ||
           (r.sampling ?? "paired") !== sampling ||
+          (earlyTaper
+            ? response?.profile !== "early-taper/1" ||
+              response.throttle_band_f !== 40 ||
+              response.max_opening_per_tick_pct !== 0.125 ||
+              response.reset_margin_f !== 5
+            : response !== undefined) ||
           r.controller_queries !== false ||
           r.production_transfer_qualified !== false ||
           !/^[0-9a-f]{64}$/.test(r.review_sha256) ||
@@ -228,7 +249,12 @@ export function NativeInlineDraft({
             <select
               aria-label="Airflow sampling"
               value={sampling}
-              onChange={(e) => reset(() => setSampling(e.target.value))}
+              onChange={(e) =>
+                reset(() => {
+                  setEarlyTaper(false);
+                  setSampling(e.target.value);
+                })
+              }
             >
               <option value="clock-edge">One sample per clock change</option>
               {completedSampling && (
@@ -274,7 +300,12 @@ export function NativeInlineDraft({
           <select
             aria-label="Logic block source"
             value={donorId}
-            onChange={(e) => reset(() => setDonor(e.target.value))}
+            onChange={(e) =>
+              reset(() => {
+                setEarlyTaper(false);
+                setDonor(e.target.value);
+              })
+            }
           >
             {catalogue && (
               <option value="built-in">BMS Tool built-in blocks</option>
@@ -303,7 +334,12 @@ export function NativeInlineDraft({
           <select
             aria-label="Drawing layout"
             value={layout}
-            onChange={(e) => reset(() => setLayout(e.target.value))}
+            onChange={(e) =>
+              reset(() => {
+                setEarlyTaper(false);
+                setLayout(e.target.value);
+              })
+            }
           >
             <option value={groupedLayout}>Grouped Activities</option>
             {groupedLayout === "ordered-activities" && (
@@ -319,6 +355,26 @@ export function NativeInlineDraft({
             <option value="flat">Single root drawing</option>
           </select>
         </label>
+        {canTaperEarly && (
+          <label>
+            Heating valve response
+            <select
+              aria-label="Heating valve response"
+              value={earlyTaper ? "early" : "standard"}
+              onChange={(e) =>
+                reset(() => setEarlyTaper(e.target.value === "early"))
+              }
+            >
+              <option value="standard">Standard</option>
+              <option value="early">Early taper for slow coils</option>
+            </select>
+            <span>
+              {earlyTaper
+                ? "Limit heat over the last 40°F. Open by at most 0.125 percentage points per timer tick. Reopen 5°F below the limit after a trip."
+                : "Limit heat over the last 10°F. Open by at most 5 percentage points per timer tick. Reopen 2°F below the limit after a trip."}
+            </span>
+          </label>
+        )}
         <label>
           First new object instance
           <input
@@ -348,6 +404,8 @@ export function NativeInlineDraft({
           {purpose === "observe"
             ? "The existing valve wiring is preserved."
             : "The draft connects the valve to the protected heat command."}
+          {earlyTaper &&
+            " Early taper selected. Verify discharge temperature under load."}
         </p>
       )}
       {identifierCounts && applicable && (

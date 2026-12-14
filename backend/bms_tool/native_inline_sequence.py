@@ -14,6 +14,7 @@ from bacpypes3.primitivedata import (
 from .moi_application import _list
 from .moi_identity import MoiIdentity, sha
 from .moi_parameters import ParameterApplication
+from .native_discharge_response import EARLY, STANDARD
 from .native_inline_monitor import MODELS, floating_valve_configuration, sources
 from .native_inputs import archive, encoded, raw_property, record_instance, replace_properties
 from .native_root_layout import assemble_root, verify_layout
@@ -115,6 +116,7 @@ def released_prototype(name, choices):
 
 
 class InlineSequenceCompiler:
+    response = STANDARD
     separate_root_layout = False  # Historic receipt images retain their exact encoding.
     allow_floating = False
     output_names = frozenset({"HTG-O", "DPR-O"})
@@ -639,7 +641,8 @@ class InlineSequenceCompiler:
         b = self.block("prevF", "Inline odd valve memory")
 
         def bank(label, active, own, other):
-            upper = q("add", label + " five point allowance", other, 5.0)
+            allowance = " gradual allowance" if self.response == EARLY else " five point allowance"
+            upper = q("add", label + allowance, other, self.response.opening_step)
             advanced = q("min", label + " bounded opening", target, upper)
             retained = self.select(label + " elapsed second", active, advanced, own)
             value = self.select(
@@ -909,7 +912,7 @@ class InlineSequenceCompiler:
         dat_safe = self.select("Inline usable discharge temp", datok, hot)
         dif = q("sub", "Inline discharge headroom", high, dat_safe)
         pos = q("gt", "Inline below discharge ceiling", dif, 0)
-        rearm = q("ge", "Inline high limit reset margin", dif, 2)
+        rearm = q("ge", "Inline high limit reset margin", dif, self.response.reset)
         mem = self.block("prevB", "Inline previous thermal permit")
         run = q("and", "Inline remain below limit", mem, pos)
         reset = q("or", "Inline discharge recovered", run, rearm)
@@ -940,7 +943,9 @@ class InlineSequenceCompiler:
                 "max",
                 "Inline nonnegative thermal cap",
                 0,
-                q("mul", "Inline ten degree throttle band", dif, 10),
+                q("mul", "Inline forty degree throttle band", dif, 2.5)
+                if self.response == EARLY
+                else q("mul", "Inline ten degree throttle band", dif, 10),
             ),
         )
         target = q(
@@ -1074,6 +1079,7 @@ class InlineSequenceCompiler:
                 "Incorrect exposed tuning point",
             )
         report = {
+            **self.response.fields(),
             "source_sha256": sha(self.original[3]),
             "effective_sha256": self.application.source_sha256,
             "candidate_sha256": sha(payload),
