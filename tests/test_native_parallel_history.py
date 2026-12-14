@@ -186,6 +186,8 @@ async def test_restore_only_the_paired_monitor_with_recent_fan_totals(native_lin
 
 @pytest.mark.asyncio
 async def test_later_cycle_needs_fresh_history_and_review_at_both_steps(native_link, monkeypatch):
+    import gc
+
     peer, service, options, values, files, _, _ = await prepared(
         native_link, monkeypatch, model="MS-VMA1630-0", release="6.2.2.6"
     )
@@ -208,6 +210,9 @@ async def test_later_cycle_needs_fresh_history_and_review_at_both_steps(native_l
     assert missed["intent"] is None and missed["result"]["status"] == "not_sent"
     assert "fan totals" in str(missed["result"]["errors"])
     assert peer.events.count(("state", "start-restore")) == 1
+    # Both endpoints share one event loop. Collect the discarded plans before
+    # opening the next response window, keeping the peer deadline unchanged.
+    gc.collect()
     latest = await totals.review(service, request)
     new = await return_plan(service, options, first, latest["copy_binding_sha256"])
     expected = copies.carry(group.restore.merged(files)[0], latest["points"])
