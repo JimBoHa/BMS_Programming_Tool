@@ -1111,6 +1111,15 @@ counter or output commands. A successful peer test cannot establish that a
 particular controller will retain the new totals or that the current switch
 is physically wired.
 
+When reviewing a subsequent grouped observation, check the sampling evidence
+for each trial. The service reopens both captures and checks the installed
+files, live readings and saved totals against the matching reviews.
+`carried_fan_cycles` covers complete cycles included in the measured return.
+`intervening_fan_cycles` covers later cycles between that return and the next
+backup. A counter reset in either interval invalidates the comparison, even
+if the newest totals exceed the initial backup. This check reads retained
+evidence only. The next operation still needs a fresh controller review.
+
 ### Testing a parallel fan box without changing its output connections
 
 First check the backup and local draft. On a compatible unit, use
@@ -1144,6 +1153,22 @@ all original output wiring. A connected parallel valve and its fan proof
 under load require separate qualification.
 
 ### Check the complete parallel program with the original outputs
+
+A fan can run while the original program is in service between trials.
+For release 62 parallel applications the historical comparison checks the
+clock capture against the airflow capture, then the airflow capture against
+the latest backup. It can recognize additional fan runtime when both the
+relay and the independent input have unique saved change counts and elapsed
+seconds. Each count must advance by the same positive even number, and
+both runtimes must increase. The rest of the effective program must still
+match under the existing pressure calibration rules. A reset, a different
+encoding width or a missing counter requires new evidence.
+
+Inspect `intervening_fan_cycles` in the relevant sampling proof for the two
+point identifiers, transition counts and elapsed deltas. The inferred cycle
+count does not prove the fan started on time or that the valve closed.
+Review those behaviors separately. The comparison leaves all saved values
+in the latest capture intact. It grants no permission to change counters.
 
 Use the two completed fan-profile trials and both verified returns to the
 same effective program. Capture the controller again. In the retained
