@@ -26,7 +26,9 @@ local fallback even when both produce the same value.
 
 The [running valve command check](docs/native-inline-monitor.md#checking-the-running-heating-valve-command)
 reports upstream heat demand, the limited command and the controller output
-separately after a verified grouped valve connection. It records gaps and
+separately after a verified grouped valve connection. With permission
+inputs, it identifies the readings where low primary flow, missing fan
+current or unexpected current blocked heat. It records gaps and
 unconfirmed transitions and leaves physical movement for field testing.
 The opening and closing station checks share a bounded allowance for
 unanswered property reads, including units and quality checks on the I/O.

@@ -106,11 +106,27 @@ def reviewed(native, options):
     return record, source, ordered
 
 
+def _air_lockout_reason(row):
+    """Classify an isolated, settled shutdown without inferring physical air delivery."""
+    if "fan_command" in row:
+        if row["fan_command"] != row["fan_requested"] or row["fan_contact"] != row["fan_proven"]:
+            return "fan_conversion_mismatch"
+        if row["fan_command"] != row["fan_contact"]:
+            return "fan_current_missing" if row["fan_command"] else "fan_current_unexpected"
+    return "primary_flow_below_threshold"
+
+
 def permission_evidence(rows, settled, pending):
     """Count isolated lockouts only with the original enable still on."""
     evidence = {
         "heating_disabled": 0,
         "flow_lockout": 0,
+        "air_lockout_indices": {
+            "primary_flow_below_threshold": [],
+            "fan_current_missing": [],
+            "fan_current_unexpected": [],
+            "fan_conversion_mismatch": [],
+        },
         "temperature_lockout": 0,
         "combined_lockout": 0,
         "inconsistent_reads": [],
@@ -137,6 +153,7 @@ def permission_evidence(rows, settled, pending):
             evidence["combined_lockout"] += 1
         elif not coil_air:
             evidence["flow_lockout"] += 1
+            evidence["air_lockout_indices"][_air_lockout_reason(row)].append(i)
         elif not temp and row["duct"] >= row["limit"]:
             evidence["temperature_lockout"] += 1
     return evidence

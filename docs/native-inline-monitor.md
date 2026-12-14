@@ -935,6 +935,23 @@ commands settled at zero. Temperature lockout counts require the measured
 temperature to reach the limit. Conflicting permission logic fails the
 comparison. A zero count means the recording did not demonstrate that cause.
 
+The zero-based sample numbers in `permissions.air_lockout_indices`
+explain each settled `flow_lockout` reading. On an inline box,
+`primary_flow_below_threshold` marks low average primary flow. A parallel
+box uses that reason when both the fan command and current contact are off.
+A fan request without current is `fan_current_missing`, even with enough
+primary airflow. Current with no request is `fan_current_unexpected`.
+`fan_conversion_mismatch` identifies a conflict between a point and its
+converted signal. Check the source and the failed comparison before
+drawing conclusions about the fan.
+
+These lists exclude a disabled heating input, an incomplete history, a
+second blocking condition, a changing timer and a valve command still
+settling. The loop demand can itself fall to zero when the heating
+permission drops. Use the original heat enable and the recorded proofs to
+check which condition blocked heating. Verify actual motor and valve
+operation separately.
+
 The check verifies the program file, identity and restart time at both ends
 of the observation. It records missed replies and starts a new settling
 interval after a communication gap. A steady limiter output gets two seconds
