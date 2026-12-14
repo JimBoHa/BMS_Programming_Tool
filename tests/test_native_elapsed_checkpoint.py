@@ -500,8 +500,18 @@ async def test_same_seconds_after_installing_a_retained_image(native_link, suppo
         with pytest.raises(ValueError, match="pending installation"):
             await checkpoint.review(service, query)
         assert not peer.counters
-        return
+        query = checkpoint.InstalledReview(
+            **query.model_dump(exclude={"expected_firmware"}), expected_firmware="6.2.0.1054"
+        )
+    else:
+        with pytest.raises(ValueError, match="pending installation"):
+            await checkpoint.review(
+                service, query.model_copy(update={"expected_firmware": "6.2.0.1054"})
+            )
+        assert not peer.counters
     plan = await checkpoint.review(service, query)
+    assert plan["identity"]["firmware-revision"] == query.expected_firmware
+    assert plan["expected_firmware"] == query.expected_firmware
     await service.reconcile(receipt_id=rid, operation_id="later-saved-seconds")
     with pytest.raises(ValueError, match="newer observation"):
         await checkpoint.apply(service, confirm(plan), installed=True)
@@ -537,6 +547,86 @@ async def test_stale_and_active_counters_never_write(native_link, model):
     with pytest.raises(ValueError, match="expired"):
         await checkpoint.apply(service, confirm(plan))
     assert not peer.counters
+
+
+@pytest.mark.parametrize("model", ["FX-PCV1630-0", "MS-VMA1630-0"])
+@pytest.mark.parametrize("case", ["ok", "loss", "unchanged", "reject", "changed-pin"])
+async def test_installed_620_counter_requires_firmware_and_saved_proof(native_link, model, case):
+    from bms_tool.native_inline_monitor_transfer import ClockMonitorReview, MonitorApply, review
+
+    from .test_native_counter_readback import elapsed_peer
+    from .test_native_inline_monitor import observation_peer
+
+    peer, _, _, service, target = native_link
+    observation_peer(peer, "", model=model, firmware="6.2.0.1054")
+    peer.files = with_counter(object_type=5, pid=33, label="Timer input", base=peer.files)
+    elapsed_peer(peer, "match")
+    cap = await service.capture(**target, operation_id="timer-before-clock")
+    trial = await review(
+        service,
+        ClockMonitorReview(
+            **target,
+            operation_id="inspect-test-clock",
+            first_instance=100,
+            capture_id=cap["id"],
+            snapshot_sha256=cap["snapshot_evidence_sha256"],
+        ),
+    )
+    result = await service.apply_reviewed(
+        MonitorApply(
+            operation_id="transfer-test-clock",
+            token=trial["token"],
+            review_sha256=trial["review_sha256"],
+            monitor_confirmed=True,
+            application_transfer_confirmed=True,
+        ),
+        default_edit=False,
+        inline_kind="inline-monitor",
+    )
+    assert result["pending"] and result["result"]["counter_readback"]["saved_seconds"] == 0
+    rid = result["intent"]["id"]
+    attach(peer)
+    query = checkpoint.InstalledReview(
+        **target, receipt_id=rid, expected_firmware="6.2.0.1054", operation_id="check-saved-time"
+    )
+    with pytest.raises(ValueError, match="pending installation"):
+        await checkpoint.review(service, query)
+    await service.reconcile(receipt_id=rid, operation_id="independent-check")
+    with pytest.raises(ValueError, match="pending installation"):
+        await checkpoint.review(service, query.model_copy(update={"expected_firmware": "6.2.2.6"}))
+    plan = await checkpoint.review(service, query)
+    assert plan["expected_firmware"] == "6.2.0.1054" and not peer.counters
+    if case == "changed-pin":
+        service.plans[plan["token"]]["options"].expected_firmware = "6.2.2.6"
+        with pytest.raises(ValueError, match="firmware changed"):
+            await checkpoint.apply(service, confirm(plan), installed=True)
+        assert not peer.counters
+        return
+    peer.case = case
+    mark, files = len(peer.events), peer.files.copy()
+    outcome = await checkpoint.apply(service, confirm(plan), installed=True)
+    assert outcome["pending"] == (case in ("unchanged", "reject"))
+    assert outcome["intent"] == result["intent"] and outcome["result"] == result["result"]
+    assert ("state", "start-restore") not in peer.events[mark:]
+    assert files[3] == peer.files[3] and files[11] == peer.files[11]
+    with pytest.raises(ValueError, match="pending installation"):
+        await checkpoint.review(service, query)
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+
+
+@pytest.mark.parametrize("bad", [None, False, "6.2", "6.2.0.1055", "6.2.0.1054 "])
+def test_firmware_pin_is_exact_and_only_on_the_installed_path(bad):
+    data = {
+        "operation_id": "elapsed-firmware",
+        "receipt_id": "a" * 32,
+        "address": "192.0.2.7",
+        "device": "device,1",
+    }
+    assert checkpoint.InstalledReview(**data).expected_firmware == "6.2.2.6"
+    with pytest.raises(ValidationError):
+        checkpoint.InstalledReview(**data, expected_firmware=bad)
+    with pytest.raises(ValidationError):
+        checkpoint.CheckpointReview(**data, expected_firmware="6.2.0.1054")
 
 
 def test_saved_receipt_requires_exact_seconds_and_unchanged_image():

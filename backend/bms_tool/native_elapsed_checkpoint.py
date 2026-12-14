@@ -6,6 +6,7 @@ Never infer a stored value from an acknowledgement or a live reading.
 
 import copy
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from bacpypes3.apdu import SimpleAckPDU, WritePropertyRequest
 from bacpypes3.basetypes import DateTime, PriorityArray, StatusFlags
@@ -45,6 +46,7 @@ class CheckpointApply(StrictModel):
 class InstalledReview(CheckpointReview):
     """Separate, explicit workflow for the image the application writer just installed."""
 
+    expected_firmware: Literal["6.2.2.6", "6.2.0.1054"] = "6.2.2.6"
     recover_missing_file_reply: StrictBool = False
     slow_identity_reads: StrictBool = False
     recover_missing_counter_reply: StrictBool = False
@@ -84,7 +86,8 @@ def installed_source(native, options, record):
         or intent["target"] != native.target(options)
         or identity["device"] != options.device
         or identity["model-name"] not in CHECKPOINT_MODELS
-        or identity["firmware-revision"] != "6.2.2.6"
+        or options.expected_firmware not in ("6.2.2.6", "6.2.0.1054")
+        or identity["firmware-revision"] != options.expected_firmware
         or native.bacnet.config != intent["connector_config"]
         or intent.get("application_transfer_confirmed") is not True
         or outcome.get("receipt_id") != intent["id"]
@@ -358,7 +361,11 @@ async def prepare(native, options, session, recovery_info):
             "property": 33,
             "saved_seconds": 0,
             **wait,
-            **({"image": "installed"} if isinstance(options, InstalledReview) else {}),
+            **(
+                {"image": "installed", "expected_firmware": options.expected_firmware}
+                if isinstance(options, InstalledReview)
+                else {}
+            ),
         },
     )
 
@@ -403,6 +410,11 @@ async def apply(native, request, *, installed=False):
     rid = options.receipt_id
     async with native.operation(request.operation_id, "apply-elapsed-checkpoint"):
         recovery.current_plan(native, plan)
+        if installed and (
+            options.expected_firmware != body.get("expected_firmware")
+            or options.expected_firmware != body["identity"]["firmware-revision"]
+        ):
+            raise ValueError("The reviewed installation firmware changed.")
         intent, tip, _, _ = source(native, options)
         if tip != body["tip"]:
             raise ValueError("A newer observation invalidated this review.")

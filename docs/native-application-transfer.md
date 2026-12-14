@@ -201,7 +201,7 @@ on each device.
 
 ### Save the existing elapsed time on the installed program
 
-For an FX-PCV1630-0 or MS-VMA1630-0 running 6.2.2.6, check whether the
+For an FX-PCV1630-0 or MS-VMA1630-0 running 6.2.2.6 or 6.2.0.1054, check whether the
 controller returns the exact new application and the original positive
 elapsed seconds while its saved counter reads zero.
 The application receipt stays pending. The following workflow applies only
@@ -215,7 +215,12 @@ to an acknowledged inline installation or retained application restore.
    separate clock-return procedure above.
 2. POST the same target, receipt ID and new operation ID to
    `/api/bacnet/controller/native-application/installed/elapsed/review`.
-   Check that `image` is `installed`. Confirm the exact point, seconds and
+   Set `expected_firmware` to the exact version on the receipt. Omitting
+   it selects `6.2.2.6`. A controller on `6.2.0.1054` requires that explicit
+   selection. The additional version has isolated protocol test coverage.
+   The returned-clock procedure above still requires `6.2.2.6`.
+   Check that `image` is `installed` and the reviewed firmware agrees with
+   the device identity. Confirm the exact point, seconds and
    history in the preview. A changed command or reset invalidates it.
    If the route occasionally loses a file reply, optionally include
    `recover_missing_file_reply=true` in this review. It permits one extra
