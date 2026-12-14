@@ -245,3 +245,87 @@ async def test_closed_pair_reconstruction(native_link, change):
     with pytest.raises(ValueError):
         history.checked_history(source, files, samples, read["copy_binding_sha256"])
     assert not evidence["authorizes_transfer"] and not service.storage.receipts()
+
+
+@pytest.mark.asyncio
+async def test_sampling_reopens_measured_history_on_both_legs(native_link, monkeypatch):
+    import gc
+
+    peer, service, options, _, original, _, recovery = await prepared(
+        native_link, monkeypatch, mode="airflow-30"
+    )
+    target = native_link[-1]
+    plan = await monitor.review(service, options)
+    first = await install(service, plan)
+    assert first["result"]["status"] == "verified", first["result"]
+    trial = first["intent"]
+    graph = trial["compilation"]
+    with monkeypatch.context() as local:
+        group.timed_peer(
+            peer,
+            group.check.selection(graph),
+            local,
+            mode="airflow-30",
+            registers=graph["window_probe"]["samples"],
+        )
+        gc.collect()
+        recorded = await group.check.observe(
+            service,
+            group.check.ObserveWindow(
+                **target, operation_id="measured-window", receipt_id=trial["id"], method="registers"
+            ),
+        )
+        assert recorded["comparison"]["status"] == "matched"
+    peer.decode_image(recovery)
+    returning = await return_plan(service, options, first)
+    returned = await apply_return(service, returning)
+    assert returned["result"]["status"] == "verified", returned["result"]
+    shape = group.proof.application_shape(group.restore.merged(peer.files)[1])
+    assert group.proof.application_shape(group.restore.merged(original)[1]) != shape
+
+    def reopen(a, b, current=None):
+        current = peer.files if current is None else current
+        return group.proof.pair(
+            service,
+            trial["target"],
+            trial["identity"],
+            "airflow-30",
+            a,
+            b,
+            group.proof.application_shape(group.restore.merged(current)[1]),
+            newer=current,
+        )
+
+    result = reopen(first, returned)
+    cycle = result["carried_fan_cycles"]
+    assert cycle["cycles"] == 1 and cycle["fan_status"]["elapsed_delta"] == 144
+    assert "intervening_fan_cycles" not in result
+    # Comparing only with the initial backup could hide an intervening reset.
+    with pytest.raises(ValueError, match="complete cycles"):
+        reopen(first, returned, original)
+    later = peer.files.copy()
+    data = bytearray(later[12])
+    for offset, delta in zip(range(len(data) - 20, len(data), 5), (2, 83, 2, 81), strict=True):
+        value = int.from_bytes(data[offset : offset + 4], "big") + delta
+        raw = value.to_bytes(4, "big")
+        data[offset : offset + 5] = raw + bytes([header_crc(raw) ^ 255])
+    later[12] = bytes(data)
+    further = reopen(first, returned, later)
+    assert further["carried_fan_cycles"] == cycle
+    assert further["intervening_fan_cycles"]["cycles"] == 1
+    assert further["intervening_fan_cycles"]["fan_status"]["elapsed_delta"] == 81
+    for leg in range(2):
+        wrong = deepcopy((first, returned))
+        wrong[leg]["result"]["fan_history_readback"]["matched"] = False
+        with pytest.raises(ValueError, match="live counter readbacks"):
+            reopen(*wrong)
+        wrong = deepcopy((first, returned))
+        wrong[leg]["result"]["verification_capture_id"] = options.capture_id
+        with pytest.raises(ValueError):
+            reopen(*wrong)
+    altered = deepcopy(returned)
+    altered["intent"]["compilation"]["fan_monitor_receipt_id"] = returned["intent"]["id"]
+    with pytest.raises(ValueError, match="paired fan diagnostic"):
+        reopen(first, altered)
+    assert service.storage.load(options.capture_id)[1] == original
+    assert peer.events.count(("state", "start-restore")) == 2

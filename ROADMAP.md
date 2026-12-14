@@ -597,6 +597,10 @@ The [parallel fan diagnostic](docs/native-inline-monitor.md#testing-a-parallel-f
 can transfer a compact clock or airflow test on a verified idle fan box.
 Review and apply check the independent fan points and automatic command
 priority. These observation transfers preserve the original output wiring.
+The [grouped fan review](docs/native-inline-monitor.md#check-the-complete-parallel-program-with-the-original-outputs)
+can account for paired fan transitions between returned observation trials.
+It compares the two historical intervals separately and still requires a fresh
+current capture for transfer.
 The [fan counter check](docs/native-inline-monitor.md#check-whether-a-fan-cycle-is-missing-from-a-backup)
 compares two live samples with the selected capture before transfer review.
 It reports unsaved runtime separately from changed or inconsistent readings.
@@ -607,6 +611,8 @@ can include those four measurements in a separately reviewed clock or
 airflow diagnostic and in the return to the original program. Both
 operations require explicit confirmation, a stable idle fan and a fresh
 comparison. Independent field retention still needs verification.
+Grouped sampling reviews reopen both verified captures and distinguish
+cycles carried through a return from those recorded since the return.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.
