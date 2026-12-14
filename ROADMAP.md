@@ -613,6 +613,9 @@ operations require explicit confirmation, a stable idle fan and a fresh
 comparison. Independent field retention still needs verification.
 Grouped sampling reviews reopen both verified captures and distinguish
 cycles carried through a return from those recorded since the return.
+An optional paired review carries measured relay and current-switch
+totals through a grouped observation with its original connections
+and a separately reviewed return.
 SEQ-01 still requires startup after
 a controller restart and live verification of airflow sampling and valve control
 on each target release.
