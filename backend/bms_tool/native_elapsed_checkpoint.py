@@ -12,7 +12,7 @@ from bacpypes3.apdu import SimpleAckPDU, WritePropertyRequest
 from bacpypes3.basetypes import DateTime, PriorityArray, StatusFlags
 from bacpypes3.constructeddata import Any
 from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, ObjectIdentifier, Unsigned
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_validator
 
 from . import native_monitor_return as recovery
 from . import native_runtime_calibration as calibration
@@ -51,11 +51,20 @@ class InstalledReview(CheckpointReview):
 
     expected_firmware: Literal["6.2.2.6", "6.2.0.1054"] = "6.2.2.6"
     recover_missing_file_reply: StrictBool = False
+    max_extra_file_reads: int = Field(
+        default=1, strict=True, ge=1, le=3, exclude_if=lambda v: v == 1
+    )
     slow_identity_reads: StrictBool = False
     recover_missing_counter_reply: StrictBool = False
     verify_recovered_restore: StrictBool = False
     verify_returned_valve: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     measured_history_sha256: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def require_file_recovery(self):
+        if self.max_extra_file_reads > 1 and not self.recover_missing_file_reply:
+            raise ValueError("Enable missing file reply recovery before increasing its limit.")
+        return self
 
 
 def identity_scope(native, options, session):
@@ -70,7 +79,10 @@ def identity_scope(native, options, session):
 def read_budget(options):
     budget = {}
     if isinstance(options, InstalledReview) and options.recover_missing_file_reply:
-        budget["file_read_recovery"] = {"maximum_extra_reads": 1, "attempts": []}
+        budget["file_read_recovery"] = {
+            "maximum_extra_reads": options.max_extra_file_reads,
+            "attempts": [],
+        }
     if isinstance(options, InstalledReview) and options.recover_missing_counter_reply:
         budget["counter_read_recovery"] = {"maximum_extra_reads": 2, "attempts": []}
     return budget
@@ -360,7 +372,10 @@ async def prepare(native, options, session, recovery_info):
     before = await point(native, session, intent, bound, **check)
     extra = {}
     if "file_read_recovery" in recovery_info:
-        extra["file_recovery"] = recovery_info["file_read_recovery"]["attempts"]
+        recovery = recovery_info["file_read_recovery"]
+        extra["file_recovery"] = recovery["attempts"]
+        if recovery["maximum_extra_reads"] > 1:
+            extra["file_recovery_limit"] = recovery["maximum_extra_reads"]
     capture, files, _ = await native.capture_session(
         options, session, identity=intent["identity"], **extra
     )
@@ -477,7 +492,11 @@ async def apply(native, request, *, installed=False):
             reads = read_budget(options)
             if ("counter_read_recovery" in reads) != ("counter_read_recovery" in body):
                 raise ValueError("The reviewed counter read recovery option changed.")
-            if ("file_read_recovery" in reads) != ("file_read_recovery" in body):
+            if ("file_read_recovery" in reads) != ("file_read_recovery" in body) or (
+                "file_read_recovery" in reads
+                and reads["file_read_recovery"]["maximum_extra_reads"]
+                != body["file_read_recovery"].get("maximum_extra_reads")
+            ):
                 raise ValueError("The reviewed file recovery option changed.")
             if isinstance(options, InstalledReview) and options.slow_identity_reads != (
                 "identity_read_seconds" in body
@@ -548,6 +567,10 @@ async def apply(native, request, *, installed=False):
                 kwargs = (
                     {"recover_missing_file_reply": True} if "file_read_recovery" in reads else {}
                 )
+                if kwargs and reads["file_read_recovery"]["maximum_extra_reads"] > 1:
+                    kwargs["max_extra_file_reads"] = reads["file_read_recovery"][
+                        "maximum_extra_reads"
+                    ]
                 observed = await native.verify(session, intent, **kwargs)
                 native.phase("checking counter history after independent verification")
                 if await point(native, session, intent, counter, **check) != state:

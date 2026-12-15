@@ -257,11 +257,16 @@ to an acknowledged inline installation or retained application restore.
    the device identity. Confirm the exact point, seconds and
    history in the preview. A changed command or reset invalidates it.
    If the route occasionally loses a file reply, optionally include
-   `recover_missing_file_reply=true` in this review. It permits one extra
-   read of the same file and offset per backup during review, preflight
-   and final verification. Check `file_read_recovery` in the review, the
-   checkpoint event and the final readback. A second loss, a negative
-   reply or a changed image still stops verification. The service never
+   `recover_missing_file_reply=true` in this review. This permits one extra
+   read per backup by default. On a busy route, add `max_extra_file_reads=2`
+   or `max_extra_file_reads=3` to the same review. Each backup shares that
+   limit across all three files. Each missing file offset gets at most one
+   extra read. The controller must answer that read before the next block.
+   Review, preflight and final verification each start with the reviewed
+   allowance. Check `file_read_recovery` in the review, checkpoint event
+   and final readback. A lost repeat reply, exhausted allowance, negative
+   reply or changed image stops verification. If the final read is incomplete,
+   inspect the pending receipt and read back again. The service never
    repeats a state command or elapsed-time write. If a backup ends
    without confirmation, check the controller status before continuing.
    For slow routes, `slow_identity_reads=true` allows four seconds for each

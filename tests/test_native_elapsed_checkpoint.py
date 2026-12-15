@@ -191,6 +191,142 @@ async def test_preserve_an_installed_clock_without_returning_it(native_link, fau
     assert len(peer.counters) == 1
 
 
+@pytest.mark.parametrize(
+    "limit,enabled",
+    [
+        (False, True),
+        (True, True),
+        (None, True),
+        (2.0, True),
+        ("2", True),
+        (0, True),
+        (4, True),
+        (2, False),
+        (3, False),
+    ],
+)
+def test_installed_read_budget_requires_explicit_bounded_recovery(limit, enabled):
+    with pytest.raises(ValidationError) as rejected:
+        checkpoint.InstalledReview(
+            device="device,1",
+            address="192.0.2.1",
+            operation_id="read-saved-counter",
+            receipt_id="c" * 32,
+            recover_missing_file_reply=enabled,
+            max_extra_file_reads=limit,
+        )
+    assert "max_extra_file_reads" in str(rejected.value) or "Enable missing file" in str(
+        rejected.value
+    )
+
+
+@pytest.mark.parametrize(
+    "mode,limit", [("distinct", 3), ("distinct", 2), ("exhausted", 2), ("same", 3), ("changed", 3)]
+)
+async def test_installed_checkpoint_limits_file_reads_per_backup(
+    native_link, monkeypatch, mode, limit
+):
+    peer, _, _, service, target = native_link
+    options, original, _ = await pending_clock(native_link)
+    attach(peer)
+    query = checkpoint.InstalledReview(
+        **target,
+        receipt_id=options.receipt_id,
+        operation_id="several-file-replies",
+        recover_missing_file_reply=True,
+        max_extra_file_reads=limit,
+    )
+    start = len(peer.events)
+    receive = peer.do_AtomicReadFileRequest
+    attempts = {}
+
+    async def lose(packet):
+        cycle = peer.events[start:].count(("state", "start-backup"))
+        file_id = int(packet.fileIdentifier[1])
+        position = int(packet.accessMethod.streamAccess.fileStartPosition)
+        missing = (11, 12, 3)[:limit] if mode == "distinct" else (11, 12, 3)
+        if position == 0 and file_id in missing and mode != "changed":
+            calls = attempts.setdefault((cycle, file_id), [])
+            calls.append(packet.apduInvokeID)
+            if len(calls) == 1 or mode == "same":
+                peer.events.append(("read", file_id, position))
+                return
+        await receive(packet)
+
+    monkeypatch.setattr(peer, "do_AtomicReadFileRequest", lose)
+    if mode in ("same", "exhausted"):
+        with pytest.raises(ValueError, match="read failed"):
+            await checkpoint.review(service, query)
+        assert [len(x) for x in attempts.values()] == ([2] if mode == "same" else [2, 2, 1])
+        assert peer.events[start:].count(("state", "end-backup")) == 1
+        assert not peer.counters and service.storage.receipt(options.receipt_id) == original
+        return
+    plan = await checkpoint.review(service, query)
+    if mode == "changed":
+        service.plans[plan["token"]]["options"].max_extra_file_reads = 2
+        with pytest.raises(ValueError, match="file recovery option changed"):
+            await checkpoint.apply(service, confirm(plan), installed=True)
+        assert not peer.counters and service.storage.receipt(options.receipt_id) == original
+        return
+    result = await checkpoint.apply(service, confirm(plan), installed=True)
+    assert not result["pending"] and result["latest_readback"]["status"] == "verified"
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+    assert peer.events[start:].count(("state", "end-backup")) == 3
+    assert ("state", "start-restore") not in peer.events[start:]
+    (intent,) = [e["detail"] for e in result["events"] if e["stage"] == checkpoint.EVENT]
+    for cycle, step in enumerate((plan, intent, result["latest_readback"]), 1):
+        log = step["file_read_recovery"]
+        assert log["maximum_extra_reads"] == limit
+        assert [r["file"] for r in log["attempts"]] == list((11, 12, 3)[:limit])
+        for entry in log["attempts"]:
+            calls = attempts[cycle, entry["file"]]
+            assert entry["verified"] and entry["offset"] == 0
+            assert calls == [entry["original_invoke_id"], entry["additional_invoke_id"]]
+            assert len(set(calls)) == 2
+
+
+@pytest.mark.parametrize("misses", [3, 4])
+async def test_installed_counter_file_offsets_after_one_write(native_link, monkeypatch, misses):
+    peer, _, _, service, target = native_link
+    options, _, _ = await pending_clock(native_link)
+    attach(peer)
+    plan = await checkpoint.review(
+        service,
+        checkpoint.InstalledReview(
+            **target,
+            receipt_id=options.receipt_id,
+            operation_id="offset-readback",
+            recover_missing_file_reply=True,
+            max_extra_file_reads=3,
+        ),
+    )
+    receive = peer.do_AtomicReadFileRequest
+    calls = {}
+
+    async def lose(packet):
+        offset = int(packet.accessMethod.streamAccess.fileStartPosition)
+        if peer.counters and int(packet.fileIdentifier[1]) == 3:
+            if offset not in calls and len(calls) < misses:
+                calls[offset] = [packet.apduInvokeID]
+                peer.events.append(("read", 3, offset))
+                return
+            if offset in calls:
+                calls[offset].append(packet.apduInvokeID)
+        await receive(packet)
+
+    monkeypatch.setattr(peer, "do_AtomicReadFileRequest", lose)
+    result = await checkpoint.apply(service, confirm(plan), installed=True)
+    assert len(calls) == misses
+    assert [len(v) for v in calls.values()] == [2, 2, 2] + ([1] if misses == 4 else [])
+    observed = result["latest_readback"]
+    assert result["pending"] is (misses == 4)
+    assert observed["status"] == ("unknown" if misses == 4 else "verified")
+    assert [a["offset"] for a in observed["file_read_recovery"]["attempts"]] == list(calls)[:3]
+    with pytest.raises(ValueError, match="unused"):
+        await checkpoint.apply(service, confirm(plan), installed=True)
+    assert peer.counters == [("binary-value,77", 33, None, None, 7)]
+
+
 @pytest.mark.parametrize("mode", ["review", "preflight", "verification", "disabled", "twice"])
 async def test_installed_counter_can_recover_one_missing_read(native_link, monkeypatch, mode):
     peer, _, _, service, target = native_link
