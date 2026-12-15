@@ -683,8 +683,12 @@ class NativeApplications(
                 )
         except ValueError as exc:
             source_error = str(exc)
-        if await self.instances._identity(session, options.device) != identity:
-            raise ValueError("Controller identity changed during native backup.")
+        closing_misses = []
+        with window_observation.closing_identity(session, options.device, closing_misses):
+            if await self.instances._identity(session, options.device) != identity:
+                raise ValueError("Controller identity changed during native backup.")
+        if closing_misses and session.get("ignored_router_packets", 0):
+            raise ValueError("The selected route changed during backup identity recovery.")
         # Retain original bytes before attempting any compiler interpretation.
         receipt = self.storage.save(
             {
@@ -692,6 +696,7 @@ class NativeApplications(
                 "device": options.device,
                 "identity": identity,
                 "native_info": info,
+                **({"closing_identity_misses": closing_misses} if closing_misses else {}),
                 "connector_config": session["config"],
                 "application": application,
                 "source_identity_matches": source_error is None,
@@ -1673,6 +1678,8 @@ class NativeApplications(
             backup, files, _ = await self.capture_session(
                 options, session, identity=observed["identity"], **extra
             )
+            if backup.get("closing_identity_misses"):
+                result["closing_identity_misses"] = backup["closing_identity_misses"]
             digest = sha(MoiIdentity(files[3]).data)
             result.update(
                 verification_capture_id=backup["id"],

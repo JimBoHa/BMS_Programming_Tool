@@ -69,6 +69,10 @@ can apply early taper or low gain to a verified standard inline drawing.
 It preserves
 the existing connections and both limits. A separate confirmation, an idle
 valve check and a fresh recoverable backup are required for this transfer.
+[Backup identity checks](docs/native-application-transfer.md#final-identity-check-after-backup)
+can recover individual unanswered properties after backup mode has ended.
+The capture retains the missed reads and requires a full identity match.
+
 [Grouped post-transfer verification](docs/native-inline-monitor.md#recovering-a-verification-read)
 can repeat one unanswered file read after the controller acknowledges
 the image and ends the restore. The backup still needs to match the
