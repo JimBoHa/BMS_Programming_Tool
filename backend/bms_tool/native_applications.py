@@ -2228,6 +2228,7 @@ class NativeApplications(
             validate_encoded_analog_recovery_plan(plan["body"], plan["options"])
             validate_binary_terminal_recovery_plan(plan["body"], plan["options"])
         read_block = False
+        deliver_absent = False
         slow_routed = False
         if inline_operation in (inline_grouped, grouped_valve):
             slow_routed = request.slow_routed_confirmed
@@ -2236,7 +2237,10 @@ class NativeApplications(
                 raise ValueError("The routed transfer spacing changed after review.")
         if inline_operation is grouped_valve:
             read_block = request.block_readback_confirmed
-            valve_prefix.confirm_option(plan["body"], read_block)
+            deliver_absent = request.absent_block_confirmed
+            valve_prefix.confirm_option(plan["body"], read_block, deliver_absent)
+            if plan["options"].deliver_absent_block is not deliver_absent:
+                raise ValueError("The absent block policy changed after review.")
             if read_block and self.files.block_reply_timeout is None:
                 raise ValueError("Configure the application block reply timeout before review.")
         history_required = (
@@ -2715,6 +2719,7 @@ class NativeApplications(
                             ),
                             "application_transfer_confirmed": True,
                             **({"block_readback_confirmed": True} if read_block else {}),
+                            **({"absent_block_confirmed": True} if deliver_absent else {}),
                             **({"slow_routed_confirmed": True} if slow_routed else {}),
                             **({"recover_missing_file_reply": True} if recover_reply else {}),
                             **recovery,

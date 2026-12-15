@@ -58,6 +58,7 @@ class ValveReview(DeviceDetailsRequest):
     auto_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
     routed_valve_reads: StrictBool = False
     verify_missing_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    deliver_absent_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class ValveApply(StrictModel):
@@ -71,6 +72,7 @@ class ValveApply(StrictModel):
     application_transfer_confirmed: StrictBool
     recover_missing_file_reply: StrictBool = False
     block_readback_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    absent_block_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
 def receipt_fields(options):
@@ -318,6 +320,10 @@ def binding(native, options, identity, *, history=None):
 
 
 def compile_valve(native, options, identity, files, *, history=None):
+    if options.deliver_absent_block and not (
+        options.verify_missing_block and options.slow_routed_transfer
+    ):
+        raise ValueError("Absent block delivery requires slow pacing and staged block readback.")
     if options.verify_missing_block and (
         options.previous_valve is not None
         or not options.parallel_fan
@@ -424,7 +430,11 @@ def compile_valve(native, options, identity, files, *, history=None):
         ),
         "observation": proof,
         **grouped.spacing(options, paced),
-        **({"block_readback_policy": prefix.policy()} if options.verify_missing_block else {}),
+        **(
+            {"block_readback_policy": prefix.policy(options.deliver_absent_block)}
+            if options.verify_missing_block
+            else {}
+        ),
         "root": graph["root_ref"],
         "target": source["target"],
         "control_draft_sha256": options.control_draft_sha256,
@@ -605,6 +615,12 @@ async def review(native, options):
                     + "existing proportional output. This transfer restarts control and may clear "
                     "supervisory commands. Check operating conditions and command ownership before "
                     "applying. Verify the running valve, discharge temperature and airflow separately."
+                    + (
+                        " Allow one new request for a proven absent interior block in this "
+                        "restore only. It requires two complete prefix reads and a fresh ACK."
+                        if options.deliver_absent_block
+                        else ""
+                    )
                 )
             ),
             connector_config=config,
@@ -632,6 +648,9 @@ def validate_review(plan):
         or seal(body) != plan["digest"]
     ):
         raise ValueError("The grouped valve review is stale or inconsistent.")
+    prefix.confirm_option(
+        body, plan["options"].verify_missing_block, plan["options"].deliver_absent_block
+    )
 
 
 def fresh_compile(native, body, files):
@@ -655,7 +674,11 @@ def reconstruct(native, intent):
         or intent.get("application_transfer_confirmed") is not True
     ):
         raise ValueError("The receipt has no confirmed grouped valve transfer.")
-    prefix.confirm_option(intent, intent.get("block_readback_confirmed", False))
+    prefix.confirm_option(
+        intent,
+        intent.get("block_readback_confirmed", False),
+        intent.get("absent_block_confirmed", False),
+    )
     grouped.confirm_spacing(intent, intent.get("slow_routed_confirmed", False))
     options = ValveReview(**intent["valve_request"], operation_id="reopen-grouped-control")
     if intent.get("response_change_confirmed", False) is not (options.previous_valve is not None):

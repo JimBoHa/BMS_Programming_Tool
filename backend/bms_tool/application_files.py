@@ -362,6 +362,8 @@ class ApplicationFiles:
             raise ValueError(
                 "Prefix verification requires reviewed pacing and a block reply limit."
             )
+        if prefix_probe is not None and prefix_probe.deliver and not slow_routed:
+            raise ValueError("A proven absent block requires reviewed slow pacing.")
         if type(paced) is not bool or (paced and file_id != 3):
             raise ValueError("Block pacing requires a reviewed application stream.")
         if file_id not in self.writable_files:
@@ -373,26 +375,29 @@ class ApplicationFiles:
         proof = None
         for offset in range(0, len(data), chunk):
             payload = data[offset : offset + chunk]
-            request = AtomicWriteFileRequest(
-                fileIdentifier=(10, file_id),
-                accessMethod=AtomicWriteFileRequestAccessMethodChoice(
-                    streamAccess=AtomicWriteFileRequestAccessMethodChoiceStreamAccess(
-                        fileStartPosition=offset,
-                        fileData=payload,
-                    )
-                ),
-            )
 
-            def dispatch(packet, offset=offset, payload=payload, proof=proof):
+            def block_request(offset=offset, payload=payload):
+                return AtomicWriteFileRequest(
+                    fileIdentifier=(10, file_id),
+                    accessMethod=AtomicWriteFileRequestAccessMethodChoice(
+                        streamAccess=AtomicWriteFileRequestAccessMethodChoiceStreamAccess(
+                            fileStartPosition=offset,
+                            fileData=payload,
+                        )
+                    ),
+                )
+
+            def dispatch(packet, offset=offset, payload=payload, proof=proof, gap=None):
                 before_send(
                     {
                         "file": file_id,
                         "offset": offset,
                         "bytes": len(payload),
                         "payload_sha256": hashlib.sha256(payload).hexdigest(),
+                        **({"absent_block_readback": gap} if gap else {}),
                         **(
                             {"previous_block_readback": proof}
-                            if proof and proof["length"] == offset
+                            if proof and not proof.get("absent") and proof["length"] == offset
                             else {}
                         ),
                     },
@@ -402,6 +407,10 @@ class ApplicationFiles:
             # Retain the original ACK requirement for the first and final
             # blocks. After one readback every remaining block must reply.
             eligible = prefix_probe is not None and proof is None and 0 < offset < len(data) - chunk
+            request = block_request()
+            started = (
+                asyncio.get_running_loop().time() if eligible and prefix_probe.deliver else None
+            )
             try:
                 reply = await self.exchange(
                     session,
@@ -414,15 +423,32 @@ class ApplicationFiles:
                 if not eligible:
                     raise
                 proof = await prefix_probe.confirm(
-                    session, data, offset, chunk, request.apduInvokeID
+                    session, data, offset, chunk, request.apduInvokeID, started=started
                 )
+                absent = proof.get("absent") is True
+                length = offset if absent else offset + chunk
                 if (
-                    proof["length"] != offset + chunk
-                    or proof["sha256"] != hashlib.sha256(data[: offset + chunk]).hexdigest()
+                    (absent and not prefix_probe.deliver)
+                    or proof["length"] != length
+                    or proof["sha256"] != hashlib.sha256(data[:length]).hexdigest()
                 ):
                     raise ValueError(
                         "File 3 prefix confirmation does not match the next offset."
                     ) from exc
+                if absent:
+                    # A new request is permitted only for a proven gap. Record it
+                    # before send. No missing-reply handling on this or later blocks.
+                    def delivery(packet, prior=request.apduInvokeID, proof=proof, record=dispatch):
+                        prefix_probe.before_delivery(session, prior, packet)
+                        record(packet, proof=None, gap=proof)
+
+                    reply = await self.exchange(
+                        session, block_request(), AtomicWriteFileACK, before_send=delivery
+                    )
+                    if reply.fileStartRecord is not None or reply.fileStartPosition != offset:
+                        raise ValueError(
+                            "The absent block delivery ACK has the wrong offset."
+                        ) from exc
             else:
                 if reply.fileStartRecord is not None or reply.fileStartPosition != offset:
                     raise ValueError("Application write ACK does not confirm its reviewed offset.")
