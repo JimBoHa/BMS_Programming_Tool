@@ -14,7 +14,7 @@ from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_parallel_cycle_copy import advance
 
 
-async def selected(link, monkeypatch, *, include_occupancy=False):
+async def selected(link, monkeypatch, *, include_occupancy=False, combined=False):
     target = link[-1]
     original = counters.prepare
     monkeypatch.setattr(counters, "prepare", lambda peer: original(peer, allocated_count=1300))
@@ -34,8 +34,11 @@ async def selected(link, monkeypatch, *, include_occupancy=False):
             centered=True,
         )
 
-    clock = await sample("clock-30")
-    flow = await sample("airflow-30")
+    trials = (
+        {"combined_observation": True}
+        if combined
+        else {"clock_receipt": await sample("clock-30"), "flow_receipt": await sample("airflow-30")}
+    )
     source = await tools.capture(native, target, "selected-drawing")
     options = dict(
         **target,
@@ -70,8 +73,7 @@ async def selected(link, monkeypatch, *, include_occupancy=False):
         operation_id="review-grouped-with-history",
         include_occupancy=include_occupancy,
         paired_allocation_reads=True,
-        clock_receipt=clock,
-        flow_receipt=flow,
+        **trials,
         draft_review_sha256=local["review_sha256"],
         fan_history_binding_sha256=evidence["copy_binding_sha256"],
     )
@@ -92,6 +94,7 @@ async def install(service, plan, confirm):
         application_transfer_confirmed=True,
         grouped_observation_confirmed=True,
         fan_history_confirmed=confirm,
+        combined_observation_confirmed=plan["grouped_request"].get("combined_observation", False),
     )
     return await service.apply_reviewed(request, default_edit=False, inline_kind=grouped.KIND)
 

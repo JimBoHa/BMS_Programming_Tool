@@ -2212,6 +2212,11 @@ class NativeApplications(
         ) and ("fan_history" in plan["body"]["compilation"])
         if getattr(request, "fan_history_confirmed", False) is not history_required:
             raise ValueError("Confirm the exact fan history selection in this review.")
+        if (
+            inline_operation is inline_grouped
+            and request.combined_observation_confirmed is not plan["options"].combined_observation
+        ):
+            raise ValueError("Confirm only the combined observation selected in this review.")
         if inline_operation is grouped_valve and request.response_change_confirmed is not (
             plan["options"].previous_valve is not None
         ):
@@ -2547,6 +2552,12 @@ class NativeApplications(
                                     **inline_operation.receipt_fields(options),
                                     inline_operation.CONFIRMATION: True,
                                     **(
+                                        {"combined_observation_confirmed": True}
+                                        if inline_operation is inline_grouped
+                                        and request.combined_observation_confirmed
+                                        else {}
+                                    ),
+                                    **(
                                         {"response_change_confirmed": True}
                                         if inline_operation is grouped_valve
                                         and request.response_change_confirmed
@@ -2694,7 +2705,7 @@ class NativeApplications(
                         return dispatch
 
                     pace = (
-                        inline_operation is grouped_valve
+                        inline_operation in (inline_grouped, grouped_valve)
                         and "routed_block_pause_seconds" in intent["compilation"]
                     )
                     await self.dispatch_reviewed_image(

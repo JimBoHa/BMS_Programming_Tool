@@ -407,7 +407,8 @@ def compile_valve(native, options, identity, files, *, history=None):
         "observation": proof,
         **(
             {"routed_block_pause_seconds": ROUTED_BLOCK_PAUSE}
-            if restored and source["target"].get("dnet") is not None
+            if (restored or req.get("combined_observation"))
+            and source["target"].get("dnet") is not None
             else {}
         ),
         "root": graph["root_ref"],

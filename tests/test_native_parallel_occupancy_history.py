@@ -56,7 +56,7 @@ def simulate(peer, persist):
     peer.do_ReinitializeDeviceRequest = MethodType(save, peer)
 
 
-async def exercise(link, monkeypatch):
+async def exercise(link, monkeypatch, *, combined=False):
     setup = counters.target_with_counter
 
     async def prepare(*args, **kwargs):
@@ -93,12 +93,16 @@ async def exercise(link, monkeypatch):
 
     monkeypatch.setattr(counters, "target_with_counter", prepare)
     monkeypatch.setattr(paired, "emulate_persistence", simulate)
-    return await group.selected(link, monkeypatch, include_occupancy=True)
+    return await group.selected(link, monkeypatch, include_occupancy=True, combined=combined)
 
 
-async def test_grouped_install_and_return_preserve_all_six_totals(native_link, monkeypatch):
+@pytest.mark.parametrize("combined", [False, True])
+async def test_grouped_install_and_return_preserve_all_six_totals(
+    native_link, monkeypatch, combined
+):
     peer, _, _, native, _ = native_link
-    req, plan, expected, _ = await exercise(native_link, monkeypatch)
+    req, plan, expected, _ = await exercise(native_link, monkeypatch, combined=combined)
+    assert peer.events.count(("state", "start-restore")) == (0 if combined else 4)
     original = dict(peer.files)
     proof = plan["compilation"]["fan_history"]
     assert proof["measurement"]["points"][totals.OCCUPANCY]["live"] == {

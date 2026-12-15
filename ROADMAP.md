@@ -5,6 +5,13 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [combined calculation check](docs/native-inline-monitor.md#measuring-timing-and-airflow-in-one-observation)
+lets one output-independent program measure timing, airflow and proposed
+valve operation. The running controller must pass its own measurements
+before a separate valve review. This reduces the two preliminary
+diagnostics and their returns to a single observation transfer, followed
+by a separate valve transfer. Both commissioning paths remain available.
+
 The [returned calculation review](docs/native-inline-monitor.md#review-a-returned-calculation-after-an-interrupted-connection)
 uses a new live observation and a new backup after a verified original
 return. It preserves the original receipt and settings and requires a
