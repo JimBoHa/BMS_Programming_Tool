@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [installed timer review](docs/native-application-transfer.md#save-the-existing-elapsed-time-on-the-installed-program)
+can recover up to three missing file reads per backup on busy routes.
+Operators choose the limit during review. Each offset can be read again
+once, and the timer write still has a single dispatch.
+
 A [routed parallel valve transfer](docs/native-inline-monitor.md#check-a-missing-block-reply-during-a-parallel-valve-transfer)
 can verify one missing interior reply by checking the complete stored
 prefix twice during the same restore. This optional check requires
