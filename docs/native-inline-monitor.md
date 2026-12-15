@@ -506,6 +506,50 @@ inconclusive. Choose another method explicitly in that case. Clock coverage,
 independent repeat reads, register checks and the mean tolerance are
 unchanged. This is read-only evidence and cannot activate outputs.
 
+## Measuring timing and airflow in one observation
+
+For a supported proportional inline or parallel reheat controller, the
+alternating-pulse observation can measure timing and airflow together.
+It uses the same calculation as the separate diagnostic path. This
+workflow takes two transfers instead of six. Each transfer interrupts
+controller operation and may clear supervisory commands.
+
+1. Confirm the target, firmware, schedule and existing command priorities.
+   Capture the current program and saved settings and verify the recovery
+   copy. Review an output-independent draft at
+   `inline-sequence/draft/review`. Select `prototype_source=built-in`,
+   `purpose=observe`, `layout=ordered-activities`,
+   `sampling=alternating-pulses` and `include_identifier_counts=true`.
+   For a parallel box select `parallel_fan=true` and verify the independent
+   current input. Preserve the measured fan and occupancy history when present.
+2. Set `combined_observation=true` on `inline-sequence/grouped/review`.
+   Keep the same source, draft digest, sampling method, valve response and
+   fan selection. Omit the previous clock, airflow and return receipts.
+   Check the proposed identifiers, available capacity and unchanged output
+   connections. The sampling plan shows `awaiting-live-measurement`.
+3. Confirm the reviewed transfer at `inline-sequence/grouped/apply`,
+   including `combined_observation_confirmed=true` with the usual transfer,
+   grouped observation and applicable history confirmations. Check that
+   the original output logic still controls the valve after restart.
+   Verify the file, saved settings, priorities and schedule.
+4. Call `inline-sequence/grouped/observe` with the verified receipt,
+   `method=controller-time`, `centered_registers=true`,
+   `verify_timer_durations=true` and `airflow_indication=true`. For a
+   slower routed connection, `routed_valve_reads=true` is available.
+   Review timer durations, clock advance, all 30 airflow registers and
+   at least 30 decisions and 30 settled proposed valve readings. The
+   five-second tolerance and 90% flow agreement checks remain in force.
+   A marked false high with a reference below 27 CFM fails the comparison.
+   An incomplete observation can be repeated without another transfer.
+5. Take a new backup. The separate valve review requires a matched, fresh
+   observation from this controller. Check the active drawing against the
+   observed one before confirming the valve transfer. Both transfers on
+   routed targets pause between acknowledged file blocks. If a reply is
+   lost, review the receipt and reconcile before taking further action.
+   Check the running command, fan proof where applicable, delivered
+   temperature and the final backup. An idle test cannot verify valve
+   travel or high-temperature performance.
+
 ## Testing a grouped observation
 
 Use the native application API for this separate commissioning step. The
@@ -513,6 +557,8 @@ original application continues to drive the equipment after startup.
 Transferring the observation interrupts controller operation and can clear
 supervisory commands. Preserve the original backup and arrange for the
 existing owners to restore any cleared schedule or mode priorities.
+
+The following steps use separate clock and airflow diagnostics.
 
 1. Review, apply and verify a full `clock-30` diagnostic. Call
    `inline-monitor/observe` and inspect the comparison. Return the controller
@@ -1627,7 +1673,9 @@ If the controller still reports the measured seconds but saved a zero after
 restart, use the [installed timer check](native-application-transfer.md#temporary-occupancy-measured-before-a-parallel-transfer)
 to compare the other five totals and the recorded transfer history.
 
-Use the two completed fan-profile trials and both verified returns to the
+For the [combined observation](#measuring-timing-and-airflow-in-one-observation)
+follow the parallel selections above. For separate diagnostics, use
+the two completed fan-profile trials and both verified returns to the
 same effective program. Capture the controller again. In the retained
 `inline-sequence/draft/review` request select `parallel_fan: true`,
 `prototype_source: "built-in"`, `layout: "ordered-activities"`,

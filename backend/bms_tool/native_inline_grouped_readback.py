@@ -736,4 +736,8 @@ def latest(native, intent, image, *, recovered_valve_receipt_id=None):
         raise ValueError("The latest grouped observation is incomplete, inconsistent or expired.")
     if "clock_alignment" in proof and "controller_time" not in proof:
         cadence.validate(proof["clock_alignment"], proof["window"])
+    if intent.get("grouped_request", {}).get("combined_observation"):
+        from .native_combined_observation import require_measurements
+
+        require_measurements(proof)
     return proof

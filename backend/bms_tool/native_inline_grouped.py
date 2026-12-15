@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_validator
 
 from . import native_inline_draft as draft
 from . import native_inline_monitor_transfer as monitor
@@ -15,6 +15,7 @@ from . import native_inline_shadow as shadow
 from . import native_preflight_reads as preflight
 from . import native_snapshot_restore as restore
 from . import native_window_observation as observation
+from .application_files import ROUTED_BLOCK_PAUSE
 from .application_preservation import runtime_parameter_changes
 from .application_store import PROFILE as APPLICATION_PROFILE
 from .application_store import utc
@@ -47,14 +48,23 @@ class GroupedReview(monitor.MonitorReview):
     paired_allocation_reads: StrictBool = False
     combine_clock_observations: StrictBool = False
     extended_preflight: StrictBool = False
-    clock_receipt: restore.Identifier
-    flow_receipt: restore.Identifier
+    combined_observation: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    clock_receipt: restore.Identifier | None = Field(default=None, exclude_if=lambda v: v is None)
+    flow_receipt: restore.Identifier | None = Field(default=None, exclude_if=lambda v: v is None)
     draft_review_sha256: restore.Hash
     scheduled_reissue_object: str | None = Field(default=None, pattern=INPUT)
     auto_reissue_object: str | None = Field(default=None, pattern=INPUT)
 
+    @model_validator(mode="after")
+    def selected_evidence(self):
+        from .native_combined_observation import validate
+
+        validate(self)
+        return self
+
 
 class GroupedApply(StrictModel):
+    combined_observation_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     fan_history_confirmed: StrictBool = False
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
@@ -127,10 +137,16 @@ def local_review(native, options):
 
 
 def compile_grouped(identity, files, options, trials):
+    from .native_combined_observation import combined, plan
+
     if not primitives.supports(identity):
         raise ValueError("No matching completed-second drawing profile for this controller.")
     parallel = getattr(options, "parallel_fan", False)
-    if any(trials[k].get("parallel_fan", False) is not parallel for k in ("clock", "airflow")):
+    joint = combined(options)
+    if joint:
+        if trials != plan(options, identity, files):
+            raise ValueError("The combined calculation plan differs from the reviewed source.")
+    elif any(trials[k].get("parallel_fan", False) is not parallel for k in ("clock", "airflow")):
         raise ValueError("Both sampling trials must match the parallel fan selection.")
     payload, report = draft.reviewed_draft(files, options, "observe")
     graph = report["compilation"]
@@ -174,7 +190,7 @@ def compile_grouped(identity, files, options, trials):
         or set(points).intersection(graph["points"].values())
     ):
         raise ValueError("The grouped program falls outside the reviewed observation layout.")
-    if (
+    if not joint and (
         trials["airflow"]["monitor_receipt"] != options.flow_receipt
         or trials["clock"]["monitor_receipt"] != options.clock_receipt
         or trials["original_shape"] != proof.application_shape(restore.merged(files)[1])
@@ -191,6 +207,11 @@ def compile_grouped(identity, files, options, trials):
         "primitive_catalogue": report["primitive_catalogue"],
         "parameter_qualification": report["parameter_qualification"],
         "sampling_proof": trials,
+        **(
+            {"routed_block_pause_seconds": ROUTED_BLOCK_PAUSE}
+            if joint and options.dnet is not None
+            else {}
+        ),
         "draft_review_sha256": options.draft_review_sha256,
         "identifier_counts": identifiers,
         "controls_outputs": False,
@@ -298,7 +319,7 @@ async def review(native, options):
         )
         restore.require_restore_source(source)
         identity = capture["identity"]
-        trials = proof.history(native, options, identity, files)
+        trials = sampling_plan(native, options, identity, files)
         output, compilation = compile_grouped(identity, files, options, trials)
         if original != output:
             raise ValueError("The reviewed observation is no longer the selected draft.")
@@ -385,6 +406,11 @@ async def review(native, options):
                     if options.parallel_fan
                     else "Install the grouped inline observation with the existing control connections. "
                 )
+                + (
+                    "Measure timer durations, clock and airflow together on this controller before a separate valve review. "
+                    if options.combined_observation
+                    else ""
+                )
                 + "The application transfer temporarily interrupts control. Verify all coordinated "
                 "schedule and mode commands after the restart. Verify the running calculation "
                 "separately. This action cannot activate a valve command."
@@ -418,13 +444,23 @@ def validate_review(plan):
         raise ValueError("The grouped observation review is stale or inconsistent.")
 
 
+def sampling_plan(native, options, identity, files):
+    from .native_combined_observation import combined, plan
+
+    if combined(options):
+        if native.has_pending():
+            raise ValueError("Resolve the pending transfer before a combined observation.")
+        return plan(options, identity, files)
+    return proof.history(native, options, identity, files)
+
+
 def fresh_compile(native, body, files):
     options = GroupedReview(**body["grouped_request"], operation_id="recheck-grouped-review")
     source, original = native.storage.load(options.capture_id)
     if source["evidence_sha256"] != body["snapshot_sha256"]:
         raise ValueError("The grouped original has changed.")
     restore.fresh_current(original, files)
-    trials = proof.history(native, options, body["identity"], files)
+    trials = sampling_plan(native, options, body["identity"], files)
     output, compiled = compile_grouped(body["identity"], files, options, trials)
     if output != local_review(native, options):
         raise ValueError("The grouped observation is no longer the local draft.")
@@ -486,6 +522,8 @@ def reconstruct_stored(storage, intent, *, target=None):
     ):
         raise ValueError("The receipt has no confirmed grouped observation.")
     options = GroupedReview(**intent["grouped_request"], operation_id="reopen-grouped-observation")
+    if intent.get("combined_observation_confirmed", False) is not options.combined_observation:
+        raise ValueError("Missing or inconsistent combined observation confirmation.")
     if response_for(intent["compilation"]) != selected(options):
         raise ValueError("The saved response differs from the observation.")
     before, files = storage.load(intent["backup_id"])
