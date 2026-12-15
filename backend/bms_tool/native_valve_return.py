@@ -15,8 +15,8 @@ from .moi_identity import MoiIdentity, seal, sha
 from .native_recovered_checkpoint import after_restart
 
 
-def journal(native, record):
-    """Rebuild the reviewed change, the partial transmission and the complete return."""
+def original_dispatch(native, record):
+    """Bind the initial interrupted transfer and its reviewed return to the two retained files."""
     from . import native_inline_grouped_valve as valve
 
     intent = record["intent"]
@@ -88,10 +88,21 @@ def journal(native, record):
     }
     if seal({k: marker.get(k) for k in binding}) != seal(binding):
         raise ValueError("The return no longer matches the original valve backup.")
-    rest = after_restart(
-        events[index + 1 :], intent["target"], payload, marker.get("chunk"), prefix="failed-start-"
-    )
-    if rest and rest[0]["stage"] == "failed-start-return-incomplete":
+    return payload, marker, events[index + 1 :]
+
+
+def journal(native, record):
+    """Rebuild the reviewed change, the partial transmission and the complete return."""
+    from . import native_valve_repair as repair
+
+    payload, marker, events = original_dispatch(native, record)
+    target = record["intent"]["target"]
+    prefix = "failed-start-"
+    if any(e["stage"] == repair.EVENT for e in events):
+        marker, events = repair.completed_dispatch(record, payload, marker, events)
+        prefix = repair.PREFIX
+    rest = after_restart(events, target, payload, marker.get("chunk"), prefix=prefix)
+    if rest and rest[0]["stage"] == prefix + "return-incomplete":
         if rest[0]["detail"].get("readback_required") is not True:
             raise ValueError("Invalid return verification marker.")
         rest = rest[1:]

@@ -274,6 +274,7 @@ class ApplicationStore:
                 "monitor-return-intent",
                 "interrupted-recovery-intent",
                 "interrupted-trial-return-intent",
+                "valve-original-repair-intent",
                 "failed-start-return-intent",
                 "elapsed-checkpoint-intent",
             }:
@@ -290,11 +291,11 @@ class ApplicationStore:
                     tip = checked(raw_event)
                     if tip["stage"] == stage:
                         raise ValueError("This receipt already has an original return attempt.")
-                previous = (
-                    "dispatch-application-block"
-                    if stage in {"interrupted-recovery-intent", "interrupted-trial-return-intent"}
-                    else "readback"
-                )
+                previous = {
+                    "interrupted-recovery-intent": "dispatch-application-block",
+                    "interrupted-trial-return-intent": "dispatch-application-block",
+                    "valve-original-repair-intent": "failed-start-return-incomplete",
+                }.get(stage, "readback")
                 if (
                     len(pending) != 1
                     or pending[0][0] != receipt_id

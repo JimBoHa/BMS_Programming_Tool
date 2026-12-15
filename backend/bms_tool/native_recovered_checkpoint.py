@@ -33,7 +33,7 @@ def _ack(events, index, phase, target, prefix):
 def after_restart(events, target, payload, chunk, *, prefix):
     """Require an ordered stream from byte zero, both acks and an operational restart."""
     if (
-        prefix not in (recovery.PREFIX, "failed-start-")
+        prefix not in (recovery.PREFIX, "failed-start-", "valve-repair-")
         or type(chunk) is not int
         or not 32 <= chunk <= 384
     ):

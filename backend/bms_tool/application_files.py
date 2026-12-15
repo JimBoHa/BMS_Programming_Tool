@@ -38,6 +38,7 @@ from .bacnet_exchange import confirmed_exchange, validate_block_reply_timeout
 MAX_FILE_BYTES = 2 * 1024 * 1024
 STATES = frozenset({"start-backup", "end-backup", "start-restore", "end-restore"})
 ROUTED_BLOCK_PAUSE = 0.25
+REPAIR_BLOCK_PAUSE = 1.25
 
 
 class MissingFileReply(ValueError):
@@ -340,8 +341,19 @@ class ApplicationFiles:
         raise ValueError("Application File exceeded its chunk budget.")
 
     async def write(
-        self, session, file_id, data, *, before_send, chunk=384, paced=False, prefix_probe=None
+        self,
+        session,
+        file_id,
+        data,
+        *,
+        before_send,
+        chunk=384,
+        paced=False,
+        prefix_probe=None,
+        repair_pacing=False,
     ):
+        if type(repair_pacing) is not bool or (repair_pacing and (not paced or prefix_probe)):
+            raise ValueError("A repair requires a paced stream with every block acknowledged.")
         if prefix_probe is not None and (not paced or self.block_reply_timeout is None):
             raise ValueError(
                 "Prefix verification requires reviewed pacing and a block reply limit."
@@ -413,7 +425,7 @@ class ApplicationFiles:
             if paced and offset + len(payload) < len(data):
                 # Leave room for other stations between acknowledged requests.
                 # The next exchange still guards the route and invokes its own dispatch.
-                await asyncio.sleep(ROUTED_BLOCK_PAUSE)
+                await asyncio.sleep(REPAIR_BLOCK_PAUSE if repair_pacing else ROUTED_BLOCK_PAUSE)
         return {
             "file": file_id,
             "bytes": len(data),

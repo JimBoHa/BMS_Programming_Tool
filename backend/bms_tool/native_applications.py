@@ -2016,6 +2016,7 @@ class NativeApplications(
             before_send=block,
             chunk=chunk,
             **({"paced": True} if paced else {}),
+            **({"repair_pacing": True} if prefix == "valve-repair-" else {}),
             **({"prefix_probe": prefix_probe} if prefix_probe is not None else {}),
         )
         self.storage.event(receipt_id, prefix + "application-file-acknowledged", transfer)
@@ -2847,6 +2848,7 @@ def native_application_router(service):
     from . import native_elapsed_checkpoint as checkpoint
     from . import native_failed_start_return as failed_start
     from . import native_interrupted_restore as interrupted
+    from . import native_valve_repair as repair
     from .native_backup_integrity import (
         BackupIntegrityCheck,
         BackupStorageQuery,
@@ -2868,6 +2870,14 @@ def native_application_router(service):
     @router.post("/inline-sequence/failed-start/apply")
     async def return_failed_start(body: failed_start.Apply):
         return await failed_start.apply(service, body)
+
+    @router.post("/inline-sequence/valve-repair/review")
+    async def review_valve_repair(body: repair.Review):
+        return await repair.review(service, body)
+
+    @router.post("/inline-sequence/valve-repair/apply")
+    async def apply_valve_repair(body: repair.Apply):
+        return await repair.apply(service, body)
 
     @router.post("/restore/interrupted/review")
     async def review_interrupted_restore(body: interrupted.Review):

@@ -34,7 +34,7 @@ def accept(plan):
     )
 
 
-async def interrupted(link, monkeypatch, *, timer_loss=True):
+async def interrupted(link, monkeypatch, *, timer_loss=True, interrupt_return=False):
     peer, _, _, native, target = link
     source, first_plan, _, _ = await exercise(link, monkeypatch)
     trial = await group.install(native, first_plan, True)
@@ -123,13 +123,86 @@ async def interrupted(link, monkeypatch, *, timer_loss=True):
         )
     recovery = await restore.review(native, query)
     assert recovery["failed_start"]["prefix_sha256"] == sha(peer.files[3])
+    if interrupt_return:
+        peer.do_AtomicWriteFileRequest = lost_second
     result = await restore.apply(native, action(recovery))
+    if interrupt_return:
+        assert (
+            result["pending"] and result["events"][-1]["stage"] == "failed-start-return-incomplete"
+        )
+        peer.do_AtomicWriteFileRequest = write
+        peer.files[3] = bytes(peer.stage)
+        peer.restore = False
+        peer.metadata["system-status"] = 2
+        return trial, opts, result, sent
     # Scope this simulated storage failure to this particular restart.
     peer.do_ReinitializeDeviceRequest = state
     assert result["pending"] is timer_loss, result["events"][-1]
     assert result["result"] == initial["result"]
     assert sha(peer.files[3]) == recovery["payload_sha256"]
     return trial, opts, result, sent
+
+
+async def test_repair_verified_partial_original_without_repeating_valve_change(
+    native_link, monkeypatch
+):
+    from bms_tool import native_valve_repair as repair
+
+    peer, _, _, native, target = native_link
+    _, _, first, _ = await interrupted(
+        native_link, monkeypatch, timer_loss=False, interrupt_return=True
+    )
+    rid = first["intent"]["id"]
+    query = repair.Review(
+        **target,
+        receipt_id=rid,
+        operation_id="review-partial-original",
+        expected_firmware=first["intent"]["identity"]["firmware-revision"],
+    )
+    before = list(mutations(peer))
+    with pytest.raises(ValueError):
+        await repair.review(native, query.model_copy(update={"expected_firmware": "other"}))
+    plan = await repair.review(native, query)
+    assert plan["partial_bytes"] == len(peer.files[3])
+    assert plan["partial_sha256"] == sha(peer.files[3])
+    assert plan["all_block_acks_required"] and plan["block_pause_seconds"] == 1.25
+
+    def accept_original(review):
+        return repair.Apply(**action(review).model_dump(), interrupted_return_confirmed=True)
+
+    prefix = peer.files[3]
+    peer.files[3] = b"!" + prefix[1:]
+    with pytest.raises(ValueError, match="prefix"):
+        await repair.apply(native, accept_original(plan))
+    peer.files[3] = prefix
+    assert list(mutations(peer)) == before
+    peer.metadata["system-status"] = 0
+    with pytest.raises(ValueError, match="Download Required"):
+        await repair.review(native, query)
+    peer.metadata["system-status"] = 2
+    plan = await repair.review(native, query)
+    assert list(mutations(peer)) == before
+    monkeypatch.setattr("bms_tool.application_files.REPAIR_BLOCK_PAUSE", 0.001)
+    req = accept_original(plan)
+    final = await repair.apply(native, req)
+    assert final["intent"] == first["intent"] and final["result"] == first["result"]
+    assert not final["pending"], final["events"][-1]
+    assert final["latest_readback"]["status"] == "recovered_original"
+    assert final["latest_readback"]["proposed_change_verified"] is False
+    assert sha(peer.files[3]) == plan["payload_sha256"]
+    assert returned.journal(native, final)[0] == peer.files[3]
+    blocks = [
+        e["detail"]["offset"]
+        for e in final["events"]
+        if e["stage"] == repair.PREFIX + "dispatch-application-block"
+    ]
+    assert blocks == list(range(0, len(peer.files[3]), plan["chunk"]))
+    after = list(mutations(peer))
+    with pytest.raises(ValueError):
+        await repair.apply(native, req)
+    with pytest.raises(ValueError):
+        await repair.review(native, query)
+    assert list(mutations(peer)) == after
 
 
 async def test_save_returned_timer_without_repeating_interrupted_change(native_link, monkeypatch):
