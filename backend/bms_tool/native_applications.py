@@ -41,6 +41,7 @@ from .application_store import (
 )
 from .device_details import DeviceDetailsRequest
 from .device_instance import InstanceApply, InstanceCancel, InstancePreview, InstanceReconcile
+from .instance_method import IDENTITY_FIELDS
 from .mce_wire import VENDOR, MceWire, controller_info
 from .models import StrictModel
 from .moi_identity import MoiIdentity, controller_name, seal, sha
@@ -274,6 +275,12 @@ class NativeReadback(InstanceReconcile):
 
 class NativeCapture(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+
+
+class NativeBackupCapture(NativeCapture):
+    """Opt in for this backup only. I/O operations also use NativeCapture."""
+
+    recover_missing_backup_reads: StrictBool = False
 
 
 class NativePreview(InstancePreview):
@@ -698,13 +705,31 @@ class NativeApplications(
         return receipt, files, min(384, max_apdu - 64)
 
     async def capture(self, **arguments):
-        options = NativeCapture(**arguments)
+        options = NativeBackupCapture(**arguments)
         async with self.operation(options.operation_id, "capture"):
             self.available(options)
             self.storage.require_capture_capacity()
             async with self.path._path(options) as session:
                 PropertyEvidence.pin(session, options.router)
-                receipt, files, _ = await self.capture_session(options, session)
+                extra = {}
+                if options.recover_missing_backup_reads:
+                    # This session belongs to one capture. Limit extra requests
+                    # to metadata and one file block across the entire backup.
+                    fields = (
+                        "object-identifier",
+                        *IDENTITY_FIELDS,
+                        "system-status",
+                        "max-apdu-length-accepted",
+                    )
+                    session["slow_identity_properties"] = frozenset(
+                        {(options.device, key) for key in fields} | {("file,3", "file-type")}
+                    )
+                    recovery = {"properties": [], "files": []}
+                    session["observation_identity_misses"] = recovery["properties"]
+                    extra["file_recovery"] = recovery["files"]
+                receipt, files, _ = await self.capture_session(options, session, **extra)
+                if options.recover_missing_backup_reads:
+                    receipt["read_recovery"] = recovery
             try:
                 if not receipt["source_identity_matches"]:
                     raise ValueError(receipt["source_identity_error"])
@@ -2006,6 +2031,11 @@ class NativeApplications(
                 inline_kind == inline_monitor.KIND
                 and isinstance(request, inline_monitor.MonitorApply)
             )
+            or (
+                inline_kind == inline_grouped.KIND
+                and isinstance(request, inline_grouped.GroupedApply)
+            )
+            or (inline_kind == grouped_valve.KIND and isinstance(request, grouped_valve.ValveApply))
         ) and request.recover_missing_file_reply
         if (
             sum(
@@ -2840,7 +2870,7 @@ def native_application_router(service):
         )
 
     @router.post("/capture")
-    async def capture(body: NativeCapture):
+    async def capture(body: NativeBackupCapture):
         return await service.capture(**body.model_dump())
 
     @router.post("/preview")

@@ -37,6 +37,7 @@ BACKEND = [
     "native_output_inspection",
     "native_output_inspection_api",
     "native_backup_failures",
+    "native_backup_reads",
     "native_read_recovery",
     "native_applications",
     "native_application_api",
@@ -77,6 +78,7 @@ BACKEND = [
     "native_inline_grouped_readback",
     "native_inline_grouped_valve",
     "native_inline_valve_observation",
+    "native_inline_grouped_file_recovery",
     "native_inline_paired",
     "native_parallel_reheat",
     "native_parallel_speed",
@@ -114,7 +116,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1803
+BACKEND_CASES = 1829
 BROWSER_CASES = 569
 PREFILL_CASES = 6
 

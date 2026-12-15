@@ -69,6 +69,10 @@ can apply early taper or low gain to a verified standard inline drawing.
 It preserves
 the existing connections and both limits. A separate confirmation, an idle
 valve check and a fresh recoverable backup are required for this transfer.
+[Grouped post-transfer verification](docs/native-inline-monitor.md#recovering-a-verification-read)
+can repeat one unanswered file read after the controller acknowledges
+the image and ends the restore. The backup still needs to match the
+reviewed application.
 
 [Grouped transfer checks](docs/native-inline-monitor.md#recovering-a-preflight-read)
 can repeat an unanswered station or priority read before a download.
@@ -364,9 +368,9 @@ bits in a local drawing and its saved parameters. Open the comparison under
 Program → Native backup defaults or run it locally from the command line.
 Physical response, active commands and transfer checks require separate evidence.
 [Backup failure diagnostics](docs/native-backup-failures.md) retain both a failed
-File read and unconfirmed cleanup. A separate, explicit pending-receipt readback
-can recover one missing block reply during its own verification backup. Initial
-capture, transfer, state commands and cleanup still use one attempt.
+File read and unconfirmed cleanup. Standalone captures can opt into bounded
+recovery of unanswered metadata reads and one file block. State commands
+are always sent at most once.
 [Legacy actuator state verification](docs/native-legacy-actuator-state.md)
 separates one version-scoped changing saved counter from fixed configuration and
 shows both values in existing receipts. Exact application bytes and all other
