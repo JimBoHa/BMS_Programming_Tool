@@ -2675,10 +2675,11 @@ def native_application_router(service):
     @router.post("/inline-sequence/draft/export")
     def export_local_inline_program(body: inline_draft.RetainedExport):
         payload, _ = inline_draft.from_captures(service, body)
+        name = "parallel" if body.parallel_archive_sha256 is not None else "inline"
         return Response(
             payload,
             media_type="application/octet-stream",
-            headers={"Content-Disposition": 'attachment; filename="inline-reheat-draft.moi"'},
+            headers={"Content-Disposition": f'attachment; filename="{name}-reheat-draft.moi"'},
         )
 
     @router.post("/inline-sequence/grouped/observe")

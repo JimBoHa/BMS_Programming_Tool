@@ -491,3 +491,283 @@ test("a late draft review cannot save after editing the sample allocation", asyn
     panel.getByRole("button", { name: "Review local program", exact: true }),
   ).toBeDisabled();
 });
+
+function fanBackup(directory: string, mode: string) {
+  return JSON.parse(
+    python(
+      `
+import asyncio,json,sys,pytest
+from contextlib import aclosing
+from pathlib import Path
+from tests.test_native_applications import native_link
+from tests.test_native_inline_monitor import observation_peer
+from tests.test_native_parallel_inputs import wired,sample,speed_source,zone_source,follower
+async def main():
+ with pytest.MonkeyPatch.context() as patch:
+  async with aclosing(native_link.__wrapped__(Path(sys.argv[1]),patch)) as fixture:
+   peer,_,_,service,target=await anext(fixture)
+   observation_peer(peer,"",model="MS-VMA1630-0")
+   mode=sys.argv[2]
+   files={"relay":sample,"variable-speed":lambda:speed_source(contact=1),"zone-state":zone_source,"follower":follower,"missing":sample}[mode]()
+   peer.files=wired(files,missing=mode=="missing")
+   source=await service.capture(**target,operation_id="fan-source")
+   peer.files=wired(sample())
+   other=await service.capture(**target,operation_id="different-fan-source")
+   print(json.dumps({"source":source["id"],"other":other["id"]}))
+asyncio.run(main())
+`,
+      directory,
+      mode,
+    )
+      .trim()
+      .split("\n")
+      .at(-1)!,
+  );
+}
+
+async function inspectFan(page: Page, directory: string, mode: string) {
+  const seed = fanBackup(directory, mode);
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "New application", exact: true })
+    .click();
+  await openNativeCompiler(page);
+  const panel = page.getByRole("region", {
+    name: "Native backup default compiler",
+    exact: true,
+  });
+  const archive = panel.getByLabel("Retained native backup", { exact: true });
+  await archive.selectOption(seed.source);
+  await panel
+    .getByRole("button", {
+      name: "Inspect retained native backup",
+      exact: true,
+    })
+    .click();
+  const toggle = panel.getByText(
+    "Draft a parallel fan-powered reheat program",
+    { exact: true },
+  );
+  if (mode !== "missing") {
+    await toggle.focus();
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press("Enter");
+  }
+  return { panel, archive, toggle, other: seed.other };
+}
+
+for (const [mode, label] of [
+  ["relay", "Relay fan"],
+  ["variable-speed", "Variable-speed fan"],
+  ["zone-state", "Zone-state fan"],
+  ["follower", "Follower with local fan proof"],
+]) {
+  test(
+    "review the " + mode + " fan and valve assignments offline",
+    async ({ page, nativeScheduleWriteServer }, info) => {
+      const { panel } = await inspectFan(
+        page,
+        nativeScheduleWriteServer.directory,
+        mode,
+      );
+      await expect(
+        panel.getByRole("heading", { name: label + " · Saved wiring" }),
+      ).toBeVisible();
+      const table = panel.getByRole("table", {
+        name: "Saved fan and heating assignments",
+      });
+      await expect(
+        table.getByRole("row", { name: /Current switch/ }),
+      ).toContainText(mode === "variable-speed" ? "UI IN1" : "UI IN2");
+      await expect(
+        table.getByRole("row", { name: /Fan output/ }),
+      ).toContainText(mode === "variable-speed" ? "SF-O" : "SF-C");
+      await expect(panel.getByLabel("Drawing layout")).toHaveCount(0);
+      await expect(
+        panel.getByText("Draft an inline reheat program", { exact: true }),
+      ).toHaveCount(0);
+      if (mode === "follower") {
+        await panel
+          .getByText("Saved master references", { exact: true })
+          .click();
+        await expect(
+          panel.getByRole("row", { name: /MSTRHTG-O/ }),
+        ).toContainText("analog-output,");
+      }
+      const review = panel.getByRole("button", {
+        name: "Review local program",
+        exact: true,
+      });
+      const save = panel.getByRole("button", {
+        name: "Save reviewed program file",
+        exact: true,
+      });
+      const first = panel.getByLabel("First new object instance", {
+        exact: true,
+      });
+      await first.fill("24000");
+      if (mode === "relay")
+        await panel.getByLabel("Program purpose").selectOption("control");
+      const result = page.waitForResponse((r) =>
+        r.url().endsWith("/inline-sequence/draft/review"),
+      );
+      await review.focus();
+      await page.keyboard.press("Enter");
+      const reply = await result;
+      expect(reply.status()).toBe(200);
+      const data = await reply.json();
+      expect(data.parallel_archive.fan_mode).toBe(mode);
+      expect(data.parallel_fan).toBe(true);
+      expect(data.physical_proof_verified).toBe(false);
+      expect(data.production_transfer_qualified).toBe(false);
+      await expect(save).toBeEnabled();
+      const settings = panel.getByRole("table", { name: /Draft adjustments/ });
+      await expect(
+        settings.getByRole("row", { name: /MAX-DA-T/ }),
+      ).toContainText("analog-value,24001");
+      await expect(
+        settings.getByRole("row", { name: /VLV-LOCKOUT-CFM/ }),
+      ).toContainText("30 CFM");
+      if (mode === "relay") {
+        await expect(
+          panel.getByText(/The fan wiring stays in place/),
+        ).toBeVisible();
+        const file = page.waitForEvent("download");
+        await save.click();
+        const download = await file;
+        expect(download.suggestedFilename()).toBe(
+          "parallel-reheat-control.moi",
+        );
+        expect(
+          createHash("sha256")
+            .update(await readFile((await download.path())!))
+            .digest("hex"),
+        ).toBe(data.compilation.candidate_sha256);
+        await table.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: info.outputPath("fan-review.png") });
+        await page.setViewportSize({ width: 390, height: 844 });
+        for (const [idx, view] of [table, settings].entries()) {
+          await view.scrollIntoViewIfNeeded();
+          await expect(view).toBeInViewport();
+          await page.screenshot({
+            path: info.outputPath("fan-table-" + idx + ".png"),
+          });
+          expect(
+            await view.evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+          ).toBe(true);
+        }
+      }
+      await first.fill("24100");
+      await expect(save).toHaveCount(0);
+      await expect(settings).toHaveCount(0);
+      await expect(review).toBeEnabled();
+    },
+  );
+}
+
+test("explain missing fan current without offering a local draft", async ({
+  page,
+  nativeScheduleWriteServer,
+}) => {
+  const { panel, toggle } = await inspectFan(
+    page,
+    nativeScheduleWriteServer.directory,
+    "missing",
+  );
+  await expect(panel.getByText(/Parallel draft unavailable/)).toContainText(
+    "SF-S",
+  );
+  await expect(toggle).toHaveCount(0);
+  await expect(
+    panel.getByRole("button", { name: "Review local program" }),
+  ).toHaveCount(0);
+});
+
+for (const mismatch of ["fan contact", "repeated setting object"]) {
+  test(
+    "reject a changed " + mismatch + " in the reviewed copy",
+    async ({ page, nativeScheduleWriteServer }) => {
+      const { panel } = await inspectFan(
+        page,
+        nativeScheduleWriteServer.directory,
+        "relay",
+      );
+      await page.route("**/inline-sequence/draft/review", async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        if (mismatch === "fan contact")
+          json.compilation.points.fan_status = "binary-input,123";
+        else
+          json.compilation.new_avs["MAX-DA-T"].object =
+            json.compilation.new_avs["VLV-LOCKOUT-CFM"].object;
+        await route.fulfill({ response, json });
+      });
+      await panel.getByRole("button", { name: "Review local program" }).click();
+      await expect(
+        panel.getByText(
+          "The returned draft does not match this archive and selection.",
+        ),
+      ).toBeVisible();
+      await expect(
+        panel.getByRole("button", { name: "Save reviewed program file" }),
+      ).toHaveCount(0);
+    },
+  );
+}
+
+test("switching archives invalidates an outstanding fan review", async ({
+  page,
+  nativeScheduleWriteServer,
+}) => {
+  const { panel, other, archive } = await inspectFan(
+    page,
+    nativeScheduleWriteServer.directory,
+    "relay",
+  );
+  let release!: () => void, started!: () => void;
+  const waiting = new Promise<void>((r) => (release = r)),
+    phase = new Promise<void>((r) => (started = r));
+  await page.route("**/inline-sequence/draft/review", async (route) => {
+    const response = await route.fetch();
+    started();
+    await waiting;
+    await route.fulfill({ response });
+  });
+  await panel.getByRole("button", { name: "Review local program" }).click();
+  await phase;
+  const response = page.waitForResponse((r) =>
+    r.url().endsWith("/inline-sequence/draft/review"),
+  );
+  await archive.selectOption(other);
+  release();
+  await response;
+  await expect(
+    panel.getByRole("button", { name: "Save reviewed program file" }),
+  ).toHaveCount(0);
+  await expect(
+    panel.getByRole("table", { name: "Saved fan and heating assignments" }),
+  ).toHaveCount(0);
+});
+
+test("invalidate a fan review when the valve response changes", async ({
+  page,
+  nativeScheduleWriteServer,
+}) => {
+  const { panel } = await inspectFan(
+    page,
+    nativeScheduleWriteServer.directory,
+    "zone-state",
+  );
+  const response = panel.getByLabel("Heating valve response");
+  await response.selectOption("early");
+  await panel.getByRole("button", { name: "Review local program" }).click();
+  const save = panel.getByRole("button", {
+    name: "Save reviewed program file",
+  });
+  await expect(save).toBeEnabled();
+  await response.selectOption("low-gain");
+  await expect(save).toHaveCount(0);
+  await expect(
+    panel.getByRole("button", { name: "Review local program" }),
+  ).toBeEnabled();
+});

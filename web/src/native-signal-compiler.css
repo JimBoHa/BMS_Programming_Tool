@@ -28,6 +28,58 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
+.native-reheat-copy > summary {
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.native-reheat-copy summary:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 4px;
+}
+.native-reheat-copy .native-fan-sources {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+.native-reheat-copy .native-fan-sources th {
+  color: var(--ink);
+  text-transform: none;
+  font-size: 13px;
+  letter-spacing: normal;
+}
+.native-reheat-copy .native-fan-sources :is(th, td) {
+  white-space: normal;
+}
+.native-reheat-copy > p {
+  max-width: 85ch;
+}
+.native-reheat-copy > fieldset {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.native-reheat-copy > fieldset legend {
+  padding: 0 6px;
+  font-weight: 600;
+}
+@media (max-width: 600px) {
+  .native-reheat-copy.native-compiler-source {
+    padding: 10px;
+  }
+  .native-reheat-copy .native-fan-sources :is(th, td) {
+    padding: 8px 4px;
+  }
+}
+.native-fan-sources caption {
+  text-align: left;
+  line-height: 1.45;
+  font-weight: 600;
+}
+.native-reheat-copy fieldset {
+  min-inline-size: 0;
+}
+.native-reheat-copy fieldset :is(select, input) {
+  max-width: 100%;
+}
 .native-effective-compiler label {
   display: flex;
   flex-direction: column;

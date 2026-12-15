@@ -5,6 +5,7 @@ import { NativeRecords, type NativeArchiveSource } from "./NativeRecords";
 import { NativeBackupCapabilities } from "./NativeBackupCapabilities";
 import { NativeCapacityEvidence } from "./NativeCapacityEvidence";
 import { NativeInlineDraft } from "./NativeInlineDraft";
+import { matchesFanSource } from "./nativeParallelArchive";
 import { NativeSnapshotRestore } from "./NativeSnapshotRestore";
 import type { SnapshotRestoreArchive } from "./nativeSnapshotRestoreContract";
 import type { BooleanCopyDrafts } from "./NativeBooleanDefaultCopy";
@@ -210,6 +211,41 @@ export function NativeBackupInspection({
               }
             />
           )}
+          {!source.inline_draft_profile &&
+            source.parallel_archive &&
+            (matchesFanSource(
+              source as SnapshotRestoreArchive,
+              source.parallel_archive,
+            ) ? (
+              <NativeInlineDraft
+                key={
+                  owner +
+                  source.snapshot_sha256 +
+                  source.parallel_archive.binding_sha256
+                }
+                source={source as SnapshotRestoreArchive}
+                sources={[]}
+                parallel={source.parallel_archive}
+                catalogue={source.parallel_archive.primitive_catalogue}
+                edgeSampling
+                alternatingPulses
+                identifierCounts
+                earlyTaperAvailable
+                lowGainAvailable
+                groupedLayout="ordered-activities"
+              />
+            ) : (
+              <p role="status">
+                Parallel draft unavailable.{" "}
+                {source.parallel_archive.available === false &&
+                source.parallel_archive.snapshot_sha256 ===
+                  source.snapshot_sha256 &&
+                source.parallel_archive.capture_id === source.capture_id &&
+                typeof source.parallel_archive.reason === "string"
+                  ? source.parallel_archive.reason
+                  : "The reported fan wiring does not match this backup. Inspect the saved inputs."}
+              </p>
+            ))}
           <NativeBackupCapabilities
             key={owner + source.snapshot_sha256}
             source={source as NativeArchiveSource}
