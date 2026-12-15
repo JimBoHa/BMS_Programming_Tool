@@ -198,6 +198,7 @@ async def check_receipt(
     method="registers",
     centered=False,
     routed=False,
+    recovery_id=None,
 ):
     intent = result["intent"]
     original = peer.files.copy()
@@ -222,6 +223,7 @@ async def check_receipt(
     opts = run.GroupedReadback(
         **target,
         receipt_id=intent["id"],
+        recovered_valve_receipt_id=recovery_id,
         operation_id="read-grouped-evidence",
         method=method,
         recover_missing_file_reply=method == "controller-time",
@@ -443,7 +445,11 @@ async def check_receipt(
             and not proof["controls_outputs"]
             and not proof["authorizes_transfer"]
         )
-        assert peer.files == original and run.latest(service, intent, original[3]) == proof
+        assert (
+            peer.files == original
+            and run.latest(service, intent, original[3], recovered_valve_receipt_id=recovery_id)
+            == proof
+        )
         assert service.storage.receipt(intent["id"])["result"] == result["result"]
         if after_proof is not None:
             await after_proof(proof, tick)

@@ -35,6 +35,9 @@ PROFILE = "native-grouped-readback/1"
 class GroupedReadback(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     receipt_id: Identifier
+    recovered_valve_receipt_id: Identifier | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     method: Literal["registers", "aligned", "controller-time"] = "registers"
     recover_missing_file_reply: StrictBool = False
     centered_registers: StrictBool = False
@@ -555,9 +558,13 @@ async def control_trace(native, session, selection, *, missed=None, assess=compa
 
 
 async def observe(native, options):
+    from .native_returned_calculation import binding
+
     async with native.operation(options.operation_id, "verify-grouped-observation"):
         native.available(options)
         intent, image = reviewed(native, options)
+        restored = binding(native, intent, options.recovered_valve_receipt_id)
+        verified_file = {"native_payload_sha256": restored["native_sha256"]} if restored else intent
         selectors = selection(image, intent["compilation"])
         timers = duration_plan(image, intent) if options.verify_timer_durations else None
         timing = stamps.prepare(options, "airflow-30")
@@ -577,7 +584,9 @@ async def observe(native, options):
                 raise ValueError("Insufficient grouped read size.")
 
             recovery = [] if options.recover_missing_file_reply else None
-            await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
+            await observation.compare_file(
+                native, session, verified_file, limit, recovery, grouped=True
+            )
             started = utc()
             if timers:
                 native.phase("check-timer-durations-before-sampling")
@@ -608,12 +617,15 @@ async def observe(native, options):
                     native, session, intent, "grouped_request"
                 )
             native.phase("compare-grouped-after-sampling")
-            await observation.compare_file(native, session, intent, limit, recovery, grouped=True)
+            await observation.compare_file(
+                native, session, verified_file, limit, recovery, grouped=True
+            )
             native.phase("verify-grouped-after-sampling")
             with observation.identity_budget(session, intent, options.method, missed=lost):
                 if (
                     await identity(native, session, intent) != restart
                     or reviewed(native, options)[0] != intent
+                    or binding(native, intent, options.recovered_valve_receipt_id) != restored
                 ):
                     raise ValueError("The original station, receipt or startup time changed.")
             native.path._guard(session)
@@ -622,7 +634,8 @@ async def observe(native, options):
             "receipt_id": intent["id"],
             "identity": intent["identity"],
             "target": intent["target"],
-            "native_sha256": intent["native_payload_sha256"],
+            "native_sha256": verified_file["native_payload_sha256"],
+            **({"returned_calculation": restored} if restored else {}),
             "last_restore_time": restart,
             "read_only": True,
             "controls_outputs": False,
@@ -664,7 +677,9 @@ async def observe(native, options):
         return proof
 
 
-def latest(native, intent, image):
+def latest(native, intent, image, *, recovered_valve_receipt_id=None):
+    from .native_returned_calculation import binding
+
     with native.storage.store.connect() as db:
         row = log._latest(db, intent["id"])
     if not row or not row[1]:
@@ -674,6 +689,11 @@ def latest(native, intent, image):
     started = datetime.fromisoformat(proof["started_at"])
     finished = datetime.fromisoformat(proof["finished_at"])
     now = datetime.now(UTC)
+    returned = binding(native, intent, recovered_valve_receipt_id)
+    if proof.get("returned_calculation") != returned or (
+        returned and started <= datetime.fromisoformat(returned["confirmed_at"])
+    ):
+        raise ValueError("The latest observation must follow this exact original return.")
     selectors = selection(image, intent["compilation"])
     if "timer_durations" in proof:
         replay_durations(image, intent, proof["timer_durations"])
@@ -689,7 +709,8 @@ def latest(native, intent, image):
         <= now
         or proof["identity"] != intent["identity"]
         or proof["target"] != intent["target"]
-        or proof["native_sha256"] != intent["native_payload_sha256"]
+        or proof["native_sha256"]
+        != (returned["native_sha256"] if returned else intent["native_payload_sha256"])
         or proof["read_only"] is not True
         or proof["controls_outputs"] is not False
         or proof["authorizes_transfer"] is not False

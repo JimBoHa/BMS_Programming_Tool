@@ -124,6 +124,8 @@ async def interrupted(link, monkeypatch, *, timer_loss=True):
     recovery = await restore.review(native, query)
     assert recovery["failed_start"]["prefix_sha256"] == sha(peer.files[3])
     result = await restore.apply(native, action(recovery))
+    # Scope this simulated storage failure to this particular restart.
+    peer.do_ReinitializeDeviceRequest = state
     assert result["pending"] is timer_loss, result["events"][-1]
     assert result["result"] == initial["result"]
     assert sha(peer.files[3]) == recovery["payload_sha256"]
