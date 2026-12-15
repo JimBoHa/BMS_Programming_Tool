@@ -26,6 +26,10 @@ after the controller has had time to publish its result.
 allow five seconds for a routed reply when the controller's own timestamps
 confirm a short measurement. Pauses between polls still require evidence.
 
+A [routed grouped observation](docs/native-inline-monitor.md) can check
+a proposed valve on a slower bus using the same five-second reply limit
+and matching controller ticks as valve review.
+
 The grouped review can [combine two clock observations](docs/native-inline-monitor.md#combining-two-clock-observations)
 from one restart when the bus misses different positions during each run.
 The service replays both original records. An incomplete attempt, changed
