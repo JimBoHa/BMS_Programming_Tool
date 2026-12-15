@@ -75,6 +75,18 @@ def retained(files, identity, *, include_occupancy=False):
     return points, saved, sha(app.data)
 
 
+def idle_timer_only(rows):
+    """An explicitly selected, inactive zone has a zero saved timer and five matching totals."""
+    if rows.keys() != classes(True).keys():
+        return False
+    zone = rows[OCCUPANCY]
+    return (
+        all(rows[name]["live"] == rows[name]["saved"] for name in POINTS)
+        and zone["live"]["changes"] == zone["saved"]["changes"] > 0
+        and zone["saved"]["seconds"] == 0 < zone["live"]["seconds"]
+    )
+
+
 def compare(points, saved, samples):
     rows = {}
     for name, obj in points.items():
@@ -86,6 +98,8 @@ def compare(points, saved, samples):
         status = "unstable"
     elif samples[-1] == saved:
         status = "matched"
+    elif idle_timer_only(rows):
+        status = "live_ahead"
     elif (
         command["changes"] == proof["changes"] > 0
         and command["changes"] % 2 == 0

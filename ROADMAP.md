@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [parallel history review](docs/native-inline-monitor.md#check-the-complete-parallel-program-with-the-original-outputs)
+can carry an inactive temporary occupancy timer when the saved seconds
+are zero and the other five totals match the controller. Review checks
+both live samples and keeps the measured seconds in the recovery copy.
+
 The [combined calculation check](docs/native-inline-monitor.md#measuring-timing-and-airflow-in-one-observation)
 lets one output-independent program measure timing, airflow and proposed
 valve operation. The running controller must pass its own measurements
