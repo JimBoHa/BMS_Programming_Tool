@@ -308,6 +308,30 @@ The existing confirmation saves the same elapsed seconds once. Reopen the
 receipt and check the saved timer and all five other totals. An uncertain
 reply requires readback. Never repeat the write.
 
+#### Timer on a returned valve program
+
+An interrupted valve connection can leave a controller running its previous
+calculation after a confirmed original return. Keep the original transfer
+receipt. The return must match the exact pre-change backup and include both
+restore acknowledgments, the entire file and a normal restart. An incomplete
+return or a different program cannot qualify.
+
+1. Request two new readbacks of the same receipt. A missing File reply can
+   use the existing limited read recovery option after the complete return.
+   Each capture must identify the original application, one zeroed saved
+   elapsed time and the same nonzero value on the live inactive binary
+   value, its original backup and its application.
+2. Use the installed elapsed review with `verify_returned_valve=true` and
+   the exact firmware. Expect `image=returned-original`. This selection
+   excludes historical restore and measured installation options. Verify the
+   point, seconds and priority history. A change invalidates the review.
+3. Confirm the existing seconds once. The only property write is elapsed
+   active time. Check the new capture and the final `recovered_original`
+   result. A missing reply requires readback. Never repeat the write.
+
+The original interruption remains visible. Keep `proposed_change_verified`
+false. A recovered original does not confirm a new valve connection.
+
 #### File exchange deadline
 
 Before sending a command, the tool checks the reviewed application and

@@ -1,0 +1,199 @@
+"""A returned calculation remains a calculation. No transfer is ever retried automatically."""
+
+from copy import deepcopy
+
+import pytest
+from bacpypes3.apdu import ReadPropertyACK
+from bacpypes3.constructeddata import Any
+from bacpypes3.primitivedata import Unsigned
+from bms_tool import native_elapsed_checkpoint as timer
+from bms_tool import native_failed_start_return as restore
+from bms_tool import native_inline_grouped_valve as valve
+from bms_tool import native_valve_return as returned
+from bms_tool.moi_identity import MoiIdentity, sha
+from pydantic import ValidationError
+
+from .test_native_applications import native_link as native_link  # noqa: F401
+from .test_native_default_transfer import mutations
+from .test_native_elapsed_checkpoint import confirm
+from .test_native_failed_start_return import action
+from .test_native_inline_grouped import FIRST, capture
+from .test_native_inline_grouped_readback import check_receipt
+from .test_native_measured_elapsed import missing_seconds
+from .test_native_parallel_occupancy_history import exercise, group
+
+
+def accept(plan):
+    return valve.ValveApply(
+        operation_id="connect-after-review",
+        token=plan["token"],
+        review_sha256=plan["review_sha256"],
+        valve_connection_confirmed=True,
+        application_transfer_confirmed=True,
+        fan_history_confirmed=True,
+    )
+
+
+async def interrupted(link, monkeypatch, *, timer_loss=True):
+    peer, _, _, native, target = link
+    source, first_plan, _, _ = await exercise(link, monkeypatch)
+    trial = await group.install(native, first_plan, True)
+    assert trial["result"]["status"] == "verified"
+    graph = trial["intent"]["compilation"]
+    peer.grouped_settings = {x["object"]: name for name, x in graph["new_avs"].items()}
+    previous = dict(peer.files)
+    _, review = valve.draft.from_captures(
+        native,
+        valve.draft.RetainedDraft(
+            **target,
+            capture_id=source.capture_id,
+            snapshot_sha256=source.snapshot_sha256,
+            operation_id="prepare-control-drawing",
+            parallel_fan=True,
+            first_instance=FIRST,
+            prototype_source="built-in",
+            layout="ordered-activities",
+            sampling="alternating-pulses",
+            purpose="control",
+            include_identifier_counts=True,
+        ),
+    )
+    backup = await capture(native, target, "capture-working-calculation")
+    write = peer.do_AtomicWriteFileRequest
+    outcomes = []
+
+    async def lost_second(req):
+        if req.accessMethod.streamAccess.fileStartPosition == 0:
+            await write(req)
+
+    async def connect_once(proof, tick):
+        peer.budget[1292] = len(MoiIdentity(previous[3]).records) + 31
+        opts = valve.ValveReview(
+            **target,
+            **backup,
+            operation_id="review-one-connection",
+            observation_receipt_id=trial["intent"]["id"],
+            observation_sha256=proof["evidence_sha256"],
+            control_draft_sha256=review["review_sha256"],
+            parallel_fan=True,
+        )
+        plan = await valve.review(native, opts)
+        peer.do_AtomicWriteFileRequest = lost_second
+        initial = await native.apply_reviewed(
+            accept(plan), default_edit=False, inline_kind=valve.KIND
+        )
+        assert initial["pending"] and initial["events"][-1]["stage"] == "dispatch-application-block"
+        outcomes.append((initial, opts))
+
+    await check_receipt(peer, native, target, monkeypatch, trial, after_proof=connect_once)
+    ((initial, opts),) = outcomes
+    peer.files[3] = bytes(peer.stage)
+    assert peer.files[3]
+    peer.restore = False
+    peer.do_AtomicWriteFileRequest = write
+    peer.metadata["system-status"] = 2
+    read = peer.do_ReadPropertyRequest
+    restart = peer.do_ReinitializeDeviceRequest
+
+    async def state(req):
+        if str(req.reinitializedStateOfDevice) == "end-restore":
+            peer.metadata["system-status"] = 0
+        await restart(req)
+
+    async def size(req):
+        if str(req.propertyIdentifier) == "file-size":
+            return await peer.response(
+                ReadPropertyACK(
+                    context=req,
+                    objectIdentifier=req.objectIdentifier,
+                    propertyIdentifier=req.propertyIdentifier,
+                    propertyValue=Any(Unsigned(len(peer.files[3]))),
+                )
+            )
+        await read(req)
+
+    peer.do_ReinitializeDeviceRequest = state
+    peer.do_ReadPropertyRequest = size
+    sent = missing_seconds(peer, False) if timer_loss else []
+    rid = initial["intent"]["id"]
+    query = restore.Review(**target, operation_id="review-original-return", receipt_id=rid)
+    with pytest.raises(ValueError):
+        await native.reconcile(
+            receipt_id=rid, operation_id="early-observation", recover_missing_file_reply=True
+        )
+    recovery = await restore.review(native, query)
+    assert recovery["failed_start"]["prefix_sha256"] == sha(peer.files[3])
+    result = await restore.apply(native, action(recovery))
+    assert result["pending"] is timer_loss, result["events"][-1]
+    assert result["result"] == initial["result"]
+    assert sha(peer.files[3]) == recovery["payload_sha256"]
+    return trial, opts, result, sent
+
+
+async def test_save_returned_timer_without_repeating_interrupted_change(native_link, monkeypatch):
+    peer, _, _, native, target = native_link
+    _, _, original, sent = await interrupted(native_link, monkeypatch)
+    old = dict(peer.files)
+    before = list(mutations(peer))
+    rid = original["intent"]["id"]
+    options = timer.InstalledReview(
+        **target,
+        receipt_id=rid,
+        operation_id="inspect-saved-timer",
+        verify_returned_valve=True,
+        expected_firmware=original["intent"]["identity"]["firmware-revision"],
+        verify_inactive_priority_16=True,
+    )
+    for step in (1, 2):
+        with pytest.raises(ValueError, match="twice"):
+            await timer.review(native, options)
+        receipt = await native.reconcile(
+            receipt_id=rid, operation_id=f"review-recovery-{step}", recover_missing_file_reply=True
+        )
+        live = receipt["latest_readback"]
+        assert live["returned_image"]["proposed_change_verified"] is False
+        assert live["counter_readback"]["live_seconds"] == 311
+        assert live["counter_readback"]["saved_seconds"] == 0
+    for option in (
+        {"verify_returned_valve": False},
+        {"verify_recovered_restore": True},
+        {"measured_history_sha256": "0" * 64},
+    ):
+        with pytest.raises(ValueError):
+            timer.source(native, options.model_copy(update=option))
+    for label in (
+        "failed-start-ack-end-restore",
+        "failed-start-application-file-acknowledged",
+        "failed-start-dispatch-application-block",
+        restore.INTERRUPTED,
+        "readback",
+    ):
+        broken = deepcopy(receipt)
+        broken["events"].remove(next(e for e in broken["events"] if e["stage"] == label))
+        with pytest.raises(ValueError):
+            returned.counter_source(native, options, broken)
+    assert not sent and peer.files == old
+    plan = await timer.review(native, options)
+    assert plan["image"] == "returned-original" and plan["verify_returned_valve"]
+    after = await timer.apply(native, confirm(plan), installed=True)
+    assert after["result"] == original["result"] and not after["pending"]
+    proof = after["latest_readback"]
+    assert proof["status"] == "recovered_original" and not proof["proposed_change_verified"]
+    assert sent == [("binary-value,974", 33, None, None, 311)]
+    assert peer.files[3] == old[3] and peer.files[11] == old[11]
+    assert mutations(peer) == before
+    with pytest.raises(ValueError):
+        await timer.review(native, options)
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("value", ["yes", 0, None])
+def test_verify_returned_valve_requires_a_boolean(value):
+    with pytest.raises(ValidationError, match="verify_returned_valve"):
+        timer.InstalledReview(
+            device="device,42",
+            address="127.0.0.1",
+            receipt_id="b" * 32,
+            operation_id="verify-returned-valve",
+            verify_returned_valve=value,
+        )

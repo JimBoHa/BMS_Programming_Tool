@@ -54,6 +54,7 @@ class InstalledReview(CheckpointReview):
     slow_identity_reads: StrictBool = False
     recover_missing_counter_reply: StrictBool = False
     verify_recovered_restore: StrictBool = False
+    verify_returned_valve: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     measured_history_sha256: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
@@ -162,6 +163,10 @@ def installed_source(native, options, record):
 def source(native, options):
     record = native.storage.receipt(options.receipt_id)
     if isinstance(options, InstalledReview):
+        if options.verify_returned_valve:
+            from .native_valve_return import counter_source
+
+            return counter_source(native, options, record)
         if options.verify_recovered_restore:
             if options.measured_history_sha256:
                 raise ValueError("Measured history requires an acknowledged grouped installation.")
@@ -393,7 +398,13 @@ async def prepare(native, options, session, recovery_info):
                 else {}
             ),
             **(
-                {"image": "installed", "expected_firmware": options.expected_firmware}
+                {
+                    "image": "returned-original",
+                    "verify_returned_valve": True,
+                    "expected_firmware": options.expected_firmware,
+                }
+                if isinstance(options, InstalledReview) and options.verify_returned_valve
+                else {"image": "installed", "expected_firmware": options.expected_firmware}
                 if isinstance(options, InstalledReview)
                 else {}
             ),
@@ -450,6 +461,10 @@ async def apply(native, request, *, installed=False):
             "verify_recovered_restore", False
         ):
             raise ValueError("The recovered restore selection changed.")
+        if installed and options.verify_returned_valve is not body.get(
+            "verify_returned_valve", False
+        ):
+            raise ValueError("The returned valve selection changed.")
         intent, tip, _, _ = source(native, options)
         if tip != body["tip"]:
             raise ValueError("A newer observation invalidated this review.")
@@ -537,7 +552,8 @@ async def apply(native, request, *, installed=False):
                 native.phase("checking counter history after independent verification")
                 if await point(native, session, intent, counter, **check) != state:
                     raise ValueError("The binary state history changed during verification.")
-                if observed.get("status") == ("verified" if installed else "recovered_original"):
+                checking_new = installed and not options.verify_returned_valve
+                if observed.get("status") == ("verified" if checking_new else "recovered_original"):
                     _, post = recovery.captured(native, intent, observed["verification_capture_id"])
                     confirm_saved(old, post, counter, live=observed.get("runtime_calibration"))
                 elif observed.get("status") != "unknown":

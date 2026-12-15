@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [returned timer check](docs/native-application-transfer.md#timer-on-a-returned-valve-program)
+verifies the original control program after an interrupted valve connection.
+The calculation stays separate from the running valve until a fresh review,
+transfer and independent verification succeed.
+
 The [installed timer check](docs/native-application-transfer.md#temporary-occupancy-measured-before-a-parallel-transfer)
 can verify a temporary occupancy timer on an installed parallel controller
 when the live elapsed time matches its reviewed history and only the saved
