@@ -44,6 +44,10 @@ class MissingFileReply(ValueError):
     """Local read timeout without an observed matching response or rejected candidate."""
 
 
+class MissingBlockReply(TimeoutError):
+    """One dispatched, observed application block received no reply."""
+
+
 class MissingPollReply(TimeoutError):
     """An owned read-only poll reached the wire but no reply was observed."""
 
@@ -53,7 +57,7 @@ class MissingElapsedReply(TimeoutError):
 
 
 class ReadDispatch:
-    """Only an already dispatched read waiting for its reply can qualify."""
+    """Evidence that an owned request reached the wire and was awaiting its reply."""
 
     invoke_id = None
     downstream_returned = False
@@ -148,7 +152,9 @@ class ApplicationFiles:
             validate_block_reply_timeout(value)
         self._block_reply_timeout = value
 
-    async def exchange(self, session, request, expected, *, before_send=None, track_read=False):
+    async def exchange(
+        self, session, request, expected, *, before_send=None, track_read=False, track_block=False
+    ):
         self.path._guard(session)
         delay = self.gap - (time.monotonic() - session.get("last_file_request", 0))
         if delay > 0:
@@ -183,13 +189,17 @@ class ApplicationFiles:
             and session.get("elapsed_probe_property")
             == (str(request.objectIdentifier), int(request.propertyIdentifier))
         )
-        dispatch = ReadDispatch() if poll or track_file or station_read or elapsed else None
         delayed_block = (
             self.block_reply_timeout is not None
             and isinstance(request, AtomicWriteFileRequest)
             and expected is AtomicWriteFileACK
             and str(request.fileIdentifier) == "file,3"
             and before_send is not None
+        )
+        if track_block and not delayed_block:
+            raise ValueError("Tracking a block requires a timed application write.")
+        dispatch = (
+            ReadDispatch() if poll or track_file or station_read or elapsed or track_block else None
         )
         timeout = self.block_reply_timeout if delayed_block else self.timeout
         timing = (
@@ -208,6 +218,8 @@ class ApplicationFiles:
                     )
             session["last_application_wire"] = self.wire.validate(reply, session, request, proof)
         except (ErrorRejectAbortNack, TimeoutError) as exc:
+            if track_block and _unanswered(request, proof, exc, dispatch):
+                raise MissingBlockReply("No response to this application block.") from exc
             if elapsed and _unanswered(request, proof, exc, dispatch):
                 raise MissingElapsedReply("No reply to an elapsed-counter property read.") from exc
             if station_read and _unanswered(request, proof, exc, dispatch):
@@ -327,7 +339,13 @@ class ApplicationFiles:
                 raise ValueError("Application File made no progress before EOF.")
         raise ValueError("Application File exceeded its chunk budget.")
 
-    async def write(self, session, file_id, data, *, before_send, chunk=384, paced=False):
+    async def write(
+        self, session, file_id, data, *, before_send, chunk=384, paced=False, prefix_probe=None
+    ):
+        if prefix_probe is not None and (not paced or self.block_reply_timeout is None):
+            raise ValueError(
+                "Prefix verification requires reviewed pacing and a block reply limit."
+            )
         if type(paced) is not bool or (paced and file_id != 3):
             raise ValueError("Block pacing requires a reviewed application stream.")
         if file_id not in self.writable_files:
@@ -336,6 +354,7 @@ class ApplicationFiles:
             raise ValueError("Application payload exceeds the File transfer profile.")
         if type(chunk) is not int or not 32 <= chunk <= 384:
             raise ValueError("Application write chunk exceeds its unsegmented profile.")
+        proof = None
         for offset in range(0, len(data), chunk):
             payload = data[offset : offset + chunk]
             request = AtomicWriteFileRequest(
@@ -348,22 +367,56 @@ class ApplicationFiles:
                 ),
             )
 
-            def dispatch(packet, offset=offset, payload=payload):
+            def dispatch(packet, offset=offset, payload=payload, proof=proof):
                 before_send(
                     {
                         "file": file_id,
                         "offset": offset,
                         "bytes": len(payload),
                         "payload_sha256": hashlib.sha256(payload).hexdigest(),
+                        **(
+                            {"previous_block_readback": proof}
+                            if proof and proof["length"] == offset
+                            else {}
+                        ),
                     },
                     packet,
                 )
 
-            reply = await self.exchange(session, request, AtomicWriteFileACK, before_send=dispatch)
-            if reply.fileStartRecord is not None or reply.fileStartPosition != offset:
-                raise ValueError("Application write ACK does not confirm its reviewed offset.")
+            # Retain the original ACK requirement for the first and final
+            # blocks. After one readback every remaining block must reply.
+            eligible = prefix_probe is not None and proof is None and 0 < offset < len(data) - chunk
+            try:
+                reply = await self.exchange(
+                    session,
+                    request,
+                    AtomicWriteFileACK,
+                    before_send=dispatch,
+                    **({"track_block": True} if eligible else {}),
+                )
+            except MissingBlockReply as exc:
+                if not eligible:
+                    raise
+                proof = await prefix_probe.confirm(
+                    session, data, offset, chunk, request.apduInvokeID
+                )
+                if (
+                    proof["length"] != offset + chunk
+                    or proof["sha256"] != hashlib.sha256(data[: offset + chunk]).hexdigest()
+                ):
+                    raise ValueError(
+                        "File 3 prefix confirmation does not match the next offset."
+                    ) from exc
+            else:
+                if reply.fileStartRecord is not None or reply.fileStartPosition != offset:
+                    raise ValueError("Application write ACK does not confirm its reviewed offset.")
             if paced and offset + len(payload) < len(data):
                 # Leave room for other stations between acknowledged requests.
                 # The next exchange still guards the route and invokes its own dispatch.
                 await asyncio.sleep(ROUTED_BLOCK_PAUSE)
-        return {"file": file_id, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        return {
+            "file": file_id,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            **({"block_readback": proof, "all_block_acks_received": False} if proof else {}),
+        }

@@ -16,6 +16,7 @@ from . import native_inline_shadow as shadow
 from . import native_parallel_valve_history as measured
 from . import native_preflight_reads as preflight
 from . import native_snapshot_restore as restore
+from . import native_valve_prefix as prefix
 from . import native_valve_response_change as response_change
 from .application_files import ROUTED_BLOCK_PAUSE
 from .application_preservation import runtime_parameter_changes
@@ -56,6 +57,7 @@ class ValveReview(DeviceDetailsRequest):
     scheduled_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
     auto_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
     routed_valve_reads: StrictBool = False
+    verify_missing_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class ValveApply(StrictModel):
@@ -67,6 +69,7 @@ class ValveApply(StrictModel):
     valve_connection_confirmed: StrictBool
     application_transfer_confirmed: StrictBool
     recover_missing_file_reply: StrictBool = False
+    block_readback_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
 def receipt_fields(options):
@@ -314,6 +317,14 @@ def binding(native, options, identity, *, history=None):
 
 
 def compile_valve(native, options, identity, files, *, history=None):
+    if options.verify_missing_block and (
+        options.previous_valve is not None
+        or not options.parallel_fan
+        or not options.routed_valve_reads
+        or not options.dnet
+        or not options.router
+    ):
+        raise ValueError("Block readback is limited to a routed parallel valve connection.")
     if options.previous_valve is not None:
         if options.recovered_valve_receipt_id:
             raise ValueError("A response change cannot use a returned calculation.")
@@ -323,6 +334,12 @@ def compile_valve(native, options, identity, files, *, history=None):
     if restored and restored["control_draft_sha256"] != options.control_draft_sha256:
         raise ValueError("Use the same control drawing as the interrupted connection.")
     req = source["grouped_request"]
+    paced = (
+        bool(restored or req.get("combined_observation"))
+        and source["target"].get("dnet") is not None
+    )
+    if options.verify_missing_block and not paced:
+        raise ValueError("A reviewed paced transfer is required for block readback.")
     if (
         req.get("early_taper", False) is not options.early_taper
         or req.get("low_gain", False) is not options.low_gain
@@ -405,12 +422,8 @@ def compile_valve(native, options, identity, files, *, history=None):
             else {}
         ),
         "observation": proof,
-        **(
-            {"routed_block_pause_seconds": ROUTED_BLOCK_PAUSE}
-            if (restored or req.get("combined_observation"))
-            and source["target"].get("dnet") is not None
-            else {}
-        ),
+        **({"routed_block_pause_seconds": ROUTED_BLOCK_PAUSE} if paced else {}),
+        **({"block_readback_policy": prefix.policy()} if options.verify_missing_block else {}),
         "root": graph["root_ref"],
         "target": source["target"],
         "control_draft_sha256": options.control_draft_sha256,
@@ -641,6 +654,7 @@ def reconstruct(native, intent):
         or intent.get("application_transfer_confirmed") is not True
     ):
         raise ValueError("The receipt has no confirmed grouped valve transfer.")
+    prefix.confirm_option(intent, intent.get("block_readback_confirmed", False))
     options = ValveReview(**intent["valve_request"], operation_id="reopen-grouped-control")
     if intent.get("response_change_confirmed", False) is not (options.previous_valve is not None):
         raise ValueError("The response change was not confirmed by this valve receipt.")

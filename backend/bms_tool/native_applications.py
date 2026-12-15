@@ -27,6 +27,7 @@ from . import native_parallel_cycle_copy as fan_copy
 from . import native_parallel_history as fan_history
 from . import native_parallel_totals as fan_totals
 from . import native_preflight_reads as preflight
+from . import native_valve_prefix as valve_prefix
 from . import native_window_observation as window_observation
 from .application_files import ApplicationFiles
 from .application_preservation import verify_preservation
@@ -1972,7 +1973,16 @@ class NativeApplications(
         return capacity
 
     async def dispatch_reviewed_image(
-        self, session, receipt_id, output, chunk, before, *, prefix="", paced=False
+        self,
+        session,
+        receipt_id,
+        output,
+        chunk,
+        before,
+        *,
+        prefix="",
+        paced=False,
+        prefix_probe=None,
     ):
         """Use the same guarded File 3 transfer for apply and exact-original recovery."""
         self.phase("starting reviewed application restore")
@@ -2000,7 +2010,13 @@ class NativeApplications(
             before("dispatch-application-block", detail)(packet)
 
         transfer = await self.files.write(
-            session, 3, output, before_send=block, chunk=chunk, **({"paced": True} if paced else {})
+            session,
+            3,
+            output,
+            before_send=block,
+            chunk=chunk,
+            **({"paced": True} if paced else {}),
+            **({"prefix_probe": prefix_probe} if prefix_probe is not None else {}),
         )
         self.storage.event(receipt_id, prefix + "application-file-acknowledged", transfer)
         self.phase("committing reviewed application")
@@ -2008,6 +2024,7 @@ class NativeApplications(
             session, "end-restore", before_send=before("dispatch-end-restore", {})
         )
         self.storage.event(receipt_id, prefix + "ack-end-restore", session["last_application_wire"])
+        return transfer
 
     async def apply_reviewed(
         self,
@@ -2207,6 +2224,12 @@ class NativeApplications(
             validate_terminal_recovery_plan(plan["body"], plan["options"])
             validate_encoded_analog_recovery_plan(plan["body"], plan["options"])
             validate_binary_terminal_recovery_plan(plan["body"], plan["options"])
+        read_block = False
+        if inline_operation is grouped_valve:
+            read_block = request.block_readback_confirmed
+            valve_prefix.confirm_option(plan["body"], read_block)
+            if read_block and self.files.block_reply_timeout is None:
+                raise ValueError("Configure the application block reply timeout before review.")
         history_required = (
             snapshot_restore or inline_operation in (inline_monitor, inline_grouped, grouped_valve)
         ) and ("fan_history" in plan["body"]["compilation"])
@@ -2682,6 +2705,7 @@ class NativeApplications(
                                 request, "name_change_confirmed", False
                             ),
                             "application_transfer_confirmed": True,
+                            **({"block_readback_confirmed": True} if read_block else {}),
                             **({"recover_missing_file_reply": True} if recover_reply else {}),
                             **recovery,
                         }
@@ -2708,14 +2732,24 @@ class NativeApplications(
                         inline_operation in (inline_grouped, grouped_valve)
                         and "routed_block_pause_seconds" in intent["compilation"]
                     )
-                    await self.dispatch_reviewed_image(
+                    extra = (
+                        {"prefix_probe": valve_prefix.PrefixProbe(self, intent)}
+                        if read_block
+                        else {}
+                    )
+                    transfer = await self.dispatch_reviewed_image(
                         session,
                         receipt_id,
                         output,
                         chunk,
                         before,
                         **({"paced": True} if pace else {}),
+                        **extra,
                     )
+                    if read_block and "block_readback" in transfer:
+                        result.update(
+                            block_readback=transfer["block_readback"], all_block_acks_received=False
+                        )
                     result.update(protocol_accepted=True, may_have_applied=True)
                     readiness = await self.wait_for_restore_readiness(session, intent)
                     result["restore_readiness"] = readiness

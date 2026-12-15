@@ -44,6 +44,10 @@ def test_routed_observation_matches_the_original_output_free_image(model, releas
 async def test_two_transfers_with_controller_specific_measurements(
     native_link, monkeypatch, parallel
 ):
+    await combined_trial(native_link, monkeypatch, parallel)
+
+
+async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None):
     peer, _, _, native, target = native_link
     if parallel:
         prepare(peer, allocated_count=1300)
@@ -143,6 +147,7 @@ async def test_two_transfers_with_controller_specific_measurements(
             parallel_fan=parallel,
             low_gain=True,
             routed_valve_reads=True,
+            verify_missing_block=stage_peer is not None,
             control_draft_sha256=review["review_sha256"],
             observation_sha256=proof["evidence_sha256"],
         )
@@ -164,7 +169,27 @@ async def test_two_transfers_with_controller_specific_measurements(
             valve_connection_confirmed=True,
             application_transfer_confirmed=True,
         )
+        if stage_peer:
+            native.files.block_reply_timeout = 0.4
+            with pytest.raises(ValueError, match="block readback policy"):
+                await native.apply_reviewed(live_req, default_edit=False, inline_kind=valve.KIND)
+            accepted = await valve.review(native, option)
+            live_req = live_req.model_copy(
+                update={
+                    "token": accepted["token"],
+                    "review_sha256": accepted["review_sha256"],
+                    "block_readback_confirmed": True,
+                }
+            )
+            lost = stage_peer(peer, monkeypatch)
         end = await native.apply_reviewed(live_req, default_edit=False, inline_kind=valve.KIND)
+        if stage_peer:
+            assert end["result"]["status"] == "verified", end["result"]
+            assert not end["result"]["all_block_acks_received"]
+            assert [end["result"]["block_readback"]["invoke_id"]] == lost
+            assert end["intent"]["block_readback_confirmed"]
+            with pytest.raises(ValueError, match="block readback policy"):
+                valve.reconstruct(native, {**end["intent"], "block_readback_confirmed": False})
         assert end["result"]["status"] == "verified" and not end["pending"], end["result"]
         assert peer.files[3] == control == valve.reconstruct(native, end["intent"])
 

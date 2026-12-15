@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+A [routed parallel valve transfer](docs/native-inline-monitor.md#check-a-missing-block-reply-during-a-parallel-valve-transfer)
+can verify one missing interior reply by checking the complete stored
+prefix twice during the same restore. This optional check requires
+separate review and confirmation. Each block is sent at most once.
+
 The [parallel program review](docs/native-inline-monitor.md#coordinated-clock-tests-on-6226)
 on 6.2.0.1054 can validate a scheduled Unoccupied input alongside a
 separate Auto mode input before both observation and valve transfers.
