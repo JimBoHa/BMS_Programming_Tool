@@ -1195,6 +1195,41 @@ to the selected archive and route. It gives no authority to transfer the
 file. Existing relay transfer requests continue to use their original
 receipt format. No live procedure is added for the other fan profiles.
 
+### Checking the effective fan output
+
+Under **Fan command check**, select **Also check the effective output** if
+another command can take priority over the automatic request. The draft
+reads the original fan output's Present Value after priority resolution.
+An active output still needs a separate current switch. The output value
+alone cannot establish that the fan ran.
+
+| Automatic request | Effective output | Current switch | Fan condition for heat |
+| --- | --- | --- | --- |
+| On | On | On | Satisfied, even at low primary airflow |
+| Off | Off | Off | Requires adequate average primary airflow |
+| Any disagreement | Any | Any | Block heat |
+| Invalid or unreliable signal | Any | Any | Block heat |
+
+For a drive, a positive speed is on. The valid output range is 0 to 100%.
+The existing drive checks still apply. The controller must also have
+valid sample history, a valid discharge temperature and heating demand.
+The discharge limit still reduces the valve command as temperature rises.
+
+The default **Automatic request and current** keeps the original drawing.
+For example, with the automatic request and contact both off and adequate
+primary flow, that drawing cannot detect a separate command holding the
+fan on. The additional check blocks this case. A change to either option
+requires a new review before saving.
+
+For local files, add `--check-fan-output` to `parallel-reheat-draft` for
+both review and export. With a retained backup, send
+`check_fan_output: true` with the verified archive binding. The report identifies
+the output, property 85 and the new reader. The comparison verifies the
+valve connection and preserves fan wiring. These are local drawing checks.
+Before field use, verify the reader on the target release, priority changes
+in both directions, switch polarity, loss of proof, restart and valve closure.
+Existing live transfer procedures do not accept this extra option.
+
 ## Inspecting parallel fan inputs before a draft
 
 Use the three files from one controller capture. This check runs locally and

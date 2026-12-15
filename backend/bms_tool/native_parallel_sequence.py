@@ -22,6 +22,20 @@ from .native_parameter_qualification import qualify_parameter_additions
 class ParallelSequence(AlternatingPulseInlineCompiler):
     allow_floating = False
     output_names = frozenset({"HTG-O", "DPR-O", "SF-C"})
+    check_fan_output = False
+
+    def body(self):
+        super().body()
+        if self.check_fan_output:
+            self.bind["fan_output_reader"] = self.output_reader
+
+    def final_airflow(self, checks, running, through_primary):
+        if self.check_fan_output:
+            from .native_effective_fan import add_output_check
+
+            running, through_primary = add_output_check(self, checks, running, through_primary)
+        flow = self.arithmetic("or", "Air across parallel coil", running, through_primary)
+        return self.combine([*checks, flow], "and", "Valid parallel airflow proof")
 
     def physical_sources(self):
         points, self.fan_signals = topology(self.application, self.g)
@@ -111,8 +125,7 @@ class ParallelSequence(AlternatingPulseInlineCompiler):
             "and",
             "Primary air without fan request",
         )
-        flow = q("or", "Air across parallel coil", running, through_primary)
-        return self.combine([*checks, flow], "and", "Valid parallel airflow proof")
+        return self.final_airflow(checks, running, through_primary)
 
 
 class FollowerSequence(ParallelSequence):
@@ -216,8 +229,7 @@ class VariableSpeedSequence(ParallelSequence):
             "and",
             "Primary air without fan request",
         )
-        flow = q("or", "Air across parallel coil", running, through_primary)
-        return self.combine([*checks, flow], "and", "Valid parallel airflow proof")
+        return self.final_airflow(checks, running, through_primary)
 
 
 def compile_parallel(
@@ -230,11 +242,13 @@ def compile_parallel(
     variable_speed=False,
     zone_state=False,
     master_instance=None,
+    check_fan_output=False,
 ):
     if purpose not in ("observe", "control"):
         raise ValueError("Choose an observation or control draft.")
     if (
-        type(variable_speed) is not bool
+        type(check_fan_output) is not bool
+        or type(variable_speed) is not bool
         or type(zone_state) is not bool
         or sum((variable_speed, zone_state, master_instance is not None)) > 1
     ):
@@ -260,12 +274,26 @@ def compile_parallel(
         details["profile"] = "native-variable-speed-reheat-draft/1"
     else:
         compiler = ParallelSequence(*args)
+    compiler.check_fan_output = check_fan_output
     compiler.response = choice(early_taper, low_gain)
     qualification = qualify_parameter_additions(compiler.application.source, compiler.merge)
     compiler.body()
     image, report = compiler.export(
         shadow=purpose == "observe", grouped=True, position_additions=True, parent_first=True
     )
+    if check_fan_output:
+        from .moi_identity import MoiIdentity
+        from .native_effective_fan import verify_output_reader
+
+        application = MoiIdentity(image)
+        root = application.reader.diagram(report["root_ref"], retained_activity_refs=True)
+        verify_output_reader(application, {b["index"]: b for b in root["blocks"]}, report)
+        details["effective_fan_output"] = {
+            "object": report["points"]["fan_command"],
+            "property": 85,
+            "reader": report["runtime"]["fan_output_reader"],
+            "field_verified": False,
+        }
     if variable_speed or zone_state or master_instance is not None:
         details = {
             **details,
@@ -298,6 +326,7 @@ def compare_pair(
     variable_speed=False,
     zone_state=False,
     master_instance=None,
+    check_fan_output=False,
 ):
     """Independently rebuild both images. Only the valve input may change."""
     from collections import Counter
@@ -370,6 +399,7 @@ def compare_pair(
             variable_speed=variable_speed,
             zone_state=zone_state,
             master_instance=master_instance,
+            check_fan_output=check_fan_output,
         )
         if MoiIdentity(image).data != doc.data:
             raise ValueError("The drawing cannot be reproduced from the selected source files.")

@@ -145,11 +145,14 @@ def _parallel_draft(
     variable_speed=False,
     zone_state=False,
     master_instance=None,
+    check_fan_output=False,
 ):
     from .native_parallel_sequence import compare_pair, compile_parallel
 
     choice(early, low_gain)
     tuning = {"early_taper": True} if early else {"low_gain": True} if low_gain else {}
+    if check_fan_output is not False:
+        tuning["check_fan_output"] = check_fan_output
     if variable_speed is not False:
         tuning["variable_speed"] = variable_speed
     if zone_state is not False:
@@ -198,6 +201,7 @@ class RetainedDraft(MonitorReview):
     early_taper: StrictBool = False
     low_gain: StrictBool = False
     parallel_fan: StrictBool = False
+    check_fan_output: StrictBool = False
     parallel_archive_sha256: Hash | None = None
     prototype_source: Literal["capture", "built-in"] = "capture"
     prototype_capture_id: Identifier | None = None
@@ -214,6 +218,8 @@ class RetainedDraft(MonitorReview):
     @model_validator(mode="after")
     def source_fields(self):
         has_capture = self.prototype_source == "capture"
+        if self.check_fan_output and self.parallel_archive_sha256 is None:
+            raise ValueError("Checking the effective fan output needs a verified parallel archive.")
         if self.parallel_archive_sha256 is not None and not self.parallel_fan:
             raise ValueError("Select the parallel fan drawing from this archive.")
         if self.parallel_fan and (
@@ -282,6 +288,7 @@ def _archive_copy(source, files, options):
         variable_speed=mode == "variable-speed",
         zone_state=mode == "zone-state",
         master_instance=archive["master_instance"],
+        check_fan_output=options.check_fan_output,
     )
     info = report["compilation"]
     if (
@@ -409,6 +416,7 @@ def local_draft(options):
                 variable_speed=getattr(options, "variable_speed", False),
                 zone_state=getattr(options, "zone_state", False),
                 master_instance=getattr(options, "master_instance", None),
+                check_fan_output=getattr(options, "check_fan_output", False),
             )
         return compile_draft(
             files,

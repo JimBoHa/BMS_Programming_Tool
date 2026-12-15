@@ -114,6 +114,13 @@ def plan_activities(original, candidate, report):
     # Native enum pins cannot cross a Float/Boolean Activity boundary.
     # Keep the fan profile's checked converters beside the original root signals.
     converters = report.get("fan_converters", [])
+    if "fan_output_reader" in report.get("runtime", {}):
+        from .native_effective_fan import verify_output_reader
+
+        index = verify_output_reader(candidate, blocks, report)
+        if index in protected or not converters:
+            raise ValueError("The fan output reader must be new and accompany the fan converters.")
+        protected.add(index)
     if converters:
         nodes = {i for i, b in blocks.items() if b["object"] in converters}
         if len(nodes) != len(converters) or any(
