@@ -39,6 +39,7 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 STATES = frozenset({"start-backup", "end-backup", "start-restore", "end-restore"})
 ROUTED_BLOCK_PAUSE = 0.25
 REPAIR_BLOCK_PAUSE = 1.25
+SLOW_ROUTED_BLOCK_PAUSE = 1.25
 
 
 class MissingFileReply(ValueError):
@@ -351,7 +352,10 @@ class ApplicationFiles:
         paced=False,
         prefix_probe=None,
         repair_pacing=False,
+        slow_routed=False,
     ):
+        if type(slow_routed) is not bool or (slow_routed and (not paced or repair_pacing)):
+            raise ValueError("Select slower spacing only for a paced application transfer.")
         if type(repair_pacing) is not bool or (repair_pacing and (not paced or prefix_probe)):
             raise ValueError("A repair requires a paced stream with every block acknowledged.")
         if prefix_probe is not None and (not paced or self.block_reply_timeout is None):
@@ -425,7 +429,8 @@ class ApplicationFiles:
             if paced and offset + len(payload) < len(data):
                 # Leave room for other stations between acknowledged requests.
                 # The next exchange still guards the route and invokes its own dispatch.
-                await asyncio.sleep(REPAIR_BLOCK_PAUSE if repair_pacing else ROUTED_BLOCK_PAUSE)
+                pause = SLOW_ROUTED_BLOCK_PAUSE if slow_routed else ROUTED_BLOCK_PAUSE
+                await asyncio.sleep(REPAIR_BLOCK_PAUSE if repair_pacing else pause)
         return {
             "file": file_id,
             "bytes": len(data),

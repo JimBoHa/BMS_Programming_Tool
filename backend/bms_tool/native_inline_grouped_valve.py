@@ -18,7 +18,6 @@ from . import native_preflight_reads as preflight
 from . import native_snapshot_restore as restore
 from . import native_valve_prefix as prefix
 from . import native_valve_response_change as response_change
-from .application_files import ROUTED_BLOCK_PAUSE
 from .application_preservation import runtime_parameter_changes
 from .application_store import PROFILE as APPLICATION_PROFILE
 from .application_store import utc
@@ -39,6 +38,7 @@ guard_network_commands = grouped.guard_network_commands
 
 
 class ValveReview(DeviceDetailsRequest):
+    slow_routed_transfer: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     previous_valve: response_change.PreviousValve | None = None
     early_taper: StrictBool = False
     low_gain: StrictBool = False
@@ -61,6 +61,7 @@ class ValveReview(DeviceDetailsRequest):
 
 
 class ValveApply(StrictModel):
+    slow_routed_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     response_change_confirmed: StrictBool = False
     fan_history_confirmed: StrictBool = False
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
@@ -422,7 +423,7 @@ def compile_valve(native, options, identity, files, *, history=None):
             else {}
         ),
         "observation": proof,
-        **({"routed_block_pause_seconds": ROUTED_BLOCK_PAUSE} if paced else {}),
+        **grouped.spacing(options, paced),
         **({"block_readback_policy": prefix.policy()} if options.verify_missing_block else {}),
         "root": graph["root_ref"],
         "target": source["target"],
@@ -655,6 +656,7 @@ def reconstruct(native, intent):
     ):
         raise ValueError("The receipt has no confirmed grouped valve transfer.")
     prefix.confirm_option(intent, intent.get("block_readback_confirmed", False))
+    grouped.confirm_spacing(intent, intent.get("slow_routed_confirmed", False))
     options = ValveReview(**intent["valve_request"], operation_id="reopen-grouped-control")
     if intent.get("response_change_confirmed", False) is not (options.previous_valve is not None):
         raise ValueError("The response change was not confirmed by this valve receipt.")

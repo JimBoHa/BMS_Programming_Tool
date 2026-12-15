@@ -15,7 +15,7 @@ from . import native_inline_shadow as shadow
 from . import native_preflight_reads as preflight
 from . import native_snapshot_restore as restore
 from . import native_window_observation as observation
-from .application_files import ROUTED_BLOCK_PAUSE
+from .application_files import ROUTED_BLOCK_PAUSE, SLOW_ROUTED_BLOCK_PAUSE
 from .application_preservation import runtime_parameter_changes
 from .application_store import PROFILE as APPLICATION_PROFILE
 from .application_store import utc
@@ -34,6 +34,7 @@ EXTRA_PREFLIGHT_SECONDS = 10 * 60
 
 
 class GroupedReview(monitor.MonitorReview):
+    slow_routed_transfer: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     include_occupancy: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     early_taper: StrictBool = False
     low_gain: StrictBool = False
@@ -64,6 +65,7 @@ class GroupedReview(monitor.MonitorReview):
 
 
 class GroupedApply(StrictModel):
+    slow_routed_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     combined_observation_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     fan_history_confirmed: StrictBool = False
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
@@ -72,6 +74,28 @@ class GroupedApply(StrictModel):
     grouped_observation_confirmed: StrictBool
     application_transfer_confirmed: StrictBool
     recover_missing_file_reply: StrictBool = False
+
+
+def spacing(options, paced):
+    """Bind an optional longer gap to the review, outside the controller image."""
+    if getattr(options, "slow_routed_transfer", False):
+        if not (paced and options.dnet and options.router and options.parallel_fan):
+            raise ValueError("Slow transfer requires a routed, paced parallel application.")
+        return {"routed_block_pause_seconds": SLOW_ROUTED_BLOCK_PAUSE}
+    return {"routed_block_pause_seconds": ROUTED_BLOCK_PAUSE} if paced else {}
+
+
+def confirm_spacing(body, confirmed):
+    request = body.get("valve_request") or body.get("grouped_request") or {}
+    flag = request.get("slow_routed_transfer", False)
+    pause = body["compilation"].get("routed_block_pause_seconds")
+    if (
+        type(flag) is not bool
+        or flag is not confirmed
+        or (flag and pause != SLOW_ROUTED_BLOCK_PAUSE)
+        or (not flag and pause not in (None, ROUTED_BLOCK_PAUSE))
+    ):
+        raise ValueError("Confirm the exact transfer spacing from the review.")
 
 
 def receipt_fields(options):
@@ -207,11 +231,7 @@ def compile_grouped(identity, files, options, trials):
         "primitive_catalogue": report["primitive_catalogue"],
         "parameter_qualification": report["parameter_qualification"],
         "sampling_proof": trials,
-        **(
-            {"routed_block_pause_seconds": ROUTED_BLOCK_PAUSE}
-            if joint and options.dnet is not None
-            else {}
-        ),
+        **spacing(options, joint and options.dnet is not None),
         "draft_review_sha256": options.draft_review_sha256,
         "identifier_counts": identifiers,
         "controls_outputs": False,
@@ -522,6 +542,7 @@ def reconstruct_stored(storage, intent, *, target=None):
     ):
         raise ValueError("The receipt has no confirmed grouped observation.")
     options = GroupedReview(**intent["grouped_request"], operation_id="reopen-grouped-observation")
+    confirm_spacing(intent, intent.get("slow_routed_confirmed", False))
     if intent.get("combined_observation_confirmed", False) is not options.combined_observation:
         raise ValueError("Missing or inconsistent combined observation confirmation.")
     if response_for(intent["compilation"]) != selected(options):
