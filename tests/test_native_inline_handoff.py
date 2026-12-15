@@ -280,6 +280,46 @@ async def test_handoff_needs_distinct_local_inputs_and_auto_fallback():
         await check_auto(native, None, MODE, "SYSTEM-MODE", changed)
 
 
+@pytest.mark.parametrize("model", ["MS-VMA1630-0", "FX-PCV1630-0"])
+async def test_parallel_handoff_uses_distinct_existing_auto_and_schedule_commands(model):
+    from bms_tool import native_inline_grouped as observation
+    from bms_tool import native_inline_grouped_valve as valve
+
+    files = original(model=model)
+    source, native, identity = read_only()
+    identity.update({"firmware-revision": "6.2.0.1054", "model-name": model})
+    args = (native, None, identity, files, ROOT)
+    options = dict(**OPTIONS, parallel_fan=True)
+    for phase in (observation, valve):
+        await phase.guard_network_commands(*args, SimpleNamespace(**options))
+        for change in (
+            {"parallel_fan": False},
+            {"sample_register": True},
+            {"local_unoccupied_module": "other"},
+            {"scheduled_reissue_object": None},
+            {"auto_reissue_object": SCHEDULE},
+            {"auto_reissue_object": None},
+        ):
+            with pytest.raises(ValueError):
+                await phase.guard_network_commands(*args, SimpleNamespace(**{**options, **change}))
+        for key, value in (
+            ("priority-array", array(15, 6)),
+            ("priority-array", array(0)),
+            ("relinquish-default", 1),
+            ("present-value", 1),
+            ("state-text", ["Empty"] * 6),
+        ):
+            source[MODE][key] = value
+            with pytest.raises(ValueError):
+                await phase.guard_network_commands(*args, SimpleNamespace(**options))
+            source[MODE] = point(True)
+    with pytest.raises(ValueError):
+        await guard_network_commands(*args, SimpleNamespace(**options, window_probe="clock-30"))
+    identity["firmware-revision"] = "unknown"
+    with pytest.raises(ValueError):
+        await observation.guard_network_commands(*args, SimpleNamespace(**options))
+
+
 async def test_report_requires_identity_and_does_not_equate_a_default_with_a_command():
     source, native, identity = read_only()
     intent = {"identity": identity.copy(), **OPTIONS}
@@ -299,11 +339,19 @@ async def test_report_requires_identity_and_does_not_equate_a_default_with_a_com
     assert (await observe_coordinated_inputs(native, None, intent))["status"] == "unconfirmed"
 
 
-def peer_sources(peer, *, files=None, model="FX-PCV1630-0", first_instance=100, allocated_count=26):
+def peer_sources(
+    peer,
+    *,
+    files=None,
+    model="FX-PCV1630-0",
+    first_instance=100,
+    allocated_count=26,
+    firmware="6.2.2.6",
+):
     observation_peer(
         peer,
         "",
-        firmware="6.2.2.6",
+        firmware=firmware,
         first_instance=first_instance,
         model=model,
         allocated_count=allocated_count,
@@ -343,6 +391,48 @@ def peer_sources(peer, *, files=None, model="FX-PCV1630-0", first_instance=100, 
         )
 
     peer.do_ReadPropertyRequest = MethodType(read, peer)
+
+
+async def test_udp_parallel_handoff_rechecks_both_grouped_requests(native_link):
+    from bms_tool import native_inline_grouped as observation
+    from bms_tool import native_inline_grouped_valve as valve
+
+    peer, _, _, service, target = native_link
+    peer_sources(peer, model="MS-VMA1630-0", firmware="6.2.0.1054")
+    cap = await service.capture(**target, operation_id="paired-parallel-capture")
+    capture_events = list(peer.events)
+    assert capture_events[-1] == ("state", "end-backup")
+    common = dict(
+        **target,
+        **OPTIONS,
+        parallel_fan=True,
+        capture_id=cap["id"],
+        snapshot_sha256=cap["snapshot_evidence_sha256"],
+        operation_id="paired-parallel-review",
+    )
+    calc = observation.GroupedReview(
+        **common,
+        first_instance=100,
+        draft_review_sha256="a" * 64,
+        combined_observation=True,
+        sampling="alternating-pulses",
+    )
+    control = valve.ValveReview(
+        **common,
+        observation_receipt_id=cap["id"],
+        observation_sha256="b" * 64,
+        control_draft_sha256="c" * 64,
+    )
+    files = service.storage.load(cap["id"])[1]
+    for phase, options in ((observation, calc), (valve, control)):
+        async with service.path._path(options) as session:
+            args = (service, session, cap["identity"], files, ROOT, options)
+            peer.extra_command = False
+            await phase.guard_network_commands(*args)
+            peer.extra_command = True
+            with pytest.raises(ValueError, match="Auto"):
+                await phase.guard_network_commands(*args)
+    assert peer.events == capture_events
 
 
 @pytest.mark.parametrize("changed", [False, True])

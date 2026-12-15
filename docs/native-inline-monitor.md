@@ -43,6 +43,13 @@ reissue can identify the following inputs in the clock review.
 | `scheduled_reissue_object` | The exact `OCC-SCHEDULE` input has only priority 15 at state 2, labeled Unoccupied. Its local fallback and present value are both 2. |
 | `auto_reissue_object` | The distinct `SYSTEM-MODE` input has only priority 16 at state 6, labeled Auto. Its local fallback and present value are both 6. This option also requires the schedule field. |
 
+On 6.2.0.1054, the grouped parallel fan observation and valve reviews
+also accept this pair. Select both inputs in each review when the two
+commands are active. Use the existing Unoccupied fallback on the schedule
+input. The paired selection does not apply to a separate local occupancy
+module or to a standalone clock test. Check both priorities after each
+restart, even if the displayed state matches the fallback.
+
 The review binds these selections to the original route, application and
 controller. A missing input, additional priority, different mode or changed
 fallback stops the transfer. The basic clock leaves all control wires in place.
