@@ -41,7 +41,7 @@ def _historical_bytes(app):
     return data
 
 
-def fan_runtime(files):
+def _fan_image(files):
     """Collect only the four stored totals on the independently wired fan points."""
     from .native_parallel_reheat import inspect
 
@@ -83,15 +83,102 @@ def fan_runtime(files):
                 raise ValueError("Unrecognized fan total encoding in an earlier application.")
             data[a + 1 : b - 1] = bytes(width)
             item[label] = value
-    return sha(bytes(data)), totals
+    return bytes(data), totals
 
 
-def completed_fan_cycles(earlier, later):
+def fan_runtime(files):
+    data, totals = _fan_image(files)
+    return sha(data), totals
+
+
+def _tuning_interval(earlier, returned, later):
+    """Explain a difference between historical tests and the current retained program.
+
+    Only the two saved PRAC REALs on an updated tuning block are eligible.
+    Compare to the actual verified return. Never use the historical settings as
+    transfer input. The fresh-current guard still checks all of today's values.
+    """
+    if (
+        returned is None
+        or returned[3] != later[3]
+        or returned[11] != later[11]
+        or len(returned[12]) != len(later[12])
+        or application_shape(restore.merged(earlier)[1])
+        != application_shape(restore.merged(returned)[1])
+    ):
+        raise ValueError("An application change beyond the fan totals requires new observations.")
+    old, new = (_fan_image(f)[0] for f in (returned, later))
+    if len(old) != len(new):
+        raise ValueError("A changed application length needs new observations.")
+    old_app, new_app = (restore.merged(f)[1] for f in (returned, later))
+    before, after = restore.records(old_app), restore.records(new_app)
+    differences = {i for i, (a, b) in enumerate(zip(old, new, strict=True)) if a != b}
+    changes = []
+    directory = returned[11]
+    pos = 0
+    while pos < len(directory):
+        size = int.from_bytes(directory[pos : pos + 2], "big")
+        if size < 12 or pos + size > len(directory):
+            raise ValueError("Invalid saved parameter directory in sampling history.")
+        entry = directory[pos : pos + size]
+        pos += size
+        key = int.from_bytes(entry[2:6], "big")
+        pid = int.from_bytes(entry[6:8], "big")
+        if (
+            size != 16
+            or key >> 22 != 252
+            or pid not in (3414, 3415)
+            or entry[8] not in (0x6F, 0xEF)
+            or entry[9:12] != b"\x04\x00\xfc"
+        ):
+            continue
+        offset = int.from_bytes(entry[12:14], "big")
+        if returned[12][offset : offset + 4] == later[12][offset : offset + 4]:
+            continue
+        values = []
+        spans = []
+        for app, objects, files in ((old_app, before, returned), (new_app, after, later)):
+            row = objects.get(key)
+            if not row or app.reader.scalar(row, 3413) is not True:
+                raise ValueError("Saved PRAC history needs an updated tuning block.")
+            prop = row["properties"][pid]
+            start, end = prop["value_start_offset"], prop["value_end_offset"]
+            value = app.reader.scalar(row, pid)
+            if (
+                app.reader.scalar(row, 75) != f"252,{key & 4194303}"
+                or type(value) is not float
+                or not math.isfinite(value)
+                or value <= 0
+                or app.data[start:end] != b"\x44" + files[12][offset : offset + 4] + b"\x2f"
+            ):
+                raise ValueError("Unverified saved PRAC value in sampling history.")
+            values.append(value)
+            spans.append((start + 1, end - 1))
+        if spans[0] != spans[1]:
+            raise ValueError("A moved PRAC field needs new observations.")
+        differences.difference_update(range(*spans[0]))
+        changes.append(
+            {
+                "object": f"252,{key & 4194303}",
+                "property": pid,
+                "returned": values[0],
+                "current": values[1],
+            }
+        )
+    if differences or not changes:
+        raise ValueError("An application change beyond the fan totals requires new observations.")
+    return {
+        "updated_prac_parameters": changes,
+        "verified_return_sha256": sha(returned[12]),
+        "current_saved_sha256": sha(later[12]),
+    }
+
+
+def completed_fan_cycles(earlier, later, *, returned=None):
     """Compare historical observations only. Never alter the live transfer or backup."""
     old_shape, old = fan_runtime(earlier)
     new_shape, new = fan_runtime(later)
-    if old_shape != new_shape:
-        raise ValueError("An application change beyond the fan totals requires new observations.")
+    tuning = _tuning_interval(earlier, returned, later) if old_shape != new_shape else {}
     result = {}
     for key, previous in old.items():
         changes = new[key]["changes"] - previous["changes"]
@@ -105,6 +192,7 @@ def completed_fan_cycles(earlier, later):
         **result,
         "cycles": result["fan_command"]["change_delta"] // 2,
         "history_sha256": old_shape,
+        **tuning,
     }
 
 
@@ -216,7 +304,14 @@ def pair(
             raise ValueError("Sampling and recovery must refer to this same effective application.")
         if application_shape(restore.merged(newer)[1]) != shape:
             raise ValueError("The next retained application changed.")
-        cycles = completed_fan_cycles(original, newer)
+        verified_files = None
+        if fan_runtime(original)[0] != fan_runtime(newer)[0]:
+            _, verified_files = checked_capture(
+                native.storage, post["verification_capture_id"], identity, target
+            )
+            if restore.verify_restore(native.storage, undo, verified_files) != post["preservation"]:
+                raise ValueError("The verified return no longer matches its saved settings.")
+        cycles = completed_fan_cycles(original, newer, returned=verified_files)
     monitor.reconstruct(native, intent)
     read = journal.paired_clock if combine_clock else journal.latest
     check = read(native.storage, intent, observation.selection(intent["compilation"]))
