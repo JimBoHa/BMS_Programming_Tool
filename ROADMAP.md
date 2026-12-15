@@ -671,8 +671,9 @@ Review and apply check the independent fan points and automatic command
 priority. These observation transfers preserve the original output wiring.
 The [grouped fan review](docs/native-inline-monitor.md#check-the-complete-parallel-program-with-the-original-outputs)
 can account for paired fan transitions between returned observation trials.
-It compares the two historical intervals separately and still requires a fresh
-current capture for transfer.
+It compares the two historical intervals separately and records changes to
+the saved PRAC proportional band and integral time on updated tuning blocks.
+The transfer still requires a fresh capture with matching current settings.
 The [fan counter check](docs/native-inline-monitor.md#check-whether-a-fan-cycle-is-missing-from-a-backup)
 compares two live samples with the selected capture before transfer review.
 It reports unsaved runtime separately from changed or inconsistent readings.

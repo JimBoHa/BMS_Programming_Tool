@@ -1569,9 +1569,19 @@ clock capture against the airflow capture, then the airflow capture against
 the latest backup. It can recognize additional fan runtime when both the
 relay and the independent input have unique saved change counts and elapsed
 seconds. Each count must advance by the same positive even number, and
-both runtimes must increase. The rest of the effective program must still
-match under the existing pressure calibration rules. A reset, a different
+both runtimes must increase. A reset, a different
 encoding width or a missing counter requires new evidence.
+
+For a completed cycle, the controller may also have saved an updated PRAC
+proportional band or integral time. The review reopens the verified return
+and requires the same native program and parameter directory. It compares
+the two positive, finite REAL fields on tuning blocks marked updated.
+Every other program byte must still match under the existing pressure
+calibration and fan counter rules. Review each object, property, returned
+value and current value in `intervening_fan_cycles.updated_prac_parameters`.
+The change alone cannot identify who or what adjusted the tuning.
+The new drawing uses the current saved settings. A further tuning change
+after review requires a new capture and review.
 
 Inspect `intervening_fan_cycles` in the relevant sampling proof for the two
 point identifiers, transition counts and elapsed deltas. The inferred cycle
