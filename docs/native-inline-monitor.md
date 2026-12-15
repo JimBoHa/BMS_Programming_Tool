@@ -1797,6 +1797,34 @@ file at that point. Check the full running program, settings and valve
 response after restart. No receipt permits resuming a transfer in another
 session.
 
+### Restore the saved calculation after an interrupted return
+
+If both the valve transfer and its original-file return stopped, keep the
+existing receipt and backup. Check the actual controller before doing anything
+else. A timeout alone cannot establish which bytes arrived.
+
+Use `inline-sequence/valve-repair/review` only for a pending original return
+that timed out during a file block. Supply the original receipt, exact route,
+device and expected firmware. The tool checks for Download Required and reads
+the entire partial file. Its length must match the dispatch journal with the
+last block either present or absent. Every byte must match the retained
+calculation. A running controller, a changed file or a complete file requires
+separate investigation.
+
+Compare the hashes, byte counts and identity. To install that exact original,
+submit the one-use review to `inline-sequence/valve-repair/apply` with
+`interrupted_return_confirmed`, `original_return_confirmed` and
+`application_transfer_confirmed`. The tool checks the controller and receipt
+again, records one repair intent, then starts a new restore at byte zero with
+1.25 seconds between blocks. This operation interrupts control and restarts
+the device. It never sends the proposed valve connection.
+
+Keep both interrupted attempts in the receipt. If verification is still
+pending after the end acknowledgment, use readback. A second repair is
+blocked. Confirm the running program, saved settings, counters, I/O and
+command priorities before accepting the recovery. A `recovered_original`
+result still leaves the valve change outstanding.
+
 ### Connect a verified parallel valve
 
 After the grouped idle observation, capture the unchanged running
