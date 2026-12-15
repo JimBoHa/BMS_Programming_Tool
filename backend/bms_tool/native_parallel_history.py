@@ -13,7 +13,13 @@ PROFILE = "native-paired-fan-history/1"
 
 def checked_history(capture, files, samples, binding):
     """Recreate the prior read-only comparison from the immutable backup and measured pair."""
-    points, saved, image = totals.retained(files, capture["identity"])
+    include = bool(
+        isinstance(samples, list)
+        and samples
+        and isinstance(samples[0], dict)
+        and totals.OCCUPANCY in samples[0]
+    )
+    points, saved, image = totals.retained(files, capture["identity"], include_occupancy=include)
     if not (
         isinstance(samples, list)
         and len(samples) == 2
@@ -37,8 +43,8 @@ def checked_history(capture, files, samples, binding):
     return evidence
 
 
-async def measure(native, session, capture, files, binding):
-    points, _, _ = totals.retained(files, capture["identity"])
+async def measure(native, session, capture, files, binding, *, include_occupancy=False):
+    points, _, _ = totals.retained(files, capture["identity"], include_occupancy=include_occupancy)
     missed = []
     with preflight.scope(session, preflight.FAN_TOTALS, missed):
         samples = await totals.sample_pair(native, session, capture["identity"], points)
@@ -47,13 +53,22 @@ async def measure(native, session, capture, files, binding):
 
 def same_inputs(history, files):
     """The installed graph must use the same fan hardware. Never reduce any stored total."""
-    points, saved, _ = totals.retained(files, history["identity"])
+    points, saved, _ = totals.retained(
+        files, history["identity"], include_occupancy=totals.OCCUPANCY in history["points"]
+    )
     for name, point in points.items():
         row = history["points"][name]
         if point != row["object"] or any(
             value > row["live"][field] for field, value in saved[name].items()
         ):
             raise ValueError("The current fan inputs or totals differ from the reviewed pair.")
+
+
+def includes_occupancy(storage, receipt_id):
+    """Recover the reviewed scope from the selected application, never from a point supplied by a caller."""
+    parent = storage.receipt(receipt_id, include_events=False)["intent"]
+    measured = parent.get("compilation", {}).get("fan_history", {}).get("measurement", {})
+    return totals.OCCUPANCY in measured.get("points", {})
 
 
 def build(capture, files, history, output):
@@ -212,8 +227,8 @@ def grouped_copy(capture, files, sample, out, graph):
 
 
 def verify_saved(files, identity, proof):
-    points, saved, _ = totals.retained(files, identity)
     rows = proof["measurement"]["points"]
+    points, saved, _ = totals.retained(files, identity, include_occupancy=totals.OCCUPANCY in rows)
     if any(
         rows[key]["object"] != point or rows[key]["live"] != saved[key]
         for key, point in points.items()
@@ -285,6 +300,8 @@ def return_image(storage, desired, current, monitor_id, observed, output):
         activation.verify_counters(current, {"measurement": checked}, restoring=True)
     else:
         same_inputs(checked, current)
+    if previous["points"].keys() != checked["points"].keys():
+        raise ValueError("The original return must preserve all previously confirmed counters.")
     for name, earlier in previous["points"].items():
         later = checked["points"][name]
         if earlier["object"] != later["object"] or any(

@@ -1589,6 +1589,21 @@ count does not prove the fan started on time or that the valve closed.
 Review those behaviors separately. The comparison leaves all saved values
 in the latest capture intact. It grants no permission to change counters.
 
+If temporary occupancy has also cycled since the saved backup, select
+`include_occupancy` in both the fan totals review and the grouped review.
+This adds the change count and elapsed seconds of the unique `ZN-TOCC`
+binary value to the two fan points. Review the six values together. The
+controller must report a healthy inactive point with all priority slots
+released or only inactive Enumerated zero in slot 16. The priority state
+must stay the same throughout the sample pair.
+Both reads must agree. A partial cycle or a decrease requires investigation.
+
+Carry the comparison digest into the grouped review and confirm the history
+with the transfer. The later valve review and recovery use the same six
+values from the recorded scope and check for further activity. Verify the
+saved totals after restart. This option preserves history without commanding
+occupancy or changing a schedule. Omit it for the two fan points alone.
+
 Use the two completed fan-profile trials and both verified returns to the
 same effective program. Capture the controller again. In the retained
 `inline-sequence/draft/review` request select `parallel_fan: true`,

@@ -688,6 +688,10 @@ can include those four measurements in a separately reviewed clock or
 airflow diagnostic and in the return to the original program. Both
 operations require explicit confirmation, a stable idle fan and a fresh
 comparison. Independent field retention still needs verification.
+When temporary occupancy also cycled, the grouped fan review can include
+that point's elapsed time and change count alongside both fan points.
+The valve and return reviews retain this selection and verify the saved
+counters after restart. Field retention remains a separate check.
 Grouped sampling reviews reopen both verified captures and distinguish
 cycles carried through a return from those recorded since the return.
 An optional paired review carries measured relay and current-switch

@@ -22,13 +22,22 @@ def unsigned(value):
 def edits(app, points):
     result = {}
     objects = records(app)
-    for name, cid in totals.POINTS.items():
+    expected = totals.classes(totals.OCCUPANCY in points)
+    if set(points) != set(expected):
+        raise ValueError("Unexpected measured counter group.")
+    for name, cid in expected.items():
         row = points[name]
         instance = int(ObjectIdentifier(row["object"])[1])
         key = (cid << 22) | instance
         record = objects.get(key)
         if not record or app.reader.scalar(record, 75) != row["object"]:
             raise ValueError("Fan reference differs from the selected native drawing.")
+        if name == totals.OCCUPANCY and (
+            app.reader.scalar(record, 2390) != "ZN-TOCC"
+            or not row["object"].startswith("binary-value,")
+            or (row["live"]["changes"] - row["saved"]["changes"]) % 2
+        ):
+            raise ValueError("Expected a completed temporary occupancy cycle.")
         for field, pid in totals.FIELDS.items():
             before, after = row["saved"][field], row["live"][field]
             original, replacement = unsigned(before), unsigned(after)
@@ -44,8 +53,13 @@ def edits(app, points):
 
 def rebuild(app, replacements):
     by_id = records(app)
-    if len(by_id) != len(app.records) or len(replacements) != 4:
+    if len(by_id) != len(app.records) or len(replacements) not in (4, 6):
         raise ValueError("Ambiguous native objects or fan counters.")
+    if len(replacements) == 6:
+        for cid in (239, 242, 168):
+            items = [(key, pid) for key, pid in replacements if key >> 22 == cid]
+            if len({k for k, _ in items}) != 1 or {pid for _, pid in items} != {15, 33}:
+                raise ValueError("Expected relay, current proof and temporary occupancy totals.")
     spans = {}
     for (key, prop), (old, new) in replacements.items():
         item = by_id[key]["properties"][prop]
@@ -69,7 +83,7 @@ def rebuild(app, replacements):
 
 
 def carry(image, points):
-    """Change only the four native values. Reverse and compare the entire expanded image."""
+    """Change the confirmed totals only. Reverse and compare the entire expanded image."""
     original = MoiIdentity(image)
     if original.reader.errors or original.summary()["format_versions"] != {"acs": 62, "dmcs": 62}:
         raise ValueError("Select a readable release 62 application.")

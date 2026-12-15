@@ -23,8 +23,14 @@ def bind(capture, files, options, output, graph, samples):
         or graph["native_sha256"] != sha(MoiIdentity(output).data)
     ):
         raise ValueError("The selected valve drawing or grouped capture has changed.")
-    points, saved, digest = totals.retained(files, capture["identity"])
-    if any(graph["points"].get(k) != point for k, point in points.items()):
+    points, saved, digest = totals.retained(
+        files, capture["identity"], include_occupancy="occupancy_history_object" in graph
+    )
+    if len(samples) != 2 or any(set(row) != set(points) for row in samples):
+        raise ValueError("The valve history must include all reviewed counters.")
+    if any(graph["points"].get(k) != points[k] for k in totals.POINTS) or graph.get(
+        "occupancy_history_object"
+    ) != points.get(totals.OCCUPANCY):
         raise ValueError("The valve drawing has different fan terminals.")
     binding = options.fan_history_binding_sha256
     if binding:
@@ -54,7 +60,9 @@ def bind(capture, files, options, output, graph, samples):
 
 
 async def review(native, session, options, capture, files, output, graph):
-    points, _, _ = totals.retained(files, capture["identity"])
+    points, _, _ = totals.retained(
+        files, capture["identity"], include_occupancy="occupancy_history_object" in graph
+    )
     missed = []
     with preflight.scope(session, preflight.FAN_TOTALS, missed):
         samples = await totals.sample_pair(native, session, capture["identity"], points)
@@ -97,7 +105,8 @@ def verify_counters(files, proof, *, restoring=False):
     app = MoiIdentity(files[3])
     entries = current_guard(files)[1]
     items = records(app)
-    for name, cid in totals.POINTS.items():
+    include = totals.OCCUPANCY in proof["measurement"]["points"]
+    for name, cid in totals.classes(include).items():
         point = proof["measurement"]["points"][name]
         instance = int(ObjectIdentifier(point["object"])[1])
         item = items.get(cid << 22 | instance)
