@@ -1,16 +1,20 @@
 """A returned calculation remains a calculation. No transfer is ever retried automatically."""
 
 from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from bacpypes3.apdu import ReadPropertyACK
+from bacpypes3.basetypes import DateTime, TimeStamp
 from bacpypes3.constructeddata import Any
-from bacpypes3.primitivedata import Unsigned
+from bacpypes3.primitivedata import Date, Time, Unsigned
 from bms_tool import native_elapsed_checkpoint as timer
+from bms_tool import native_empty_valve_start as empty_start
 from bms_tool import native_failed_start_return as restore
 from bms_tool import native_inline_grouped_valve as valve
 from bms_tool import native_valve_return as returned
-from bms_tool.moi_identity import MoiIdentity, sha
+from bms_tool.moi_identity import MoiIdentity, seal, sha
 from pydantic import ValidationError
 
 from .test_native_applications import native_link as native_link  # noqa: F401
@@ -34,7 +38,137 @@ def accept(plan):
     )
 
 
-async def interrupted(link, monkeypatch, *, timer_loss=True, interrupt_return=False):
+async def test_journal_reserves_one_verified_empty_start(native_link):
+    _, _, _, native, target = native_link
+    storage = native.storage
+    rid = "a" * 32
+    body = dict(
+        id=rid,
+        identity={"device": target["device"]},
+        change_kind=valve.KIND,
+        valve_connection_confirmed=True,
+        application_transfer_confirmed=True,
+        compilation=dict(
+            observation={"last_restore_time": "original"}, parallel_fan=True, controls_outputs=True
+        ),
+        payload_sha256=sha(b"attempt"),
+        backup_id="b" * 32,
+        target=native.target(restore.Review(**target, receipt_id=rid, operation_id="empty-review")),
+    )
+    intent = storage.intent(body)
+    start = storage.event(rid, "dispatch-start-restore", dict(service=20, invoke_id=1))
+    storage.finish(
+        rid,
+        dict(
+            status="unknown",
+            may_have_applied=True,
+            protocol_accepted=False,
+            intent_sha256=intent["evidence_sha256"],
+        ),
+    )
+    evidence = empty_start.evidence(
+        intent, [start], {"request": {"restore_snapshot_sha256": sha(b"backup")}}, b"original"
+    )
+    detail = dict(
+        failed_start=evidence,
+        intent_sha256=intent["evidence_sha256"],
+        receipt_id=rid,
+        target=intent["target"],
+        identity=intent["identity"],
+        original_capture_id=intent["backup_id"],
+        original_return_confirmed=True,
+        application_transfer_confirmed=True,
+        last_event_sha256=seal(start),
+        payload_sha256=sha(b"original"),
+    )
+    for key, value in (
+        ("last_event_sha256", "wrong"),
+        ("original_return_confirmed", False),
+        ("payload_sha256", "wrong"),
+        ("failed_start", {**evidence, "file_dispatches": 1}),
+    ):
+        with pytest.raises(ValueError):
+            storage.event(rid, restore.INTERRUPTED, {**detail, key: value})
+    marker = storage.event(rid, restore.INTERRUPTED, detail)
+    assert storage.receipt(rid)["events"] == [start, marker]
+    with pytest.raises(ValueError):
+        storage.event(rid, restore.INTERRUPTED, detail)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "exact",
+        "running",
+        "busy",
+        "length",
+        "stamp",
+        "identity",
+        "extra",
+        "ack",
+        "service",
+        "invoke",
+        "different",
+        "missing-time",
+        "other",
+        "unconfirmed",
+    ],
+)
+async def test_empty_start_is_bound_to_original_inactive_station(case):
+    target = {"device": "device,100"}
+    intent = dict(
+        id="one",
+        identity=target,
+        change_kind="inline-grouped-valve",
+        valve_connection_confirmed=True,
+        application_transfer_confirmed=True,
+        compilation=dict(
+            observation={"last_restore_time": "original"}, parallel_fan=True, controls_outputs=True
+        ),
+    )
+    events = [
+        dict(receipt_id="one", stage="dispatch-start-restore", detail=dict(service=20, invoke_id=1))
+    ]
+    if case == "extra":
+        events.append(deepcopy(events[0]))
+    if case == "ack":
+        events[0]["stage"] = "ack-start-restore"
+    if case == "service":
+        events[0]["detail"]["service"] = 7
+    if case == "invoke":
+        events[0]["detail"]["invoke_id"] = -1
+    if case == "different":
+        events[0]["receipt_id"] = "other"
+    if case == "missing-time":
+        intent["compilation"]["observation"].clear()
+    if case == "other":
+        intent["change_kind"] = "inline-grouped"
+    if case == "unconfirmed":
+        intent["valve_connection_confirmed"] = False
+    station = {"device": "device,101"} if case == "identity" else target
+    readings = [
+        {"running": 0, "busy": 5}.get(case, 2),
+        "later" if case == "stamp" else "original",
+        int(case == "length"),
+    ]
+    path = SimpleNamespace(_guard=Mock(), _read=AsyncMock(side_effect=readings))
+    native = SimpleNamespace(
+        path=path, instances=SimpleNamespace(_identity=AsyncMock(return_value=station))
+    )
+    if case == "exact":
+        await empty_start.verify(native, {}, intent, events)
+        assert path._guard.call_count == 2
+        assert [c.args[1:] for c in path._read.await_args_list] == [
+            ("device,100", "system-status"),
+            ("device,100", "last-restore-time"),
+            ("file,3", "file-size"),
+        ]
+    else:
+        with pytest.raises(ValueError):
+            await empty_start.verify(native, {}, intent, events)
+
+
+async def interrupted(link, monkeypatch, *, timer_loss=True, interrupt_return=False, empty=False):
     peer, _, _, native, target = link
     source, first_plan, _, _ = await exercise(link, monkeypatch)
     trial = await group.install(native, first_plan, True)
@@ -79,16 +213,24 @@ async def interrupted(link, monkeypatch, *, timer_loss=True, interrupt_return=Fa
         )
         plan = await valve.review(native, opts)
         peer.do_AtomicWriteFileRequest = lost_second
+        previous_mode = peer.mode
+        if empty:
+            peer.mode = "drop-start"
         initial = await native.apply_reviewed(
             accept(plan), default_edit=False, inline_kind=valve.KIND
         )
-        assert initial["pending"] and initial["events"][-1]["stage"] == "dispatch-application-block"
+        peer.mode = previous_mode
+        assert initial["pending"]
+        if empty:
+            assert [e["stage"] for e in initial["events"]] == ["dispatch-start-restore"]
+        else:
+            assert initial["events"][-1]["stage"] == "dispatch-application-block"
         outcomes.append((initial, opts))
 
     await check_receipt(peer, native, target, monkeypatch, trial, after_proof=connect_once)
     ((initial, opts),) = outcomes
     peer.files[3] = bytes(peer.stage)
-    assert peer.files[3]
+    assert bool(peer.files[3]) is (not empty)
     peer.restore = False
     peer.do_AtomicWriteFileRequest = write
     peer.metadata["system-status"] = 2
@@ -101,6 +243,27 @@ async def interrupted(link, monkeypatch, *, timer_loss=True, interrupt_return=Fa
         await restart(req)
 
     async def size(req):
+        if empty and str(req.propertyIdentifier) == "last-restore-time":
+            # The observation peer exits its temporary property handler before
+            # recovery. The same authored controller still has that timestamp.
+            stamp = TimeStamp(dateTime=DateTime(date=Date("2020-01-03"), time=Time("03:04:05")))
+            return await peer.response(
+                ReadPropertyACK(
+                    context=req,
+                    objectIdentifier=req.objectIdentifier,
+                    propertyIdentifier=req.propertyIdentifier,
+                    propertyValue=Any(stamp),
+                )
+            )
+        if empty and int(req.propertyIdentifier) == 3380:
+            return await peer.response(
+                ReadPropertyACK(
+                    context=req,
+                    objectIdentifier=req.objectIdentifier,
+                    propertyIdentifier=req.propertyIdentifier,
+                    propertyValue=Any(Unsigned(500000)),
+                )
+            )
         if str(req.propertyIdentifier) == "file-size":
             return await peer.response(
                 ReadPropertyACK(
@@ -121,8 +284,19 @@ async def interrupted(link, monkeypatch, *, timer_loss=True, interrupt_return=Fa
         await native.reconcile(
             receipt_id=rid, operation_id="early-observation", recover_missing_file_reply=True
         )
+    if empty:
+        before = list(mutations(peer))
+        peer.files[3] = b"x"
+        with pytest.raises(ValueError, match="empty File"):
+            await restore.review(native, query)
+        peer.files[3] = b""
+        assert list(mutations(peer)) == before
     recovery = await restore.review(native, query)
-    assert recovery["failed_start"]["prefix_sha256"] == sha(peer.files[3])
+    if empty:
+        assert recovery["failed_start"]["file_dispatches"] == 0
+        assert recovery["failed_start"]["status"] == "empty_after_unanswered_valve_start"
+    else:
+        assert recovery["failed_start"]["prefix_sha256"] == sha(peer.files[3])
     if interrupt_return:
         peer.do_AtomicWriteFileRequest = lost_second
     result = await restore.apply(native, action(recovery))
@@ -141,6 +315,16 @@ async def interrupted(link, monkeypatch, *, timer_loss=True, interrupt_return=Fa
     assert result["result"] == initial["result"]
     assert sha(peer.files[3]) == recovery["payload_sha256"]
     return trial, opts, result, sent
+
+
+async def test_restore_only_original_after_empty_valve_start(native_link, monkeypatch):
+    _, _, _, native, _ = native_link
+    _, _, record, _ = await interrupted(native_link, monkeypatch, timer_loss=False, empty=True)
+    assert not record["pending"] and record["latest_readback"]["status"] == "recovered_original"
+    assert record["latest_readback"]["operational"]
+    payload, marker, _ = returned.original_dispatch(native, record)
+    assert sha(payload) == marker["payload_sha256"]
+    assert marker["failed_start"]["compared_bytes"] == 0
 
 
 async def test_repair_verified_partial_original_without_repeating_valve_change(

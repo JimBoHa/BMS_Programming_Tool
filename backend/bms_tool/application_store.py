@@ -284,11 +284,13 @@ class ApplicationStore:
                     "SELECT id FROM application_transfers WHERE pending=1"
                 ).fetchall()
                 tip = None
+                event_count = 0
                 for (raw_event,) in db.execute(
                     "SELECT body FROM application_transfer_events WHERE receipt_id=? ORDER BY sequence",
                     (receipt_id,),
                 ):
                     tip = checked(raw_event)
+                    event_count += 1
                     if tip["stage"] == stage:
                         raise ValueError("This receipt already has an original return attempt.")
                 previous = {
@@ -296,6 +298,18 @@ class ApplicationStore:
                     "interrupted-trial-return-intent": "dispatch-application-block",
                     "valve-original-repair-intent": "failed-start-return-incomplete",
                 }.get(stage, "readback")
+                if stage == "interrupted-trial-return-intent" and event_count == 1:
+                    from . import native_empty_valve_start as empty_start
+
+                    if detail.get("failed_start", {}).get("status") == empty_start.STATUS:
+                        intent, result = db.execute(
+                            "SELECT intent, result FROM application_transfers WHERE id=?",
+                            (receipt_id,),
+                        ).fetchone()
+                        empty_start.reservation(
+                            checked(intent), checked(result) if result else {}, tip, detail
+                        )
+                        previous = "dispatch-start-restore"
                 if (
                     len(pending) != 1
                     or pending[0][0] != receipt_id

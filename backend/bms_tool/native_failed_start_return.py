@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import Field, StrictBool
 
+from . import native_empty_valve_start as empty_start
 from . import native_interrupted_restore as partial
 from . import native_monitor_return as recovery
 from .application_store import private_write, utc
@@ -65,7 +66,9 @@ def selected(native, options):
     ):
         raise ValueError("Select the original unresolved inline transfer with no return attempt.")
     if lost_block:
-        if events[-1]["stage"] != "dispatch-application-block":
+        if events[-1]["stage"] == "dispatch-start-restore":
+            empty_start.validate(intent, events)
+        elif events[-1]["stage"] != "dispatch-application-block":
             raise ValueError("Only an interrupted File 3 block qualifies for a partial return.")
         start = None
     elif (
@@ -125,16 +128,23 @@ async def preflight(native, session, options):
         if empty != intent["identity"]:
             raise ValueError("The interrupted station identity changed.")
         events = native.storage.receipt(intent["id"])["events"]
-        chunk, sizes = partial.prefix_layout(native, intent, events, candidate)
-        data = await partial.read_prefix(native, options, session, intent, candidate, chunk, sizes)
-        proof = {
-            "status": "interrupted_inline_prefix",
-            "compared_bytes": len(data),
-            "prefix_sha256": sha(data),
-            "image_sha256": intent["payload_sha256"],
-            "original_export_sha256": sha(payload),
-            "original_snapshot_sha256": original["request"]["restore_snapshot_sha256"],
-        }
+        if events[-1]["stage"] == "dispatch-start-restore":
+            empty_start.retained(native, intent, candidate)
+            await empty_start.verify(native, session, intent, events)
+            proof = empty_start.evidence(intent, events, original, payload)
+        else:
+            chunk, sizes = partial.prefix_layout(native, intent, events, candidate)
+            data = await partial.read_prefix(
+                native, options, session, intent, candidate, chunk, sizes
+            )
+            proof = {
+                "status": "interrupted_inline_prefix",
+                "compared_bytes": len(data),
+                "prefix_sha256": sha(data),
+                "image_sha256": intent["payload_sha256"],
+                "original_export_sha256": sha(payload),
+                "original_snapshot_sha256": original["request"]["restore_snapshot_sha256"],
+            }
         # The reviewed trial's previously checked size is a lower bound on capacity.
         size = len(candidate)
     else:
@@ -154,12 +164,16 @@ async def preflight(native, session, options):
     # A shorter trial establishes only a lower bound. File size during
     # recovery describes the failed image, not the available storage.
     extra = {}
-    if len(payload) > size:
+    if len(payload) > size or proof.get("status") == empty_start.STATUS:
         capacity = await native.check_application_capacity(session, payload)
         if await native.instances._identity(session, "device,4194303") != empty:
             raise ValueError("Controller identity changed during the recovery capacity read.")
         extra["capacity_check"] = {"prior_bound": size, "reported_bytes": capacity}
         size = capacity
+    if proof.get("status") == empty_start.STATUS:
+        await empty_start.verify(native, session, intent, events)
+        if selected(native, options)[2] != tip:
+            raise ValueError("The empty start changed during verification.")
     return (
         intent,
         payload,

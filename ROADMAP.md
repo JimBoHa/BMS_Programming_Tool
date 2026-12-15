@@ -5,6 +5,10 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+For JCI-10, an [unanswered valve start](docs/native-inline-monitor.md#return-the-original-after-an-unanswered-start)
+can now be reviewed for return of the exact prior application when the
+controller requires a download and its application file is empty.
+
 The [installed timer review](docs/native-application-transfer.md#save-the-existing-elapsed-time-on-the-installed-program)
 can recover up to three missing file reads per backup on busy routes.
 Operators choose the limit during review. Each offset can be read again
