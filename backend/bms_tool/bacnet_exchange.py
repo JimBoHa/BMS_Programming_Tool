@@ -8,7 +8,7 @@ the caller's task and track the exact peer/invoke ID through every exit path.
 import asyncio
 import math
 
-from bacpypes3.apdu import AtomicWriteFileRequest, ConfirmedRequestPDU
+from bacpypes3.apdu import AtomicWriteFileRequest, ConfirmedRequestPDU, ReinitializeDeviceRequest
 from bacpypes3.appservice import COMPLETED, ClientSSM
 from bacpypes3.basetypes import Segmentation
 from bacpypes3.comm import ApplicationServiceElement
@@ -38,6 +38,11 @@ def validate_block_reply_timeout(value):
         raise ValueError("The File 3 block reply window must be positive and at most 15 seconds.")
 
 
+def validate_restore_reply_timeout(value):
+    if type(value) not in (int, float) or not 0 < value <= 15:
+        raise ValueError("The restore reply window must be positive and at most 15 seconds.")
+
+
 async def confirmed_exchange(
     app,
     request,
@@ -47,9 +52,22 @@ async def confirmed_exchange(
     response_timeout=None,
     observer=None,
     block_reply_timeout=None,
+    restore_reply_timeout=None,
 ):
     # This opt-in budget measures the reply interval, not synchronous durable
     # preparation. Its caller must retain a finite overall operation deadline.
+    if restore_reply_timeout is not None:
+        validate_restore_reply_timeout(restore_reply_timeout)
+        if (
+            response_timeout is not None
+            or block_reply_timeout is not None
+            or not single_attempt
+            or not callable(before_send)
+            or not isinstance(request, ReinitializeDeviceRequest)
+            or str(request.reinitializedStateOfDevice) not in ("start-restore", "end-restore")
+        ):
+            raise ValueError("A restore reply window requires a single guarded restore boundary.")
+        response_timeout = restore_reply_timeout
     if block_reply_timeout is not None:
         validate_block_reply_timeout(block_reply_timeout)
         if (
@@ -126,10 +144,10 @@ async def confirmed_exchange(
                     raise ValueError("Single-attempt dispatch requires a confirmed request.")
                 transaction = ClientSSM(app.asap, target)
                 transaction.numberOfApduRetries = 0
-                if block_reply_timeout is not None:
+                if block_reply_timeout is not None or restore_reply_timeout is not None:
                     # The native timer otherwise wins the race even if the caller
                     # is prepared to wait longer. Only this transaction owns it.
-                    transaction.apduTimeout = math.ceil(block_reply_timeout * 1000)
+                    transaction.apduTimeout = math.ceil(response_timeout * 1000)
                 transaction.segmentationSupported = Segmentation.noSegmentation
                 original_send = transaction.request
                 sent = False

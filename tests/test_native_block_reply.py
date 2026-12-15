@@ -95,6 +95,8 @@ def test_invalid_window_cannot_be_selected(seconds):
 
     with pytest.raises(ValueError, match="File 3 block reply window"):
         ApplicationFiles(None, writable_files={3}, block_reply_timeout=seconds)
+    with pytest.raises(ValueError, match="restore reply window"):
+        ApplicationFiles(None, writable_files={3}, restore_reply_timeout=seconds)
 
 
 @pytest.mark.parametrize("error", ["file", "callback", "retry", "conflict", "not-write"])
@@ -134,6 +136,88 @@ async def test_local_native_service_advertises_separate_deadlines(tmp_path):
         native = app.state.native_applications
         limits = native.status()["limits"]
         assert limits["application_block_reply_seconds"] == 15
+        assert limits["restore_reply_seconds"] == 15
         assert limits["request_seconds"] == native.files.timeout == 4
         assert limits["operation_seconds"] == 1800
         assert native.wire.transport.block_reply_timeout is None
+        assert native.wire.transport.restore_reply_timeout is None
+
+
+@pytest.mark.parametrize(
+    "invalid", ["backup", "restart", "callback", "retry", "mixed", "clock", "other"]
+)
+async def test_restore_window_does_not_extend_other_operations(invalid):
+    from bacpypes3.apdu import ReadPropertyRequest, ReinitializeDeviceRequest
+
+    state = {"backup": "start-backup", "restart": "warmstart"}.get(invalid, "start-restore")
+    request = ReinitializeDeviceRequest(reinitializedStateOfDevice=state)
+    if invalid == "other":
+        request = ReadPropertyRequest(objectIdentifier=("file", 3), propertyIdentifier="file-size")
+    with pytest.raises(ValueError, match="single guarded restore"):
+        await bacnet_exchange.confirmed_exchange(
+            None,
+            request,
+            single_attempt=invalid != "retry",
+            before_send=None if invalid == "callback" else pytest.fail,
+            response_timeout=2 if invalid == "clock" else None,
+            block_reply_timeout=3 if invalid == "mixed" else None,
+            restore_reply_timeout=15,
+        )
+
+
+@pytest.mark.parametrize("case", ["both-delayed", "lost-start", "lost-end"])
+async def test_routed_restore_boundaries_use_one_owned_reply_timer(native_link, monkeypatch, case):
+    from bacpypes3.apdu import SimpleAckPDU
+
+    peer, client, _, native, _ = native_link
+    async with selected_target(native_link, True) as target:
+        _, _, plan = await prepared(
+            native_link, target, compressed=False, desired_modules=38, current_modules=41
+        )
+        timers = []
+        sent = []
+        original = bacnet_exchange.ClientSSM
+        send = peer.response
+
+        class TimedSSM(original):
+            def start_timer(self, milliseconds):
+                if getattr(self.segmentAPDU, "apduService", None) == 20:
+                    timers.append((milliseconds, self.numberOfApduRetries))
+                return super().start_timer(milliseconds)
+
+        async def delay(reply):
+            if (
+                isinstance(reply, SimpleAckPDU)
+                and reply.apduService == 20
+                and peer.events[-1][1] in ("start-restore", "end-restore")
+            ):
+                state = peer.events[-1][1]
+                sent.append(state)
+                if case == "lost-" + state.split("-")[0]:
+                    return
+                await asyncio.sleep(0.2)
+            return await send(reply)
+
+        initial = client.app.device_object.apduTimeout
+        standard = native.files.timeout
+        client.app.device_object.apduTimeout = 70
+        native.files.restore_reply_timeout = 0.6
+        monkeypatch.setattr(bacnet_exchange, "ClientSSM", TimedSSM)
+        monkeypatch.setattr(peer, "response", delay)
+        try:
+            record = await native.apply_snapshot_restore(**apply_request(plan))
+            assert native.files.timeout == standard
+            assert client.app.device_object.apduTimeout == 70
+            assert (600, 0) in timers and all(retries == 0 for _, retries in timers)
+            assert sent == (
+                ["start-restore"] if case == "lost-start" else ["start-restore", "end-restore"]
+            )
+            if case == "both-delayed":
+                assert not record["pending"] and record["result"]["status"] == "verified"
+            else:
+                assert record["pending"] and record["result"]["status"] == "unknown"
+                assert record["events"][-1]["stage"] == "dispatch-" + sent[-1]
+                if case == "lost-start":
+                    assert not any(event[0] == "write" for event in peer.events)
+        finally:
+            client.app.device_object.apduTimeout = initial

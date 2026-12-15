@@ -347,12 +347,16 @@ The controller response timer starts at dispatch. The overall operation
 deadline and the single-attempt rule stay in effect.
 
 For a reviewed File 3 stream write, BMS Studio waits up to 15 seconds for
-the matching acknowledgment of each block. Only that transaction uses
-the longer timeout. A prompt reply allows the next block immediately.
+the matching acknowledgment of each block. The guarded start and end of
+the restore have separate 15-second reply windows. Each timer belongs to
+one transaction. A prompt reply permits the next step immediately.
 Both the BACnet transaction timer and the service use the same interval.
 The destination, invoke ID, service, file offset and packet checks still
 have to match. A late reply for another block cannot confirm this one.
-The tool never repeats an unanswered write. If a historical return stops
+The tool never repeats a start or end request on timeout. A missing
+block reply stops the default transfer. A separately reviewed parallel
+transfer can [verify an absent block](native-inline-monitor.md#recover-one-proven-gap-in-the-active-transfer).
+If a historical return stops
 partway through, follow [the interrupted return procedure](#recover-an-interrupted-retained-application).
 
 If an acknowledgment is missing, verify the original receipt and read back
@@ -540,7 +544,10 @@ application transfer and verified readback across slower routed trunks. A backup
 can require hundreds of confirmed chunks even for a modest application.
 The native status endpoint reports the normal request limit of four seconds
 in `limits.request_seconds` and the reviewed application block limit of
-15 seconds in `limits.application_block_reply_seconds`. The operation and
+15 seconds in `limits.application_block_reply_seconds`. The reply window for
+the guarded start and end is reported in `limits.restore_reply_seconds`.
+The controller APDU settings, backup requests and restart commands stay
+unchanged. The operation and
 review deadlines remain independent of the per-request limits. API
 clients must allow their HTTP request to remain open for the operation deadline.
 An expired review still stops before restore, and any uncertain dispatched
