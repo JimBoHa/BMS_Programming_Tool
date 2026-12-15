@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from bacpypes3.apdu import ReadPropertyACK, ReadPropertyRequest
 from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
 from fastapi import APIRouter, Response
-from pydantic import Field, SecretStr, StrictBool, field_validator
+from pydantic import Field, SecretStr, StrictBool, field_validator, model_validator
 
 from . import native_inline_activation as inline_activation
 from . import native_inline_draft as inline_draft
@@ -41,6 +41,7 @@ from .application_store import (
 )
 from .device_details import DeviceDetailsRequest
 from .device_instance import InstanceApply, InstanceCancel, InstancePreview, InstanceReconcile
+from .instance_method import IDENTITY_FIELDS
 from .mce_wire import VENDOR, MceWire, controller_info
 from .models import StrictModel
 from .moi_identity import MoiIdentity, controller_name, seal, sha
@@ -73,6 +74,7 @@ from .native_connection_transfer import (
     validate_connection_evidence,
     verify_connection_preservation,
 )
+from .native_counter_readback import SavedCounterMismatch, inspect_elapsed
 from .native_default_batch import BatchPreview
 from .native_default_batch_evidence import BatchEvidenceExport, NativeDefaultBatchEvidence
 from .native_default_batch_recovery import NativeDefaultBatchRecovery
@@ -251,8 +253,34 @@ def backup_effects():
     }
 
 
+def _confirmed_restore(receipt):
+    stages = [event["stage"] for event in receipt["events"]]
+    return (
+        stages.count("application-file-acknowledged") == 1
+        and stages.count("ack-end-restore") == 1
+        and stages.index("application-file-acknowledged") < stages.index("ack-end-restore")
+    )
+
+
+class NativeReadback(InstanceReconcile):
+    recover_missing_file_reply: StrictBool = False
+    max_extra_file_reads: int = Field(default=1, strict=True, ge=1, le=3)
+
+    @model_validator(mode="after")
+    def require_recovery_request(self):
+        if self.max_extra_file_reads > 1 and not self.recover_missing_file_reply:
+            raise ValueError("Enable missing file reply recovery before increasing its limit.")
+        return self
+
+
 class NativeCapture(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
+
+
+class NativeBackupCapture(NativeCapture):
+    """Opt in for this backup only. I/O operations also use NativeCapture."""
+
+    recover_missing_backup_reads: StrictBool = False
 
 
 class NativePreview(InstancePreview):
@@ -305,12 +333,17 @@ class NativeApplications(
         *,
         operation_timeout=OPERATION_SECONDS,
         request_timeout=4,
+        block_reply_timeout=None,
         gap=0.02,
     ):
         self.bacnet, self.store, self.instances = bacnet, store, instances
         self.path = instances.path
         self.files = ApplicationFiles(
-            self.path, writable_files={3}, timeout=request_timeout, gap=gap
+            self.path,
+            writable_files={3},
+            timeout=request_timeout,
+            gap=gap,
+            block_reply_timeout=block_reply_timeout,
         )
         self.wire = MceWire(self.path)
         self.wire.transport.timeout = request_timeout
@@ -373,6 +406,8 @@ class NativeApplications(
                 "operation_seconds": self.operation_timeout,
                 "review_seconds": PLAN_SECONDS,
                 "request_seconds": self.files.timeout,
+                "application_block_reply_seconds": self.files.block_reply_timeout
+                or self.files.timeout,
                 "restore_readiness_seconds": RESTORE_READINESS_SECONDS,
                 "restore_readiness_interval_seconds": RESTORE_READINESS_INTERVAL,
             },
@@ -470,6 +505,12 @@ class NativeApplications(
             ],
         }
 
+    def has_other_pending(self, receipt_id):
+        """Only a selected monitor return can retain its own station lock."""
+        with self.store.connect() as db:
+            pending = db.execute("SELECT id FROM application_transfers WHERE pending=1").fetchall()
+        return len(pending) != 1 or pending[0][0] != receipt_id
+
     def has_pending(self):
         with self.store.connect() as db:
             return bool(
@@ -564,7 +605,9 @@ class NativeApplications(
             raise ValueError("Native and standard controller identities disagree.")
         return identity, info
 
-    async def capture_session(self, options, session, *, identity=None):
+    async def capture_session(
+        self, options, session, *, identity=None, file_recovery=None, file_recovery_limit=1
+    ):
         self.storage.require_capture_capacity()
         self.phase("capturing original application and saved parameters")
         if identity is None:
@@ -587,7 +630,10 @@ class NativeApplications(
             started = True
             for file_id in (11, 12, 3):
                 self.phase(f"capturing backup File {file_id}")
-                files[file_id] = await self.files.read(session, file_id, chunk=chunk)
+                extra = {} if file_recovery is None else {"recovery": file_recovery}
+                if file_recovery_limit != 1:
+                    extra["recovery_limit"] = file_recovery_limit
+                files[file_id] = await self.files.read(session, file_id, chunk=chunk, **extra)
         except (ValueError, TimeoutError, OSError, sqlite3.Error, asyncio.CancelledError) as exc:
             capture_error = exc
             raise
@@ -637,8 +683,12 @@ class NativeApplications(
                 )
         except ValueError as exc:
             source_error = str(exc)
-        if await self.instances._identity(session, options.device) != identity:
-            raise ValueError("Controller identity changed during native backup.")
+        closing_misses = []
+        with window_observation.closing_identity(session, options.device, closing_misses):
+            if await self.instances._identity(session, options.device) != identity:
+                raise ValueError("Controller identity changed during native backup.")
+        if closing_misses and session.get("ignored_router_packets", 0):
+            raise ValueError("The selected route changed during backup identity recovery.")
         # Retain original bytes before attempting any compiler interpretation.
         receipt = self.storage.save(
             {
@@ -646,6 +696,7 @@ class NativeApplications(
                 "device": options.device,
                 "identity": identity,
                 "native_info": info,
+                **({"closing_identity_misses": closing_misses} if closing_misses else {}),
                 "connector_config": session["config"],
                 "application": application,
                 "source_identity_matches": source_error is None,
@@ -659,13 +710,31 @@ class NativeApplications(
         return receipt, files, min(384, max_apdu - 64)
 
     async def capture(self, **arguments):
-        options = NativeCapture(**arguments)
+        options = NativeBackupCapture(**arguments)
         async with self.operation(options.operation_id, "capture"):
             self.available(options)
             self.storage.require_capture_capacity()
             async with self.path._path(options) as session:
                 PropertyEvidence.pin(session, options.router)
-                receipt, files, _ = await self.capture_session(options, session)
+                extra = {}
+                if options.recover_missing_backup_reads:
+                    # This session belongs to one capture. Limit extra requests
+                    # to metadata and one file block across the entire backup.
+                    fields = (
+                        "object-identifier",
+                        *IDENTITY_FIELDS,
+                        "system-status",
+                        "max-apdu-length-accepted",
+                    )
+                    session["slow_identity_properties"] = frozenset(
+                        {(options.device, key) for key in fields} | {("file,3", "file-type")}
+                    )
+                    recovery = {"properties": [], "files": []}
+                    session["observation_identity_misses"] = recovery["properties"]
+                    extra["file_recovery"] = recovery["files"]
+                receipt, files, _ = await self.capture_session(options, session, **extra)
+                if options.recover_missing_backup_reads:
+                    receipt["read_recovery"] = recovery
             try:
                 if not receipt["source_identity_matches"]:
                     raise ValueError(receipt["source_identity_error"])
@@ -1441,7 +1510,9 @@ class NativeApplications(
                 max(0, min(RESTORE_READINESS_INTERVAL, deadline - time.monotonic()))
             )
 
-    async def verify(self, session, intent):
+    async def verify(
+        self, session, intent, *, recover_missing_file_reply=False, max_extra_file_reads=1
+    ):
         self.phase("reading back the physical station")
         change_kind = intent.get("change_kind", "instance")
         if change_kind not in (
@@ -1560,7 +1631,7 @@ class NativeApplications(
         identity = observed.get("identity")
         if program_edit and identity is not None and identity != intent["identity"]:
             result["error"] = "Controller identity changed during the native application transfer."
-            if inline_operation in (inline_shadow, inline_grouped, grouped_valve):
+            if inline_operation is not None:
                 from .native_application_start_failure import inspect_failed_start
 
                 failure = await inspect_failed_start(self, session, intent, identity, inline_image)
@@ -1595,9 +1666,20 @@ class NativeApplications(
             return result
         options = DeviceDetailsRequest(**intent["target"], device=identity["device"])
         try:
+            extra = {}
+            if recover_missing_file_reply:
+                result["file_read_recovery"] = {
+                    "maximum_extra_reads": max_extra_file_reads,
+                    "attempts": [],
+                }
+                extra["file_recovery"] = result["file_read_recovery"]["attempts"]
+                if max_extra_file_reads > 1:
+                    extra["file_recovery_limit"] = max_extra_file_reads
             backup, files, _ = await self.capture_session(
-                options, session, identity=observed["identity"]
+                options, session, identity=observed["identity"], **extra
             )
+            if backup.get("closing_identity_misses"):
+                result["closing_identity_misses"] = backup["closing_identity_misses"]
             digest = sha(MoiIdentity(files[3]).data)
             result.update(
                 verification_capture_id=backup["id"],
@@ -1766,6 +1848,12 @@ class NativeApplications(
                 result.update(system_status=status, operational=status == 0)
                 if status == 0:
                     result["status"] = "verified"
+                    if inline_operation or snapshot_restore:
+                        # A reconciliation bypasses finish(). Later sampling
+                        # checks must still bind it to this exact transfer.
+                        result.update(
+                            receipt_id=intent["id"], intent_sha256=intent["evidence_sha256"]
+                        )
                     if not program_edit:
                         self.instances._forget_old_address(session)
                 else:
@@ -1776,6 +1864,56 @@ class NativeApplications(
                 result["error"] = (
                     "Device identity changed, but application bytes do not match the transmitted application."
                 )
+        except SavedCounterMismatch as exc:
+            result["error"] = str(exc)
+            missed = []
+            if (
+                inline_operation is inline_monitor
+                and identity == intent["identity"]
+                and result.get("operational")
+                and backup.get("source_identity_matches")
+                and digest != intent["native_payload_sha256"]
+                and digest == original_digest
+            ):
+                # The original path already compared the whole merged image
+                # and configuration. Its saved counter still fails the guard.
+                result["returned_image"] = {
+                    "native_sha256": original_digest,
+                    "capture_id": intent["backup_id"],
+                    "saved_counter_verified": False,
+                    "proposed_change_verified": False,
+                }
+                details = await inspect_elapsed(
+                    self,
+                    session,
+                    {**intent, "native_payload_sha256": digest},
+                    files,
+                    exc.change,
+                    missed=missed,
+                )
+                if details is not None:
+                    result["counter_readback"] = details
+            if (
+                identity == intent["identity"]
+                and result.get("native_sha256") == intent["native_payload_sha256"]
+                and result.get("operational")
+                and backup.get("source_identity_matches")
+            ):
+                check = await inspect_elapsed(
+                    self, session, intent, files, exc.change, missed=missed
+                )
+                if check is not None:
+                    result["counter_readback"] = check
+                    if (
+                        check["status"] == "live_matches_application"
+                        and inline_operation is inline_monitor
+                        and intent["compilation"].get("root_layout_version") == 2
+                    ):
+                        result["diagnostic_execution"] = await inline_monitor.observe_execution(
+                            self, session, intent
+                        )
+            if missed:
+                result["elapsed_read_recovery"] = {"maximum_extra_reads": 2, "attempts": missed}
         except (ValueError, TimeoutError, OSError) as exc:
             result["error"] = (str(exc) or "Application readback timed out.")[:512]
         return result
@@ -1817,6 +1955,58 @@ class NativeApplications(
             InputApply(**arguments), default_edit=False, input_edit=True
         )
 
+    async def check_application_capacity(self, session, output) -> int:
+        capacity_request = ReadPropertyRequest(objectIdentifier=(10, 3), propertyIdentifier=3380)
+        capacity_reply = await self.files.exchange(session, capacity_request, ReadPropertyACK)
+        if (
+            capacity_reply.objectIdentifier != capacity_request.objectIdentifier
+            or capacity_reply.propertyIdentifier != capacity_request.propertyIdentifier
+            or capacity_reply.propertyArrayIndex is not None
+        ):
+            raise ValueError("Application capacity reply does not match its request.")
+        capacity = int(capacity_reply.propertyValue.cast_out(Unsigned))
+        if capacity <= 0 or len(output) > capacity:
+            raise ValueError(
+                "Compiled application exceeds the controller-reported application capacity."
+            )
+        return capacity
+
+    async def dispatch_reviewed_image(
+        self, session, receipt_id, output, chunk, before, *, prefix=""
+    ):
+        """Use the same guarded File 3 transfer for apply and exact-original recovery."""
+        self.phase("starting reviewed application restore")
+        await self.files.state(
+            session,
+            "start-restore",
+            password=self.credentials.get()["restore"],
+            before_send=before("dispatch-start-restore", {}),
+        )
+        self.storage.event(
+            receipt_id, prefix + "ack-start-restore", session["last_application_wire"]
+        )
+        self.phase("preparing controller application storage")
+        self.storage.event(
+            receipt_id,
+            prefix + "restore-preparation-start",
+            {"wait_seconds": RESTORE_PREPARATION_SECONDS},
+        )
+        await asyncio.sleep(RESTORE_PREPARATION_SECONDS)
+        self.path._guard(session)
+        self.storage.event(receipt_id, prefix + "restore-preparation-finished", {})
+        self.phase("transferring reviewed application")
+
+        def block(detail, packet):
+            before("dispatch-application-block", detail)(packet)
+
+        transfer = await self.files.write(session, 3, output, before_send=block, chunk=chunk)
+        self.storage.event(receipt_id, prefix + "application-file-acknowledged", transfer)
+        self.phase("committing reviewed application")
+        await self.files.state(
+            session, "end-restore", before_send=before("dispatch-end-restore", {})
+        )
+        self.storage.event(receipt_id, prefix + "ack-end-restore", session["last_application_wire"])
+
     async def apply_reviewed(
         self,
         request,
@@ -1842,6 +2032,18 @@ class NativeApplications(
             self.plans.pop(request.token, None)
             raise ValueError(inline_shadow.TRANSFER_HOLD)
         inline_operation = INLINE_OPERATIONS.get(inline_kind)
+        recover_reply = (
+            (snapshot_restore and isinstance(request, RestoreApply))
+            or (
+                inline_kind == inline_monitor.KIND
+                and isinstance(request, inline_monitor.MonitorApply)
+            )
+            or (
+                inline_kind == inline_grouped.KIND
+                and isinstance(request, inline_grouped.GroupedApply)
+            )
+            or (inline_kind == grouped_valve.KIND and isinstance(request, grouped_valve.ValveApply))
+        ) and request.recover_missing_file_reply
         if (
             sum(
                 (
@@ -2199,23 +2401,7 @@ class NativeApplications(
                             else self.compile(files, options.new_instance, options.new_name)
                         )
                     )
-                    capacity_request = ReadPropertyRequest(
-                        objectIdentifier=(10, 3), propertyIdentifier=3380
-                    )
-                    capacity_reply = await self.files.exchange(
-                        session, capacity_request, ReadPropertyACK
-                    )
-                    if (
-                        capacity_reply.objectIdentifier != capacity_request.objectIdentifier
-                        or capacity_reply.propertyIdentifier != capacity_request.propertyIdentifier
-                        or capacity_reply.propertyArrayIndex is not None
-                    ):
-                        raise ValueError("Application capacity reply does not match its request.")
-                    capacity = int(capacity_reply.propertyValue.cast_out(Unsigned))
-                    if capacity <= 0 or len(output) > capacity:
-                        raise ValueError(
-                            "Compiled application exceeds the controller-reported application capacity."
-                        )
+                    await self.check_application_capacity(session, output)
                     if inline_operation:
                         if grouped_reads:
                             self.phase("checking grouped station and allocation before transfer")
@@ -2483,6 +2669,7 @@ class NativeApplications(
                                 request, "name_change_confirmed", False
                             ),
                             "application_transfer_confirmed": True,
+                            **({"recover_missing_file_reply": True} if recover_reply else {}),
                             **recovery,
                         }
                     )
@@ -2504,46 +2691,25 @@ class NativeApplications(
 
                         return dispatch
 
-                    self.phase("starting reviewed application restore")
-                    await self.files.state(
-                        session,
-                        "start-restore",
-                        password=self.credentials.get()["restore"],
-                        before_send=before("dispatch-start-restore", {}),
-                    )
-                    self.storage.event(
-                        receipt_id, "ack-start-restore", session["last_application_wire"]
-                    )
-                    self.phase("preparing controller application storage")
-                    self.storage.event(
-                        receipt_id,
-                        "restore-preparation-start",
-                        {"wait_seconds": RESTORE_PREPARATION_SECONDS},
-                    )
-                    await asyncio.sleep(RESTORE_PREPARATION_SECONDS)
-                    self.path._guard(session)
-                    self.storage.event(receipt_id, "restore-preparation-finished", {})
-                    self.phase("transferring reviewed application")
-
-                    def block(detail, packet):
-                        before("dispatch-application-block", detail)(packet)
-
-                    transfer = await self.files.write(
-                        session, 3, output, before_send=block, chunk=chunk
-                    )
-                    self.storage.event(receipt_id, "application-file-acknowledged", transfer)
-                    self.phase("committing reviewed application")
-                    await self.files.state(
-                        session, "end-restore", before_send=before("dispatch-end-restore", {})
-                    )
-                    self.storage.event(
-                        receipt_id, "ack-end-restore", session["last_application_wire"]
-                    )
+                    await self.dispatch_reviewed_image(session, receipt_id, output, chunk, before)
                     result.update(protocol_accepted=True, may_have_applied=True)
                     readiness = await self.wait_for_restore_readiness(session, intent)
                     result["restore_readiness"] = readiness
                     if readiness["ready"]:
-                        result.update(await self.verify(session, intent))
+                        extra = {}
+                        if recover_reply:
+                            active = self.storage.receipt(receipt_id)
+                            if (
+                                active["intent"] != intent
+                                or not active["pending"]
+                                or active["result"] is not None
+                                or not _confirmed_restore(active)
+                            ):
+                                raise ValueError(
+                                    "Confirm the transfer receipt before verification."
+                                )
+                            extra["recover_missing_file_reply"] = True
+                        result.update(await self.verify(session, intent, **extra))
                     else:
                         result["readback"] = readiness["observation"]
                         latest = next(
@@ -2577,11 +2743,27 @@ class NativeApplications(
             return {"intent": intent, "result": result, "pending": True, "events": []}
 
     async def reconcile(self, **arguments):
-        request = InstanceReconcile(**arguments)
+        request = NativeReadback(**arguments)
         receipt = self.storage.receipt(request.receipt_id)
         intent = receipt["intent"]
         options = DeviceDetailsRequest(**intent["target"], device=intent["identity"]["device"])
         async with self.operation(request.operation_id, "readback"):
+            extra = {}
+            if request.recover_missing_file_reply:
+                active = self.storage.receipt(request.receipt_id)
+                outcome = active["result"] or {}
+                if (
+                    active != receipt
+                    or not active["pending"]
+                    or outcome.get("protocol_accepted") is not True
+                    or outcome.get("receipt_id") != intent["id"]
+                    or outcome.get("intent_sha256") != intent["evidence_sha256"]
+                    or not _confirmed_restore(active)
+                ):
+                    raise ValueError("Select a pending application with a confirmed transfer.")
+                extra["recover_missing_file_reply"] = True
+                if request.max_extra_file_reads > 1:
+                    extra["max_extra_file_reads"] = request.max_extra_file_reads
             self.instances._endpoint(options, self.bacnet.require())
             if self.bacnet.config.get("local_address") != intent["connector_config"].get(
                 "local_address"
@@ -2590,11 +2772,14 @@ class NativeApplications(
             self.storage.require_capture_capacity()
             async with self.path._path(options) as session:
                 PropertyEvidence.pin(session, options.router)
-                result = await self.verify(session, intent)
+                result = await self.verify(session, intent, **extra)
             return self.storage.resolve(request.receipt_id, result)
 
 
 def native_application_router(service):
+    from . import native_elapsed_checkpoint as checkpoint
+    from . import native_failed_start_return as failed_start
+    from . import native_interrupted_restore as interrupted
     from .native_backup_integrity import (
         BackupIntegrityCheck,
         BackupStorageQuery,
@@ -2605,8 +2790,49 @@ def native_application_router(service):
         BackupLifecycleChange,
         NativeBackupLifecycle,
     )
+    from .native_monitor_return import ReturnApply, ReturnReview, apply_return, review_return
 
     router = APIRouter(prefix="/api/bacnet/controller/native-application")
+
+    @router.post("/inline-sequence/failed-start/review")
+    async def review_failed_start(body: failed_start.Review):
+        return await failed_start.review(service, body)
+
+    @router.post("/inline-sequence/failed-start/apply")
+    async def return_failed_start(body: failed_start.Apply):
+        return await failed_start.apply(service, body)
+
+    @router.post("/restore/interrupted/review")
+    async def review_interrupted_restore(body: interrupted.Review):
+        return await interrupted.review(service, body)
+
+    @router.post("/restore/interrupted/apply")
+    async def apply_interrupted_restore(body: interrupted.Apply):
+        return await interrupted.apply(service, body)
+
+    @router.post("/inline-monitor/return/review")
+    async def review_monitor_return(body: ReturnReview):
+        return await review_return(service, body)
+
+    @router.post("/inline-monitor/return/apply")
+    async def apply_monitor_return(body: ReturnApply):
+        return await apply_return(service, body)
+
+    @router.post("/installed/elapsed/review")
+    async def review_installed_elapsed(body: checkpoint.InstalledReview):
+        return await checkpoint.review(service, body)
+
+    @router.post("/installed/elapsed/apply")
+    async def apply_installed_elapsed(body: checkpoint.CheckpointApply):
+        return await checkpoint.apply(service, body, installed=True)
+
+    @router.post("/inline-monitor/return/elapsed/review")
+    async def review_elapsed_checkpoint(body: checkpoint.CheckpointReview):
+        return await checkpoint.review(service, body)
+
+    @router.post("/inline-monitor/return/elapsed/apply")
+    async def apply_elapsed_checkpoint(body: checkpoint.CheckpointApply):
+        return await checkpoint.apply(service, body)
 
     @router.post("/inline-heat/review")
     async def review_inline_heat(body: inline_heat.InlineReview):
@@ -2651,7 +2877,7 @@ def native_application_router(service):
         )
 
     @router.post("/capture")
-    async def capture(body: NativeCapture):
+    async def capture(body: NativeBackupCapture):
         return await service.capture(**body.model_dump())
 
     @router.post("/preview")
@@ -2999,7 +3225,7 @@ def native_application_router(service):
         return service.cancel(body.operation_id)
 
     @router.post("/readback")
-    async def readback(body: InstanceReconcile):
+    async def readback(body: NativeReadback):
         return await service.reconcile(**body.model_dump())
 
     @router.get("/receipts/{identifier}")

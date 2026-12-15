@@ -43,12 +43,14 @@ from bacpypes3.primitivedata import Boolean, CharacterString, ObjectIdentifier, 
 
 from .bacnet_exchange import confirmed_exchange
 from .file_access import file_lock, open_regular, regular_file, storage_profile, sync_directory
+from .hardware_survey import read_fields
 
 PROFILE = "bacnet-opaque-file/1"
 SCOPE = "Existing BACnet File object bytes only; not CAF conversion or a coherent native application backup."
 MAX_BYTES = 2 * 1024 * 1024
 MAX_FILES = 16
 MAX_OBJECTS = 512
+MAX_ARRAY_READ_OBJECTS = 85
 MAX_RECORDS = 4096
 MAX_PAGES = 8192
 MAX_CAPTURES = 32
@@ -167,7 +169,9 @@ class BacnetFiles:
         request.pduDestination = session["target"]
         app = session["app"]
         try:
-            reply = await asyncio.wait_for(confirmed_exchange(app, request), self.timeout)
+            reply = await asyncio.wait_for(
+                confirmed_exchange(app, request), session.get("file_request_timeout", self.timeout)
+            )
             self._guard(session)
             if isinstance(reply, ErrorRejectAbortNack):
                 raise ValueError("BACnet file service rejected: " + str(reply))
@@ -249,6 +253,42 @@ class BacnetFiles:
             files.append(identifier)
         return files
 
+    async def _large_object_list(self, session, device, count, maximum):
+        # Leave room for the response envelope and a two-byte index on each value.
+        page_size = max(1, min(20, (maximum - 32) // 16))
+        values = []
+        for first in range(1, count + 1, page_size):
+            indices = range(first, min(first + page_size, count + 1))
+            if page_size == 1 or session.get("single_file_directory_reads"):
+                values.extend(
+                    [
+                        await self._property(session, device, "object-list", ObjectIdentifier, i)
+                        for i in indices
+                    ]
+                )
+                continue
+            fields = [("object-list", i, ObjectIdentifier) for i in indices]
+            rows = await read_fields(self, session, device, fields)
+            for row in rows:
+                if "rpm_fallback_reason" in row:
+                    # read_fields already retried these exact indices individually.
+                    session["single_file_directory_reads"] = True
+                if "error" in row:
+                    if (
+                        "rpm_fallback_reason" in row
+                        or row["error"] != "services/optional-functionality-not-supported"
+                    ):
+                        raise ValueError(f"BACnet object-list index {row['index']}: {row['error']}")
+                    # Some peers accept ReadProperty but reject array elements in RPM.
+                    session["single_file_directory_reads"] = True
+                    value = await self._property(
+                        session, device, "object-list", ObjectIdentifier, row["index"]
+                    )
+                else:
+                    value = ObjectIdentifier(row["value"])
+                values.append(value)
+        return values
+
     async def _advertised_files(self, session, device, configuration_files, maximum):
         if configuration_files:
             return list(configuration_files), None, None
@@ -259,13 +299,16 @@ class BacnetFiles:
                 "profile. Use object inventory to identify File objects; no guessed selection is made."
             )
         local_maximum = int(session["app"].device_object.maxApduLengthAccepted)
-        array_limit = min(85, max(0, (min(local_maximum, maximum) - 32) // 5))
+        maximum = min(local_maximum, maximum)
+        array_limit = min(MAX_ARRAY_READ_OBJECTS, max(0, (maximum - 32) // 5))
         if count <= array_limit:
             values = list(
                 await self._property(session, device, "object-list", ArrayOf(ObjectIdentifier))
             )
             if len(values) != count:
                 raise ValueError("Device object-list array length differs from its original count.")
+        elif count > MAX_ARRAY_READ_OBJECTS:
+            values = await self._large_object_list(session, device, count, maximum)
         else:
             values = [
                 await self._property(session, device, "object-list", ObjectIdentifier, index)
@@ -417,7 +460,19 @@ class BacnetFiles:
         except (DecodingError, InvalidTag, TypeError, AttributeError) as exc:
             raise ValueError("Malformed BACnet configuration-file metadata.") from exc
 
-    async def read_raw_file(self, inspection_id, object_id, metadata_sha256, *, lock_held=False):
+    async def read_raw_file(
+        self,
+        inspection_id,
+        object_id,
+        metadata_sha256,
+        *,
+        lock_held=False,
+        extended_file_read=False,
+    ):
+        if type(extended_file_read) is not bool or (extended_file_read and not lock_held):
+            raise ValueError(
+                "Extended reads require a selected application and its interface lock."
+            )
         inspection_id, object_id = _identifier(inspection_id), _oid(object_id, 10)
         with self._memory_lock:
             original = self._inspections.get(inspection_id)
@@ -433,10 +488,20 @@ class BacnetFiles:
             raise ValueError("File metadata guard does not match a readable inspected File object.")
         data, boundaries, pages = bytearray(), [], 0
         started = datetime.now(UTC).isoformat()
+        limits = {"operation_seconds": 360, "request_seconds": 6} if extended_file_read else None
+        phase = "opening metadata"
         try:
-            async with asyncio.timeout(self.operation_timeout):
+            async with asyncio.timeout(
+                limits["operation_seconds"] if limits else self.operation_timeout
+            ):
                 async with nullcontext() if lock_held else self.bacnet.lock:
                     session = self._session(inspected["target"]["address"])
+                    if limits:
+                        if not self.bacnet.lock.locked():
+                            raise ValueError(
+                                "The application read must hold the selected interface."
+                            )
+                        session["file_request_timeout"] = limits["request_seconds"]
                     if (
                         session["app"] is not inspected_app
                         or session["config"] != inspected["connector_config"]
@@ -483,6 +548,7 @@ class BacnetFiles:
                         raise ValueError(
                             "Known APDU capacities cannot fit a bounded file response."
                         )
+                    phase = "file data"
                     while pages < MAX_PAGES:
                         stream = expected["file_access_method"] == "stream-access"
                         start = len(data) if stream else len(boundaries)
@@ -574,6 +640,7 @@ class BacnetFiles:
                         raise ValueError(
                             "AtomicReadFile page limit reached; incomplete bytes were not saved."
                         )
+                    phase = "closing metadata"
                     await verify()
                     self._guard(session)
                     report = {
@@ -602,12 +669,14 @@ class BacnetFiles:
                         "access_method": expected["file_access_method"],
                         "record_boundaries": boundaries,
                         "pages": pages,
+                        **({"file_read_limits": limits} if limits else {}),
                         "native_caf": False,
                         "consistency": "Metadata stable before/after; no backup session started, not an atomic snapshot.",
                     }
         except TimeoutError as exc:
             raise ValueError(
-                f"BACnet file read timed out after {len(data)} bytes; no complete capture was saved."
+                f"BACnet file read timed out after {len(data)} bytes during {phase}. "
+                "No complete capture was saved."
             ) from exc
         except (DecodingError, InvalidTag, TypeError, AttributeError) as exc:
             raise ValueError(

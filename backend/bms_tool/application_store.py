@@ -270,6 +270,40 @@ class ApplicationStore:
                 "SELECT pending FROM application_transfers WHERE id=?", (receipt_id,)
             ).fetchone():
                 raise ValueError("Native transfer has no durable intent.")
+            if stage in {
+                "monitor-return-intent",
+                "interrupted-recovery-intent",
+                "interrupted-trial-return-intent",
+                "failed-start-return-intent",
+                "elapsed-checkpoint-intent",
+            }:
+                # Reserve one attempt on the existing pending receipt. Do not
+                # release its station lock or replace the original result.
+                pending = db.execute(
+                    "SELECT id FROM application_transfers WHERE pending=1"
+                ).fetchall()
+                tip = None
+                for (raw_event,) in db.execute(
+                    "SELECT body FROM application_transfer_events WHERE receipt_id=? ORDER BY sequence",
+                    (receipt_id,),
+                ):
+                    tip = checked(raw_event)
+                    if tip["stage"] == stage:
+                        raise ValueError("This receipt already has an original return attempt.")
+                previous = (
+                    "dispatch-application-block"
+                    if stage in {"interrupted-recovery-intent", "interrupted-trial-return-intent"}
+                    else "readback"
+                )
+                if (
+                    len(pending) != 1
+                    or pending[0][0] != receipt_id
+                    or not tip
+                    or tip["stage"] != previous
+                    or tip["receipt_id"] != receipt_id
+                    or seal(tip) != detail.get("last_event_sha256")
+                ):
+                    raise ValueError("The unresolved receipt changed before the return.")
             db.execute(
                 "INSERT INTO application_transfer_events(receipt_id,body) VALUES(?,?)",
                 (receipt_id, raw),

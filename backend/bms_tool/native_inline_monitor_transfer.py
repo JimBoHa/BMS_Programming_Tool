@@ -78,6 +78,7 @@ class MonitorApply(StrictModel):
     monitor_confirmed: StrictBool
     fan_history_confirmed: StrictBool = False
     application_transfer_confirmed: StrictBool
+    recover_missing_file_reply: StrictBool = False
 
 
 def allocation_scope():

@@ -62,6 +62,7 @@ class ValveApply(StrictModel):
     review_sha256: restore.Hash
     valve_connection_confirmed: StrictBool
     application_transfer_confirmed: StrictBool
+    recover_missing_file_reply: StrictBool = False
 
 
 def receipt_fields(options):

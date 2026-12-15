@@ -69,6 +69,14 @@ can apply early taper or low gain to a verified standard inline drawing.
 It preserves
 the existing connections and both limits. A separate confirmation, an idle
 valve check and a fresh recoverable backup are required for this transfer.
+[Backup identity checks](docs/native-application-transfer.md#final-identity-check-after-backup)
+can recover individual unanswered properties after backup mode has ended.
+The capture retains the missed reads and requires a full identity match.
+
+[Grouped post-transfer verification](docs/native-inline-monitor.md#recovering-a-verification-read)
+can repeat one unanswered file read after the controller acknowledges
+the image and ends the restore. The backup still needs to match the
+reviewed application.
 
 [Grouped transfer checks](docs/native-inline-monitor.md#recovering-a-preflight-read)
 can repeat an unanswered station or priority read before a download.
@@ -132,6 +140,38 @@ The [inline sampling check](docs/native-inline-monitor.md#measuring-time-on-the-
 now distinguishes station verification timeouts from gaps in the measurements.
 Controller-time reads bound the wait for the selected station's identity
 at both ends of each observation.
+The [recovered restore check](docs/native-application-transfer.md#verify-an-elapsed-time-after-an-interrupted-restore)
+lets an operator verify a single unsaved elapsed counter after a successful
+recovery. It requires a complete restart record and two independent
+post-recovery captures before the installed timer workflow can save the
+existing value once. The original interruption remains in the receipt.
+
+[Saving an existing elapsed time](docs/native-application-transfer.md#save-the-existing-elapsed-time-on-the-installed-program)
+supports both the FX-PCV1630-0 and MS-VMA1630-0 on 6.2.2.6 by default.
+For an acknowledged installation on 6.2.0.1054, the client can select
+that exact firmware in the installed review. This option is covered by
+isolated protocol tests. The returned-clock procedure stays on 6.2.2.6. Repeated
+matching captures, inactive state and an unchanged command history are
+required before saving the existing seconds on either model.
+An [inactive priority check](docs/native-application-transfer.md#verify-an-existing-inactive-priority-during-an-elapsed-time-review)
+can also verify that an existing inactive command remains in slot 16
+throughout the operation. The default still requires an empty array.
+[Elapsed-counter inspection](docs/native-application-transfer.md#brief-interruptions-during-the-counter-check)
+can repeat an unanswered property read during verification and record the
+interruption without repeating a backup or clearing a storage discrepancy.
+An installed counter review can also request bounded recovery for its
+preflight property reads. The plan and dispatch event record the attempts.
+The same limits apply when the operator also verifies an existing
+inactive command at priority 16 on either supported controller.
+The [file exchange deadline](docs/native-application-transfer.md#file-exchange-deadline)
+accounts for synchronous pre-dispatch verification and recording so a
+local delay cannot consume the controller's response window.
+The application service also aligns the BACnet and host reply timers for
+each reviewed File 3 block. It waits up to 15 seconds for a matching reply
+and keeps the single-dispatch rule and existing recovery checks.
+During [pending readback](docs/native-backup-failures.md#recover-one-lost-verification-read),
+an operator can allow up to three extra reads for separate missing file blocks.
+The existing one-read allowance remains the default when recovery is enabled.
 
 GitHub is the authoritative implementation baseline, including its newer field
 work and controller-centered interface. Future work starts from current `main`,
@@ -247,6 +287,10 @@ include other native edit families or restore field reviews.
 
 ## Existing capabilities to preserve and credit
 
+The [application File reader](docs/bacnet-files.md#service-contract) offers
+an optional longer read window for one selected File on a slow route.
+The existing identity, metadata and completeness checks still apply.
+
 [IP route-change qualification](docs/ip-route-change-qualification.md) now
 exercises the genuine guided workflow against two authored routed controllers
 with the same Device instance. It preserves the bind and verifies each selected
@@ -332,7 +376,9 @@ bits in a local drawing and its saved parameters. Open the comparison under
 Program → Native backup defaults or run it locally from the command line.
 Physical response, active commands and transfer checks require separate evidence.
 [Backup failure diagnostics](docs/native-backup-failures.md) retain both a failed
-File read and unconfirmed cleanup without retrying either operation.
+File read and unconfirmed cleanup. Standalone captures can opt into bounded
+recovery of unanswered metadata reads and one file block. State commands
+are always sent at most once.
 [Legacy actuator state verification](docs/native-legacy-actuator-state.md)
 separates one version-scoped changing saved counter from fixed configuration and
 shows both values in existing receipts. Exact application bytes and all other
@@ -507,6 +553,43 @@ elapsed time does not answer the question or authorize a dependent field write.
 Bluetooth physical acceptance remains deferred until the adapter is available.
 
 ## Johnson Controls FX and Metasys: configure first
+
+The [failed inline transfer return](docs/native-application-transfer.md#return-a-failed-inline-trial-to-its-original-program)
+uses the pending operation’s pre-transfer image for two failure cases.
+Verify the exact interrupted prefix or the complete acknowledged program
+on a station that failed to start. Both require a fresh review and a
+separate recovered-original result after startup. A larger original needs
+a matching application capacity read during review and before transfer.
+
+The [interrupted restore workflow](docs/native-application-transfer.md#recover-an-interrupted-retained-application)
+permits a single reviewed restart of a retained application transfer from
+byte zero after an interrupted File 3 write. It requires Download Required,
+the original identity, intact backups, an exact live prefix and the original
+unresolved receipt. Verify the application and incoming commands separately.
+
+The [elapsed time recovery check](docs/native-application-transfer.md#save-the-existing-elapsed-time-after-a-clock-return)
+adds a service operation for one pending original return on FX-PCV1630-0
+6.2.2.6. Acceptance requires an unchanged inactive binary point, matching
+original and live elapsed seconds, and a new backup showing exactly the saved
+counter update. Keep other releases and general elapsed editing separate.
+The [installed counter check](docs/native-application-transfer.md#save-the-existing-elapsed-time-on-the-installed-program)
+also covers an acknowledged inline program or retained application on that
+profile. A second capture, a verified pre-transfer saved value and exact
+same-value confirmation can preserve the new installation without a restart.
+The installed counter review can opt into one replacement read per backup
+for a lost file reply. A saved-value change still invalidates that review.
+It can separately allow a longer response time for identity reads of the
+selected Device. Other stations and subsequent operations retain their defaults.
+The [flow offset check](docs/native-application-transfer.md#flow-offset-check)
+can distinguish a new controller-calculated airflow offset from an
+unexpected change during elapsed counter verification. It requires an
+independent live match and preserves the original byte checks.
+
+The [verification backup](docs/native-backup-failures.md#recover-one-lost-verification-read)
+on a reviewed inline monitor or original application return can request
+one lost file block again after the controller acknowledges the transfer
+and passes readiness checks. The option defaults to off and applies to
+one verification only. A pending result still requires receipt review.
 
 The native editing prerequisite integration combines the supported local Real-default
 file-copy editor (`FMT-SIGNAL-DEFAULT-COPY-001`) with explicit backup/readback

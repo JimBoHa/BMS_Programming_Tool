@@ -41,6 +41,310 @@ unresolved durable receipt. Use **Read back application and instance**; do not
 resend the operation or assume an automatic rollback. The app retains the
 original bytes and transfer evidence across restarts.
 
+### Return a failed inline trial to its original program
+
+The recovery service uses the backup taken immediately before that trial.
+It cannot load an operator-selected file. The original transfer remains in
+the history and the receipt stays locked until the readback is conclusive.
+Use the exact same station and connection. Review current site conditions
+and the priority arrays that may need to be restored after a restart.
+
+| Failure seen | Required evidence |
+| --- | --- |
+| Trial interrupted during a File 3 write | The journal must end at the interrupted block. The station must retain its identity, have exited download mode and report Download Required. The entire live file must be an exact nonempty prefix at a possible dispatch boundary. |
+| Trial acknowledged but unable to start | First read back the pending receipt. It must identify a complete acknowledged application image, a specific restore time and the original backup. The same controller model, firmware, route and vendor must still report No Application and Download Required. |
+
+A smaller trial can replace a larger original. The length of the trial
+or its remaining file establishes only a lower bound on available storage.
+When the retained export exceeds that bound, the service reads application
+capacity from File 3. The review records `capacity_check.prior_bound` and
+`capacity_check.reported_bytes` in bytes. Verify that the reported capacity
+covers the full export. Apply repeats the capacity and identity checks.
+The return stops before any restore command if the reply is missing,
+changes or reports too little space. Returns within the proven bound
+keep their existing checks and require no extra capacity request.
+
+1. Under `/api/bacnet/controller/native-application/inline-sequence/failed-start`,
+   POST the target, `receipt_id` and a new `operation_id` to `/review`.
+   Compare the identity, failed image digest, length of data checked and
+   the original payload against the original transfer record. Resolve
+   any unrelated network activity first.
+2. To return the original, POST the unused review `token`, `review_sha256`,
+   a fresh `operation_id`, `original_return_confirmed` and
+   `application_transfer_confirmed` to `/apply`. Both flags must be true.
+   The service repeats the live byte comparison, reserves one attempt and
+   uses a new restore from byte zero. The controller will restart.
+3. Confirm the latest readback is `recovered_original` and `operational`
+   with matching application and stored settings. The proposed changes
+   remain unverified. Confirm the original command owners, point values and
+   physical response separately. A second interruption requires investigation
+   and readback. This workflow will not dispatch again.
+
+An empty archive, wrong firmware, ambiguous identity, unknown source,
+partial commit or change since review cannot authorize this operation.
+Existing restrictions on trial transfers and activation still apply.
+
+### Recover an interrupted retained application
+
+If a historical restore stops during a File 3 write, retain the pending
+receipt. Check the controller status first. Download In Progress indicates
+an active restore. Wait for it to end. For an operational controller use
+ordinary readback. Never commit an incomplete application.
+
+This service workflow covers Download Required with the original identity
+and a nonempty, incomplete File 3. The receipt must end at a dispatched
+application block. The last block might have arrived even when its reply
+was lost. Both permitted lengths require an exact match to every live byte.
+
+1. Under `/api/bacnet/controller/native-application/restore/interrupted`,
+   POST the original target, `receipt_id` and a new `operation_id` to
+   `/review`. Compare the returned identity, route, source ID, backup ID,
+   prefix length and digest, full payload length and digest. The service
+   reconstructs the historical application and compares it to the retained
+   dispatch file. Keep the original backups and journal available.
+2. Confirm the interruption window and any incoming commands that may need
+   attention after a restart. Within five minutes POST the unused `token`,
+   `review_sha256`, new `operation_id`, `identical_restart_confirmed` and
+   `application_transfer_confirmed` to `/apply`. Both confirmations must be
+   true. The service rechecks live evidence, reserves one attempt on the
+   same locked receipt, then sends the identical application from byte zero.
+3. Inspect the receipt events and `latest_readback`. The original result
+   stays unknown. Confirm a verified readback, operational state and fresh
+   verification backup. Compare incoming priorities and independent field
+   behavior with the pre-transfer record. A missing acknowledgment leaves
+   the operation pending for reconciliation. Never replay a failed recovery.
+
+This path accepts no replacement file, firmware, arbitrary address change,
+empty application or automatic retries. Installations and edited-program
+trials need their own evidence and recovery workflows.
+
+### When a saved elapsed-time counter goes backwards
+
+During an inline trial or a retained-image restore, a lower saved elapsed time
+can leave the transfer pending even when the controller runs the exact reviewed
+application. For a uniquely identified binary object, the receipt's
+`counter_readback` compares the application, saved storage and live BACnet
+Elapsed Active Time in seconds. The service checks the controller identity and
+operational state around two point reads. Both reads must agree and pass the
+object identifier, name, service and reliability checks. A changing counter or
+failed check yields `unconfirmed`.
+
+#### Brief interruptions during the counter check
+
+During post-transfer verification the tool allows four seconds for each
+standard identity property in the counter check. It can repeat a timed-out
+identity read or a confirmed, unanswered status or counter property read
+once. Two extra reads cover the entire check. The receipt keeps the missed
+properties, times and recovery results under `elapsed_read_recovery`, separate
+from the measured values in `counter_readback`.
+
+A rejection, invalid response, changed route or conflicting reading stops
+the check. The retry never starts a second backup or writes an object. The
+original storage discrepancy still requires verification. Recovery reviews
+and counter writes have their own unchanged checks.
+
+An exact live match can also support an independent clock observation on a
+diagnostic application. It does not certify the saved counter, clear the
+pending receipt, or show that the airflow calculation works. Use **Read back
+application** to check the same receipt again after storage has updated. This
+check never resets a counter or repeats a download.
+
+### Return a diagnostic clock to its original application
+
+For a basic proportional clock trial on a supported 1630 running 6.2.2.6,
+an operator can request a narrowly scoped return while the elapsed counter
+remains unresolved. First use **Read back application**. The latest readback
+must show the exact running trial, a clock that advances and a zero saved
+counter whose two live readings agree with both applications. Any coordinated
+network commands must be present again. A different input priority, missing
+identity, changed saved data, stalled clock or second pending station blocks
+the return.
+
+1. Submit the original route and receipt ID to
+   `POST /api/bacnet/controller/native-application/inline-monitor/return/review`.
+   The only source is the receipt's own verified pre-transfer backup.
+   Check the application digest, live operating values, calculated parameters,
+   incoming commands and the counter discrepancy in the review. Check the
+   serving equipment and command owners independently.
+2. Return once with the unused token and review digest at
+   `POST /api/bacnet/controller/native-application/inline-monitor/return/apply`.
+   Confirm the original return, unresolved counter and application transfer.
+   This operation takes a new backup and can interrupt control. The journal
+   reserves its one attempt before any restore request. A failure or lost
+   acknowledgement requires readback. Never replay the operation.
+3. Verify the application and inputs after restart. A `returned_image` with
+   an unresolved counter keeps the original receipt pending. Only the normal
+   verification path can establish `recovered_original`. Check incoming priorities
+   separately with their owners. A matching local fallback does not prove the
+   supervisor reissued a command. The return never writes point values.
+
+This recovery is available through the local service API. The original receipt,
+including the unsuccessful verification, stays available for inspection. The
+operation accepts no replacement file, target, point value or arbitrary edit.
+
+### Save the existing elapsed time after a clock return
+
+This local service operation covers FX-PCV1630-0 and MS-VMA1630-0 running 6.2.2.6 after
+one acknowledged original return. Use ordinary readback first. Two distinct
+captures must show the original application running with one saved elapsed
+counter at zero. The actual elapsed seconds must still equal the positive
+value in both the original application and its original saved parameters.
+The [FX-PC conformance statement, Table 12](https://s3.us-east-2.amazonaws.com/buildingcontrolsgroup.media/downloads_1/12011658.PDF#page=19)
+lists Elapsed Active Time as writable. Storage behavior still needs verification
+on each device.
+
+1. Under `/api/bacnet/controller/native-application/inline-monitor/return/elapsed`,
+   POST the route, receipt ID and operation ID to `/review`. Check the counter
+   identity, seconds, state count, timestamps and new backup. Verify there is
+   no conflicting work. The point must be healthy, inactive and uncommanded.
+2. POST the unused token, review digest, new operation ID and
+   `same_elapsed_seconds_confirmed: true` to `/apply` only to save those same
+   seconds. The service repeats the checks, takes another backup and records
+   its single attempt before transmission. It accepts no object or value
+   argument. It never writes Present Value, requests a reset or transfers an
+   application.
+3. Inspect the acknowledgement and verification separately. The service checks
+   the running counter, state history and new files. Of the original bytes,
+   only the four saved seconds bytes and their checksum may change. The
+   [flow offset check](#flow-offset-check) covers an entry the controller
+   adds during verification. A missing response, rejection or storage
+   discrepancy calls for readback and investigation. Never repeat the write.
+   Retain the pre-transfer backup and receipt even if the counter later matches.
+
+### Verify an elapsed time after an interrupted restore
+
+Use this option only after [recovering a retained application](#recover-an-interrupted-retained-application)
+and receiving confirmation of the complete file and the end of the restore.
+Keep the original interrupted result in the receipt. A new readback must
+confirm the same running program and the same single unsaved timer as the
+first verification after recovery.
+
+Follow the [installed program procedure](#save-the-existing-elapsed-time-on-the-installed-program)
+below with `verify_recovered_restore=true` and the exact firmware. The
+review checks the recorded prefix against the retained image, the recovery
+confirmation, every block starting at byte zero, both state acknowledgements
+and the operational restart. Review and apply each require the same receipt,
+an inactive point and unchanged saved data. The plan and dispatch record
+show the recovery option.
+
+If a required acknowledgement is missing or another action intervened, keep
+the receipt pending for investigation. Never repeat a transfer or a timer
+write to obtain a missing acknowledgement. After an uncertain timer write,
+read back the saved data separately. The original result remains available
+even when a later verification succeeds.
+
+### Save the existing elapsed time on the installed program
+
+For an FX-PCV1630-0 or MS-VMA1630-0 running 6.2.2.6 or 6.2.0.1054, check whether the
+controller returns the exact new application and the original positive
+elapsed seconds while its saved counter reads zero.
+The application receipt stays pending. The following workflow applies only
+to an acknowledged inline installation or retained application restore.
+
+1. Read the pending receipt back. Compare independent captures against the
+   same receipt and reconstructed application. Confirm a single affected
+   elapsed-time property, the same positive pre-transfer saved value and an
+   inactive, healthy binary value. Check its priority array before review.
+   A returned original uses the
+   separate clock-return procedure above.
+2. POST the same target, receipt ID and new operation ID to
+   `/api/bacnet/controller/native-application/installed/elapsed/review`.
+   Set `expected_firmware` to the exact version on the receipt. Omitting
+   it selects `6.2.2.6`. A controller on `6.2.0.1054` requires that explicit
+   selection. The additional version has isolated protocol test coverage.
+   The returned-clock procedure above still requires `6.2.2.6`.
+   Check that `image` is `installed` and the reviewed firmware agrees with
+   the device identity. Confirm the exact point, seconds and
+   history in the preview. A changed command or reset invalidates it.
+   If the route occasionally loses a file reply, optionally include
+   `recover_missing_file_reply=true` in this review. It permits one extra
+   read of the same file and offset per backup during review, preflight
+   and final verification. Check `file_read_recovery` in the review, the
+   checkpoint event and the final readback. A second loss, a negative
+   reply or a changed image still stops verification. The service never
+   repeats a state command or elapsed-time write. If a backup ends
+   without confirmation, check the controller status before continuing.
+   For slow routes, `slow_identity_reads=true` allows four seconds for each
+   standard Device identity property on this station during the review and
+   its matching confirmation. The plan reports `identity_read_seconds`.
+   A longer configured wait stays in force. The option issues no retries
+   and leaves the overall operation limit and write timeouts unchanged.
+   Set `recover_missing_counter_reply=true` on the installed review to repeat
+   an unanswered identity or counter property once. Review and confirmation
+   each allow two extra property reads shared by their checks before and
+   after the backup. Inspect `counter_read_recovery.attempts` in the plan
+   and dispatch event for the property and outcome. Rejections, uncertain
+   routes and changed health or history still stop the checkpoint. This
+   option leaves the file-read allowance and the single write unchanged.
+3. POST the one-use token, review digest and a new operation ID to
+   `/api/bacnet/controller/native-application/installed/elapsed/apply` with
+   `same_elapsed_seconds_confirmed=true`. The service checks the full backup
+   again and reserves one write on the original receipt.
+4. Check the fresh files, history and operational status. Of the original
+   bytes, only the four elapsed-time bytes and their checksum may change. A verified result
+   preserves the installed application and the original receipt history.
+   An inconclusive result requires readback. Do not repeat the write.
+
+#### File exchange deadline
+
+Before sending a command, the tool checks the reviewed application and
+records the intended operation. Large applications can take several seconds
+to check. The file exchange watchdog excludes only the time spent in that
+synchronous callback. The time spent preparing the connection still counts.
+The controller response timer starts at dispatch. The overall operation
+deadline and the single-attempt rule stay in effect.
+
+For a reviewed File 3 stream write, BMS Studio waits up to 15 seconds for
+the matching acknowledgment of each block. Only that transaction uses
+the longer timeout. A prompt reply allows the next block immediately.
+Both the BACnet transaction timer and the service use the same interval.
+The destination, invoke ID, service, file offset and packet checks still
+have to match. A late reply for another block cannot confirm this one.
+The tool never repeats an unanswered write. If a historical return stops
+partway through, follow [the interrupted return procedure](#recover-an-interrupted-retained-application).
+
+If an acknowledgment is missing, verify the original receipt and read back
+the controller. An absent acknowledgment cannot tell you whether the write
+took effect.
+
+### Verify an existing inactive priority during an elapsed-time review
+
+Both elapsed-time reviews normally require all 16 priority slots to be
+empty. When the only entry is an existing Enumerated zero in slot 16,
+confirm the point is inactive and that the entry should stay in place.
+Set `verify_inactive_priority_16=true` in the review only. This option
+requires that exact entry. It rejects an empty array, additional entries,
+a different value or data type, and an active binary point.
+
+Look for `history.inactive_priority_16` with type `enumerated` and value
+`0`. The service checks the same priority state before and after each
+backup and after the elapsed-time write. A change before dispatch stops
+the operation. A change after dispatch keeps the receipt pending for
+inspection. The only write remains the existing elapsed seconds. The
+tool never releases, issues or restores a priority command in this workflow.
+
+On an installed application, you can combine this check with
+`recover_missing_counter_reply=true` on either supported model. If the
+first reply is missing, the next reply still has to confirm the reviewed
+state. A transition to active or a change to the priority array stops
+the operation. The confirmation shares its two extra property reads
+across the checks on both sides of the backup.
+### Flow offset check
+
+While the tool verifies a saved elapsed counter, a controller can store
+its calculated airflow zero offset for the first time. In either counter
+workflow BMS Studio can accept one new Flow Primitive **Autocalibrate
+Offset** entry. This is a readback check. It sends no calibration command.
+
+The application and existing directory must match byte for byte. The
+added selector must resolve to the original class 570 flow object and
+property 3506. Its new four-byte Real and checksum must follow the
+existing values. The saved offset must agree with an independent live
+read of that object in the same verification. Inspect `runtime_calibration`
+for the live reading. If the value differs, a read is incomplete or
+another setting changed, retain the captures for review. Never repeat a
+counter write on the strength of a missing acknowledgement.
+
 ## Backup and verification effects
 
 **Read application backup** and **Read back application and instance/name** use
@@ -50,6 +354,19 @@ checks the transferred application and saved parameters through this same
 service. It does not start restore or send application File writes. **Apply** is
 the separate reviewed application-transfer operation and includes its own fresh
 backup and verification phases.
+
+### Final identity check after backup
+
+After the controller acknowledges the end of backup mode, the tool confirms
+the device identity against the opening check. It allows up to four seconds
+for an individual standard identity read. A timeout can trigger up to two
+extra reads of the same property, with at most four extra reads for the group.
+The capture records those interruptions in `closing_identity_misses`. The
+verification result includes them when the capture follows a transfer.
+
+The controller must still answer all six identity fields. An unexpected
+response or an identity change fails verification. Recovery never sends a
+second backup request or repeats a file transfer.
 
 The interface explains backup-mode transitions beside these actions. New status,
 review, capture and verification data include `backup_effects`, profile
@@ -168,10 +485,11 @@ checks review expiry before any restore request.
 
 The default operation deadline is 1,800 seconds to cover the fresh backup,
 application transfer and verified readback across slower routed trunks. A backup
-can require hundreds of confirmed chunks even for a modest application. Each
-individual File request still has its four-second deadline and one dispatch;
-lost acknowledgements do not acquire automatic retries. The current operation,
-review and per-request limits are exposed by the native status endpoint. API
+can require hundreds of confirmed chunks even for a modest application.
+The native status endpoint reports the normal request limit of four seconds
+in `limits.request_seconds` and the reviewed application block limit of
+15 seconds in `limits.application_block_reply_seconds`. The operation and
+review deadlines remain independent of the per-request limits. API
 clients must allow their HTTP request to remain open for the operation deadline.
 An expired review still stops before restore, and any uncertain dispatched
 transfer retains its receipt and requires readback rather than another apply.

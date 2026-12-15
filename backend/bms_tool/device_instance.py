@@ -270,7 +270,7 @@ class DeviceInstances:
         self.timeout, self.operation_timeout = timeout, operation_timeout
         self.routed, self.ip = RoutedDiscovery(bacnet, store), IpDiscovery(bacnet, store)
         self.journal = InstanceJournal(store)
-        self.activity_guard = activity_guard or (lambda: None)
+        self.activity_guard = activity_guard or (lambda **kwargs: None)
         self._plans, self._cancelled = OrderedDict(), OrderedDict()
         self._active = None
 
@@ -302,10 +302,13 @@ class DeviceInstances:
             ],
         }
 
-    def _available(self, target):
+    def _available(self, target, *, returning_monitor=None):
         if self.bacnet.commands:
             raise ValueError("Release owned point commands before device-instance commissioning.")
-        self.activity_guard()
+        if returning_monitor is None:
+            self.activity_guard()
+        else:
+            self.activity_guard(returning_monitor=returning_monitor)
         key = station_key(target)
         for entry in self.journal.entries():
             if self.pending(entry) and station_key(entry["attempt"]["target"]) == key:
