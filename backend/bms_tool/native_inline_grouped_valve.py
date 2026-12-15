@@ -359,6 +359,15 @@ def compile_valve(native, options, identity, files, *, history=None):
         **summary,
         **response_for(graph).fields(),
         **(
+            {
+                "occupancy_history_object": base["fan_history"]["measurement"]["points"][
+                    "temporary_occupancy"
+                ]["object"]
+            }
+            if measured_pair and previous.include_occupancy
+            else {}
+        ),
+        **(
             {"measured_observation_sha256": base["fan_history"]["evidence_sha256"]}
             if measured_pair
             else {}
@@ -525,7 +534,9 @@ async def review(native, options):
                 if options.previous_valve is not None
                 else (
                     (
-                        "Confirm the measured fan totals and verify them after restart. "
+                        "Verify both fan and temporary occupancy totals after restart. "
+                        if graph.get("occupancy_history_object")
+                        else "Confirm the measured fan totals and verify them after restart. "
                         if use_history
                         else ""
                     )

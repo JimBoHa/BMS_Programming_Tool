@@ -16,10 +16,17 @@ from .test_native_parallel_cycle_copy import advance
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("again", [False, True])
-async def test_confirmed_valve_keeps_fan_measurements_and_returns(native_link, monkeypatch, again):
+@pytest.mark.parametrize("again, with_occupancy", [(False, False), (True, False), (False, True)])
+async def test_confirmed_valve_keeps_fan_measurements_and_returns(
+    native_link, monkeypatch, again, with_occupancy
+):
     peer, _, _, service, target = native_link
-    source, initial, _, values = await grouped.selected(native_link, monkeypatch)
+    if with_occupancy:
+        from .test_native_parallel_occupancy_history import exercise
+
+        source, initial, _, values = await exercise(native_link, monkeypatch)
+    else:
+        source, initial, _, values = await grouped.selected(native_link, monkeypatch)
     before = dict(peer.files)
     result = await grouped.install(service, initial, True)
     assert result["result"]["status"] == "verified"
@@ -74,6 +81,11 @@ async def test_confirmed_valve_keeps_fan_measurements_and_returns(native_link, m
             expected = paired.copies.carry(expected, new["points"])
         plan = await valve.review(service, opts)
         assert plan["payload_sha256"] == sha(expected)
+        if with_occupancy:
+            assert plan["compilation"]["occupancy_history_object"] == "binary-value,974"
+            assert plan["compilation"]["fan_history"]["measurement"]["points"][totals.OCCUPANCY][
+                "live"
+            ] == {"changes": 8, "seconds": 311}
         assert len(plan["compilation"]["connections"]) == 1
         assert plan["compilation"]["identifier_counts"]["added"] == 0
         peer.decode_image(expected)
@@ -101,7 +113,10 @@ async def test_confirmed_valve_keeps_fan_measurements_and_returns(native_link, m
     recent = await totals.review(
         service,
         totals.FanTotalsReview(
-            **target, **request, operation_id="new-cycle-before-historical-return"
+            **target,
+            **request,
+            operation_id="new-cycle-before-historical-return",
+            include_occupancy=with_occupancy,
         ),
     )
     recovery = paired.copies.carry(grouped.tools.restore.merged(before)[0], recent["points"])

@@ -1,7 +1,7 @@
 """Read a parallel fan's live runtime counters against one exact retained application."""
 
-from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
-from pydantic import Field
+from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, ObjectIdentifier, Unsigned
+from pydantic import Field, StrictBool
 
 from . import native_preflight_reads as preflight
 from .application_store import utc
@@ -16,15 +16,21 @@ from .property_evidence import PropertyEvidence
 PROFILE = "native-parallel-fan-totals/1"
 FIELDS = {"changes": 15, "seconds": 33}
 POINTS = {"fan_command": 239, "fan_status": 242}
+OCCUPANCY = "temporary_occupancy"
 
 
 class FanTotalsReview(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     capture_id: Identifier
     snapshot_sha256: Hash
+    include_occupancy: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
-def retained(files, identity):
+def classes(include_occupancy):
+    return {**POINTS, OCCUPANCY: 168} if include_occupancy else POINTS
+
+
+def retained(files, identity, *, include_occupancy=False):
     _, app, *_ = merged(files)
     summary = app.summary()
     if (
@@ -40,7 +46,20 @@ def retained(files, identity):
     physical, _ = topology(app, graph)
     counters = current_guard(files)[1]
     points, saved = {}, {}
-    for name, cid in POINTS.items():
+    if include_occupancy:
+        zone = single(
+            (
+                r
+                for r in app.records
+                if r["class_id"] == 168 and app.reader.scalar(r, 2390) == "ZN-TOCC"
+            ),
+            "Expected one assigned temporary occupancy point.",
+        )
+        physical = {**physical, OCCUPANCY: zone}
+        selector = app.reader.scalar(zone, 75)
+        if not isinstance(selector, str) or not selector.startswith("binary-value,"):
+            raise ValueError("Expected a binary temporary occupancy point.")
+    for name, cid in classes(include_occupancy).items():
         points[name] = app.reader.scalar(physical[name], 75)
         instance = int(ObjectIdentifier(points[name])[1])
         saved[name] = {}
@@ -71,6 +90,14 @@ def compare(points, saved, samples):
         command["changes"] == proof["changes"] > 0
         and command["changes"] % 2 == 0
         and min(command["seconds"], proof["seconds"]) > 0
+        and (
+            OCCUPANCY not in rows
+            or (
+                rows[OCCUPANCY]["delta"]["changes"] > 0
+                and rows[OCCUPANCY]["delta"]["changes"] % 2 == 0
+                and rows[OCCUPANCY]["delta"]["seconds"] > 0
+            )
+        )
     ):
         status = "live_ahead"
     else:
@@ -78,21 +105,47 @@ def compare(points, saved, samples):
     return rows, status
 
 
+def inactive_owner(priorities):
+    """An idle input may restart with all priority slots released."""
+    from .native_inactive_priority import priority_state
+
+    occupied_slot = len(priorities) == 16 and getattr(priorities[-1], "_choice", None) != "null"
+    return priority_state(priorities, verify_inactive_priority_16=occupied_slot)
+
+
 async def read_station(native, session, identity, points):
+    owner = None
     if (await native.identity(session, identity["device"]))[0] != identity or int(
         await native.path._read(session, identity["device"], "system-status")
     ) != 0:
         raise ValueError("Fan controller identity or operating state differs from the backup.")
     await fan_at_rest(native, session, points)
+    if OCCUPANCY in points:
+        oid = points[OCCUPANCY]
+        for pid, dtype, expected in (
+            (75, ObjectIdentifier, ObjectIdentifier(oid)),
+            (77, CharacterString, "ZN-TOCC"),
+            (81, Boolean, False),
+            (103, Enumerated, 0),
+            (85, Enumerated, 0),
+        ):
+            if await native.input_atomic(session, oid, pid, dtype) != expected:
+                raise ValueError("Temporary occupancy must be inactive and reliable.")
+        flags = list(await native.path._read(session, oid, "status-flags"))
+        if len(flags) != 4 or any(flags):
+            raise ValueError("Check temporary occupancy status before preserving its totals.")
+        priorities = list(await native.path._read(session, oid, "priority-array"))
+        owner = inactive_owner(priorities)
     native.path._guard(session)
     if session.get("ignored_router_packets", 0):
         raise ValueError("The selected fan controller route changed during inspection.")
+    return owner
 
 
 async def sample_pair(native, session, identity, points):
     """Read both totals twice with identity, operation and fan-state checks around each pair."""
     samples = []
-    await read_station(native, session, identity, points)
+    owner = await read_station(native, session, identity, points)
     for _ in range(2):
         sample = {}
         for name, obj in points.items():
@@ -103,7 +156,8 @@ async def sample_pair(native, session, identity, points):
                     raise ValueError("Invalid Unsigned32 fan total.")
                 sample[name][key] = value
         samples.append(sample)
-        await read_station(native, session, identity, points)
+        if await read_station(native, session, identity, points) != owner:
+            raise ValueError("Temporary occupancy command ownership changed during sampling.")
     return samples
 
 
@@ -119,7 +173,11 @@ def binding(capture, image, rows, status, samples):
         "status": status,
         "points": rows,
         "samples": samples,
-        "scope": "Retained and live fan counters only. A transfer requires a separate review.",
+        "scope": (
+            "Fan and temporary occupancy counters only. A transfer requires a separate review."
+            if OCCUPANCY in rows
+            else "Retained and live fan counters only. A transfer requires a separate review."
+        ),
         "authorizes_transfer": False,
         "device_writes": 0,
         "read_only": True,
@@ -134,7 +192,9 @@ async def review(native, options):
         if capture["evidence_sha256"] != options.snapshot_sha256:
             raise ValueError("Reselect the original backup before reading fan totals.")
         identity = capture["identity"]
-        points, saved, image = retained(files, identity)
+        points, saved, image = retained(
+            files, identity, include_occupancy=options.include_occupancy
+        )
         missed = []
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)

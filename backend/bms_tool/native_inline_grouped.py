@@ -33,6 +33,7 @@ EXTRA_PREFLIGHT_SECONDS = 10 * 60
 
 
 class GroupedReview(monitor.MonitorReview):
+    include_occupancy: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     early_taper: StrictBool = False
     low_gain: StrictBool = False
     parallel_fan: StrictBool = False
@@ -301,6 +302,8 @@ async def review(native, options):
         if original != output:
             raise ValueError("The reviewed observation is no longer the selected draft.")
         binding = options.fan_history_binding_sha256
+        if options.include_occupancy and not (binding and options.parallel_fan):
+            raise ValueError("Temporary occupancy history requires a measured parallel fan pair.")
         if binding and not options.parallel_fan:
             raise ValueError("A fan history selection requires a parallel observation.")
         config, app = copy.deepcopy(native.bacnet.config), native.bacnet.require()
@@ -311,7 +314,14 @@ async def review(native, options):
                 from . import native_parallel_history as measured
 
                 native.phase("checking grouped fan history")
-                sample, misses = await measured.measure(native, session, capture, files, binding)
+                sample, misses = await measured.measure(
+                    native,
+                    session,
+                    capture,
+                    files,
+                    binding,
+                    include_occupancy=options.include_occupancy,
+                )
                 output, compilation = measured.grouped_copy(
                     capture, files, sample, output, compilation
                 )
@@ -363,7 +373,9 @@ async def review(native, options):
             can_apply=True,
             scope=(
                 (
-                    "Carry the four reviewed fan totals and verify them after restart. "
+                    "Preserve the six fan and temporary occupancy totals and verify them after restart. "
+                    if options.include_occupancy
+                    else "Carry the four reviewed fan totals and verify them after restart. "
                     if binding
                     else ""
                 )
@@ -425,6 +437,12 @@ def measured_copy(storage, body, options, files, output, graph):
     from . import native_parallel_history as measured
 
     proof = body["compilation"].get("fan_history")
+    from .native_parallel_totals import OCCUPANCY
+
+    if options.include_occupancy != (
+        OCCUPANCY in (proof or {}).get("measurement", {}).get("points", {})
+    ):
+        raise ValueError("Selected temporary occupancy history differs from the measured pair.")
     binding = options.fan_history_binding_sha256
     if binding is None:
         if (

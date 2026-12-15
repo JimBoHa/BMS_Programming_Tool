@@ -14,7 +14,7 @@ from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_parallel_cycle_copy import advance
 
 
-async def selected(link, monkeypatch):
+async def selected(link, monkeypatch, *, include_occupancy=False):
     target = link[-1]
     original = counters.prepare
     monkeypatch.setattr(counters, "prepare", lambda peer: original(peer, allocated_count=1300))
@@ -62,11 +62,13 @@ async def selected(link, monkeypatch):
             **target,
             **source,
             operation_id="read-grouped-fan-history",
+            include_occupancy=include_occupancy,
         ),
     )
     req = grouped.GroupedReview(
         **options,
         operation_id="review-grouped-with-history",
+        include_occupancy=include_occupancy,
         paired_allocation_reads=True,
         clock_receipt=clock,
         flow_receipt=flow,

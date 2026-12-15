@@ -23,6 +23,7 @@ BACKEND = [
     "native_snapshot_restore",
     "native_fan_cycle_history",
     "native_parallel_tuning_history",
+    "native_parallel_occupancy_history",
     "native_snapshot_restore_ledger",
     "native_order_recovery_transfer",
     "native_order_recovery_ledger",
@@ -101,7 +102,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1543
+BACKEND_CASES = 1562
 BROWSER_CASES = 569
 PREFILL_CASES = 6
 

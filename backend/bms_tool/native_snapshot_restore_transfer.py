@@ -81,8 +81,16 @@ class NativeSnapshotRestoreOperations:
                     from . import native_parallel_history as history
 
                     capture, source_files = history.original(self.storage, request)
+                    with_occupancy = history.includes_occupancy(
+                        self.storage, options.fan_monitor_receipt_id
+                    )
                     measured, misses = await history.measure(
-                        self, session, capture, source_files, options.fan_history_binding_sha256
+                        self,
+                        session,
+                        capture,
+                        source_files,
+                        options.fan_history_binding_sha256,
+                        include_occupancy=with_occupancy,
                     )
                     fan_return = (options.fan_monitor_receipt_id, measured)
             output, reloaded, compilation = compile_restore(
@@ -127,6 +135,8 @@ class NativeSnapshotRestoreOperations:
                     "Return the verified diagnostic to its original saved settings with both "
                     "measured fan counts and elapsed times. The original backup stays unchanged."
                 )
+                if with_occupancy:
+                    body["parameter_policy"] += " Preserve temporary occupancy totals as well."
             validate_evidence(body)
             return self.retain_plan(body, options, app, config)
 
