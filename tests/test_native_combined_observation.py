@@ -38,6 +38,33 @@ def test_routed_observation_matches_the_original_output_free_image(model, releas
     assert graph == {**previous, "sampling_proof": review, "routed_block_pause_seconds": 0.25}
     with pytest.raises(ValueError, match="combined calculation plan"):
         group.compile_grouped(identity, files, options, history)
+    options.router = "192.0.2.3"
+    options.slow_routed_transfer = True
+    slow_image, slow_graph = group.compile_grouped(identity, files, options, review)
+    assert slow_image == image
+    assert slow_graph == {**graph, "routed_block_pause_seconds": 1.25}
+
+
+def test_spacing_requires_reviewed_route_and_explicit_confirmation():
+    from types import SimpleNamespace
+
+    request = dict(dnet=21, router="192.0.2.1", parallel_fan=True, slow_routed_transfer=True)
+    for fields in ({"dnet": None}, {"router": None}, {"parallel_fan": False}):
+        with pytest.raises(ValueError, match="routed"):
+            group.spacing(SimpleNamespace(**{**request, **fields}), True)
+    opts = SimpleNamespace(**request)
+    with pytest.raises(ValueError, match="paced"):
+        group.spacing(opts, False)
+    for kind in ("grouped_request", "valve_request"):
+        body = {kind: request, "compilation": group.spacing(opts, True)}
+        group.confirm_spacing(body, True)
+        with pytest.raises(ValueError, match="spacing"):
+            group.confirm_spacing(body, False)
+        body["compilation"]["routed_block_pause_seconds"] = 0.25
+        with pytest.raises(ValueError, match="spacing"):
+            group.confirm_spacing(body, True)
+        with pytest.raises(ValueError, match="spacing"):
+            group.confirm_spacing({"compilation": {}}, True)
 
 
 @pytest.mark.parametrize("parallel", [False, True])
@@ -47,7 +74,7 @@ async def test_two_transfers_with_controller_specific_measurements(
     await combined_trial(native_link, monkeypatch, parallel)
 
 
-async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None):
+async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None, *, slow=False):
     peer, _, _, native, target = native_link
     if parallel:
         prepare(peer, allocated_count=1300)
@@ -92,6 +119,7 @@ async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None):
         operation_id="combined-observation",
         draft_review_sha256=report["review_sha256"],
         combined_observation=True,
+        slow_routed_transfer=slow,
     )
     plan = await group.review(native, req)
     graph = plan["compilation"]
@@ -104,6 +132,7 @@ async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None):
         review_sha256=plan["review_sha256"],
         application_transfer_confirmed=True,
         grouped_observation_confirmed=True,
+        slow_routed_confirmed=slow,
     )
     with pytest.raises(ValueError, match="Confirm only the combined"):
         await native.apply_reviewed(proposal, default_edit=False, inline_kind=group.KIND)
@@ -121,6 +150,10 @@ async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None):
     assert result["result"]["status"] == "verified" and not result["pending"], result["result"]
     it = result["intent"]
     assert group.reconstruct(native, it) == peer.files[3] == image
+    if slow:
+        assert it["compilation"]["routed_block_pause_seconds"] == 1.25
+        with pytest.raises(ValueError, match="spacing"):
+            group.reconstruct(native, {**it, "slow_routed_confirmed": False})
     assert (
         it["combined_observation_confirmed"]
         and not result["result"]["preservation"]["runtime_sampling_verified"]
@@ -148,6 +181,7 @@ async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None):
             low_gain=True,
             routed_valve_reads=True,
             verify_missing_block=stage_peer is not None,
+            slow_routed_transfer=slow,
             control_draft_sha256=review["review_sha256"],
             observation_sha256=proof["evidence_sha256"],
         )
@@ -168,6 +202,7 @@ async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None):
             review_sha256=accepted["review_sha256"],
             valve_connection_confirmed=True,
             application_transfer_confirmed=True,
+            slow_routed_confirmed=slow,
         )
         if stage_peer:
             native.files.block_reply_timeout = 0.4
@@ -183,6 +218,10 @@ async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None):
             )
             lost = stage_peer(peer, monkeypatch)
         end = await native.apply_reviewed(live_req, default_edit=False, inline_kind=valve.KIND)
+        if slow:
+            assert end["intent"]["compilation"]["routed_block_pause_seconds"] == 1.25
+            with pytest.raises(ValueError, match="spacing"):
+                valve.reconstruct(native, {**end["intent"], "slow_routed_confirmed": False})
         if stage_peer:
             assert end["result"]["status"] == "verified", end["result"]
             assert not end["result"]["all_block_acks_received"]

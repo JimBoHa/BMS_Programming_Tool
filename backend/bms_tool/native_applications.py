@@ -1983,6 +1983,7 @@ class NativeApplications(
         prefix="",
         paced=False,
         prefix_probe=None,
+        slow_routed=False,
     ):
         """Use the same guarded File 3 transfer for apply and exact-original recovery."""
         self.phase("starting reviewed application restore")
@@ -2017,6 +2018,7 @@ class NativeApplications(
             chunk=chunk,
             **({"paced": True} if paced else {}),
             **({"repair_pacing": True} if prefix == "valve-repair-" else {}),
+            **({"slow_routed": True} if slow_routed else {}),
             **({"prefix_probe": prefix_probe} if prefix_probe is not None else {}),
         )
         self.storage.event(receipt_id, prefix + "application-file-acknowledged", transfer)
@@ -2226,6 +2228,12 @@ class NativeApplications(
             validate_encoded_analog_recovery_plan(plan["body"], plan["options"])
             validate_binary_terminal_recovery_plan(plan["body"], plan["options"])
         read_block = False
+        slow_routed = False
+        if inline_operation in (inline_grouped, grouped_valve):
+            slow_routed = request.slow_routed_confirmed
+            inline_grouped.confirm_spacing(plan["body"], slow_routed)
+            if plan["options"].slow_routed_transfer is not slow_routed:
+                raise ValueError("The routed transfer spacing changed after review.")
         if inline_operation is grouped_valve:
             read_block = request.block_readback_confirmed
             valve_prefix.confirm_option(plan["body"], read_block)
@@ -2707,6 +2715,7 @@ class NativeApplications(
                             ),
                             "application_transfer_confirmed": True,
                             **({"block_readback_confirmed": True} if read_block else {}),
+                            **({"slow_routed_confirmed": True} if slow_routed else {}),
                             **({"recover_missing_file_reply": True} if recover_reply else {}),
                             **recovery,
                         }
@@ -2745,6 +2754,7 @@ class NativeApplications(
                         chunk,
                         before,
                         **({"paced": True} if pace else {}),
+                        **({"slow_routed": True} if slow_routed else {}),
                         **extra,
                     )
                     if read_block and "block_readback" in transfer:

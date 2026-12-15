@@ -1797,6 +1797,19 @@ file at that point. Check the full running program, settings and valve
 response after restart. No receipt permits resuming a transfer in another
 session.
 
+### Allow more space between routed program blocks
+
+For a routed parallel application, select `slow_routed_transfer` during the
+combined observation review or the separate valve review. Check that
+`compilation.routed_block_pause_seconds` is 1.25 and include
+`slow_routed_confirmed` when applying that specific review. Each step has
+its own selection. Unselected paced transfers keep their 0.25-second gap.
+
+The longer gap leaves more time for other stations on the bus and extends
+the download. The program bytes, controller scan timing and evidence
+required for a missing reply stay the same. Never resubmit the operation
+because a reply is late. Use its receipt to check what completed.
+
 ### Restore the saved calculation after an interrupted return
 
 If both the valve transfer and its original-file return stopped, keep the

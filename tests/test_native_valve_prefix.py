@@ -257,8 +257,13 @@ def stage_peer(peer, monkeypatch):
     return drops
 
 
-async def test_review_to_verified_valve_with_one_missing_ack(native_link, monkeypatch):
+@pytest.mark.parametrize("slow", [False, True])
+async def test_review_to_verified_valve_with_one_missing_ack(native_link, monkeypatch, slow):
+    import asyncio
+    from types import SimpleNamespace
+
     from bacpypes3.apdu import ReadPropertyMultipleRequest
+    from bms_tool import application_files
 
     from .test_native_combined_observation import combined_trial
     from .test_native_default_transfer import NativeRouter
@@ -267,5 +272,24 @@ async def test_review_to_verified_valve_with_one_missing_ack(native_link, monkey
         def extra_request(self, request):
             return isinstance(request, ReadPropertyMultipleRequest)
 
+    pauses = []
+
+    async def sleep(delay):
+        if delay == 1.25:
+            pauses.append(sum(e[0] == "write" for e in native_link[0].events))
+            return await asyncio.sleep(0.001)
+        return await asyncio.sleep(delay)
+
+    if slow:
+        clock = SimpleNamespace(**vars(asyncio))
+        clock.sleep = sleep
+        monkeypatch.setattr(application_files, "asyncio", clock)
     async with selected_target(native_link, True, router=ValveRouter) as target:
-        await combined_trial((*native_link[:4], target), monkeypatch, True, stage_peer)
+        await combined_trial((*native_link[:4], target), monkeypatch, True, stage_peer, slow=slow)
+    if slow:
+        written = [e for e in native_link[0].events if e[0] == "write"]
+        # The fixture finally restores the baseline through a third, separate
+        # operation. Its blocks must retain the original spacing.
+        first, valve, baseline = [i for i, e in enumerate(written) if e[2] == 0]
+        assert first == 0 < valve < baseline < len(written)
+        assert pauses == [*range(1, valve), *range(valve + 1, baseline)]

@@ -8,7 +8,7 @@ import asyncio
 
 from bacpypes3.basetypes import DeviceStatus
 
-from .application_files import ROUTED_BLOCK_PAUSE
+from .application_files import ROUTED_BLOCK_PAUSE, SLOW_ROUTED_BLOCK_PAUSE
 from .moi_identity import seal, sha
 from .property_evidence import PropertyEvidence
 
@@ -44,6 +44,10 @@ class PrefixProbe:
         self.used = False
         confirm_option(intent, intent.get("block_readback_confirmed", False))
         graph = intent["compilation"]
+        from .native_inline_grouped import confirm_spacing
+
+        slow = intent.get("slow_routed_confirmed", False)
+        confirm_spacing(intent, slow)
         if (
             intent.get("block_readback_confirmed") is not True
             or intent.get("change_kind") != "inline-grouped-valve"
@@ -51,7 +55,8 @@ class PrefixProbe:
             or intent.get("application_transfer_confirmed") is not True
             or not intent["target"].get("dnet")
             or not intent["target"].get("router")
-            or graph.get("routed_block_pause_seconds") != ROUTED_BLOCK_PAUSE
+            or graph.get("routed_block_pause_seconds")
+            != (SLOW_ROUTED_BLOCK_PAUSE if slow else ROUTED_BLOCK_PAUSE)
             or graph.get("routed_valve_reads") is not True
             or graph.get("parallel_fan") is not True
             or graph.get("controls_outputs") is not True
