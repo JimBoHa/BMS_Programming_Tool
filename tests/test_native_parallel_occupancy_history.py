@@ -100,7 +100,11 @@ async def exercise(link, monkeypatch, *, combined=False, timer_only=False):
     return await group.selected(link, monkeypatch, include_occupancy=True, combined=combined)
 
 
-@pytest.mark.parametrize("combined,timer_only", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "combined,timer_only",
+    [(False, False), (True, False), (True, True)],
+    ids=["False", "True", "timer-only"],
+)
 async def test_grouped_install_and_return_preserve_all_six_totals(
     native_link, monkeypatch, combined, timer_only
 ):
