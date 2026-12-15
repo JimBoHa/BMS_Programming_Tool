@@ -8,6 +8,7 @@ import {
   saveBlob,
   type JsonDocument,
 } from "./api";
+import { PointCommandSlots } from "./PointCommandSlots";
 import { AccumulatorPrescalePanel } from "./AccumulatorPrescalePanel";
 type Diagnostic = {
   envelope: Blob | null;
@@ -582,8 +583,24 @@ export function PointStatusPanel({
             physical diagnosis is inferred. Optional native errors or unknown
             fields do not imply bad health.
           </p>
+          {report.objects.some(
+            (item: any) =>
+              item.properties["priority-array"] &&
+              item.properties["priority-array"].status !== "not_applicable",
+          ) && (
+            <p>
+              Lower priority numbers take precedence. A clear status flag can
+              coexist with commands in the priority array. The inspector read
+              each slot separately. These readings cannot establish the current
+              winning command, its owner or physical output response.
+            </p>
+          )}
           {report.objects.map((obj: any) => (
             <div key={obj.object}>
+              <PointCommandSlots
+                point={obj}
+                verified={report.identity_verified}
+              />
               {obj.accumulator_metering && (
                 <section aria-label={`Native metering ${obj.object}`}>
                   <h3>Accumulator metering · {obj.object}</h3>

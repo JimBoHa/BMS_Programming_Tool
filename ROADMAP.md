@@ -226,6 +226,11 @@ equality. Missing/unavailable values and the read budget remain explicit; no
 calibration command or old-value write is introduced. This does not complete
 physical calibration, actuator tests or general runtime verification.
 
+[Detailed point evidence](docs/native-point-status.md#review-command-priorities)
+in Points & I/O shows observed priority values and the relinquish default
+from an optional inspection. Partial reads and unverified identities stay
+visible. Command ownership and actuator response require separate evidence.
+
 [Native point-name editing](docs/native-point-names.md) now belongs to the
 selected point's Configuration within Points & I/O. It preserves the existing
 point identifier, logic references, I/O setup and other merged settings, and
