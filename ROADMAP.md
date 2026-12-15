@@ -5,6 +5,10 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+JCI-09 and JCI-10 now use an independent reply window for the start and
+end of a reviewed File 3 restore. The source qualification includes a
+late acknowledgement of each request, a lost start and a lost end.
+
 For JCI-10, an [unanswered valve start](docs/native-inline-monitor.md#return-the-original-after-an-unanswered-start)
 can now be reviewed for return of the exact prior application when the
 controller requires a download and its application file is empty.

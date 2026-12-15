@@ -633,7 +633,7 @@ def create_app(state_dir=None, *, operation_power=None):
 
     device_instances = DeviceInstances(bacnet, store, activity_guard=instance_activity_guard)
     native_applications = NativeApplications(
-        bacnet, store, device_instances, block_reply_timeout=15
+        bacnet, store, device_instances, block_reply_timeout=15, restore_reply_timeout=15
     )
     signal_compiler = SignalCompilerService(native_applications.storage)
     backup_records = NativeBackupRecords(native_applications.storage)

@@ -33,7 +33,11 @@ from bacpypes3.basetypes import (
 
 from . import native_preflight_reads as preflight
 from .application_wire import ApplicationWire
-from .bacnet_exchange import confirmed_exchange, validate_block_reply_timeout
+from .bacnet_exchange import (
+    confirmed_exchange,
+    validate_block_reply_timeout,
+    validate_restore_reply_timeout,
+)
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 STATES = frozenset({"start-backup", "end-backup", "start-restore", "end-restore"})
@@ -135,13 +139,23 @@ def _guard_dispatch(deadline, before_send):
 
 
 class ApplicationFiles:
-    def __init__(self, path, *, writable_files, timeout=4, gap=0.02, block_reply_timeout=None):
+    def __init__(
+        self,
+        path,
+        *,
+        writable_files,
+        timeout=4,
+        gap=0.02,
+        block_reply_timeout=None,
+        restore_reply_timeout=None,
+    ):
         self.path = path
         self.writable_files = frozenset(writable_files)
         if not self.writable_files or not self.writable_files <= {3, 11, 12}:
             raise ValueError("Application profile cannot admit firmware or boot File objects.")
         self.timeout, self.gap = timeout, gap
         self.block_reply_timeout = block_reply_timeout
+        self.restore_reply_timeout = restore_reply_timeout
         self.wire = ApplicationWire(path)
 
     @property
@@ -153,6 +167,16 @@ class ApplicationFiles:
         if value is not None:
             validate_block_reply_timeout(value)
         self._block_reply_timeout = value
+
+    @property
+    def restore_reply_timeout(self):
+        return self._restore_reply_timeout
+
+    @restore_reply_timeout.setter
+    def restore_reply_timeout(self, value):
+        if value is not None:
+            validate_restore_reply_timeout(value)
+        self._restore_reply_timeout = value
 
     async def exchange(
         self, session, request, expected, *, before_send=None, track_read=False, track_block=False
@@ -207,6 +231,16 @@ class ApplicationFiles:
         timing = (
             {"block_reply_timeout": timeout} if delayed_block else {"response_timeout": timeout}
         )
+        if (
+            self.restore_reply_timeout is not None
+            and self.writable_files == {3}
+            and isinstance(request, ReinitializeDeviceRequest)
+            and str(request.reinitializedStateOfDevice) in ("start-restore", "end-restore")
+            and expected is SimpleAckPDU
+            and callable(before_send)
+        ):
+            timeout = self.restore_reply_timeout
+            timing = {"restore_reply_timeout": timeout}
         try:
             async with self.wire.receive(session, request) as proof:
                 async with asyncio.timeout(timeout + 2) as deadline:

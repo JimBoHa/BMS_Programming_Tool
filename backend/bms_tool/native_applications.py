@@ -335,6 +335,7 @@ class NativeApplications(
         operation_timeout=OPERATION_SECONDS,
         request_timeout=4,
         block_reply_timeout=None,
+        restore_reply_timeout=None,
         gap=0.02,
     ):
         self.bacnet, self.store, self.instances = bacnet, store, instances
@@ -345,6 +346,7 @@ class NativeApplications(
             timeout=request_timeout,
             gap=gap,
             block_reply_timeout=block_reply_timeout,
+            restore_reply_timeout=restore_reply_timeout,
         )
         self.wire = MceWire(self.path)
         self.wire.transport.timeout = request_timeout
@@ -409,6 +411,7 @@ class NativeApplications(
                 "request_seconds": self.files.timeout,
                 "application_block_reply_seconds": self.files.block_reply_timeout
                 or self.files.timeout,
+                "restore_reply_seconds": self.files.restore_reply_timeout or self.files.timeout,
                 "restore_readiness_seconds": RESTORE_READINESS_SECONDS,
                 "restore_readiness_interval_seconds": RESTORE_READINESS_INTERVAL,
             },
