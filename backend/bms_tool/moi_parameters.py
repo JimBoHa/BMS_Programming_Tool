@@ -30,6 +30,7 @@ from .box_flow_results import flow_samples, result_bits
 from .moi_application import _atomic
 from .moi_identity import MoiIdentity, sha
 from .mstp import header_crc
+from .native_command_restore import command_restore_mask
 from .saved_output_restore import output_restore_pair
 
 # Native storage types, independent of product code and expansion count.
@@ -262,6 +263,8 @@ class ParameterApplication:
                     continue
                 if offset in active_masks:
                     value = active_masks.pop(offset)
+                elif (cid, pid, datatype) == (526, 721, 8):
+                    value = command_restore_mask(app, record, oid, row[12:-2])
                 else:
                     value = _inline(row[12:-2], datatype)
             else:
