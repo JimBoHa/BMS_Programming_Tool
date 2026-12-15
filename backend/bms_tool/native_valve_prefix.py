@@ -15,12 +15,25 @@ from .property_evidence import PropertyEvidence
 
 PROFILE = "routed-valve-prefix/1"
 DELIVERY_PROFILE = "routed-valve-prefix/2"
+PROGRESS_PROFILE = "routed-valve-prefix/3"
 PROBE_SECONDS = 45
 DELIVERY_SECONDS = 85
+MAX_PROGRESS_SECONDS = 300
+CHECK_BYTES = 12 * 1024
 MIN_RESTORE_TIMEOUT = 120
 
 
-def policy(deliver=False):
+def policy(deliver=False, progress=False):
+    if progress:
+        if not deliver:
+            raise ValueError("Progress checks require reviewed absent block handling.")
+        return {
+            **policy(True),
+            "profile": PROGRESS_PROFILE,
+            "probe_seconds": MAX_PROGRESS_SECONDS,
+            "max_interval_seconds": DELIVERY_SECONDS,
+            "check_interval_bytes": CHECK_BYTES,
+        }
     return {
         "profile": DELIVERY_PROFILE if deliver else PROFILE,
         "max_missing_replies": 1,
@@ -43,24 +56,27 @@ def policy(deliver=False):
     }
 
 
-def confirm_option(body, confirmed, deliver=False):
+def confirm_option(body, confirmed, deliver=False, progress=False):
     request = body.get("valve_request", {})
     flag = request.get("verify_missing_block", False)
     chosen = body["compilation"].get("block_readback_policy")
     if (
         type(confirmed) is not bool
         or type(deliver) is not bool
+        or type(progress) is not bool
+        or (progress and not deliver)
+        or request.get("check_prefix_progress", False) is not progress
         or flag is not confirmed
         or request.get("deliver_absent_block", False) is not deliver
         or (deliver and (not flag or request.get("slow_routed_transfer") is not True))
-        or chosen != (policy(deliver) if flag else None)
+        or chosen != (policy(deliver, progress) if flag else None)
     ):
         raise ValueError("Confirm the exact block readback policy from the reviewed transfer.")
 
 
 def check_gap(native, intent, previous, block, payload, sent, chunk):
     """Account for one unreceived dispatch without counting its bytes twice."""
-    PrefixProbe(native, intent)  # Recheck both choices and the original scope.
+    probe = PrefixProbe(native, intent)
     offset = sent - chunk
     prior = previous["detail"].get("invoke_id")
     current = block.get("invoke_id")
@@ -76,7 +92,7 @@ def check_gap(native, intent, previous, block, payload, sent, chunk):
         or block.get("offset") != offset
         or block["absent_block_readback"]
         != {
-            "profile": DELIVERY_PROFILE,
+            "profile": probe.profile,
             "file": 3,
             "offset": offset,
             "bytes": chunk,
@@ -99,7 +115,11 @@ class PrefixProbe:
         self.intent = intent
         self.used = False
         self.deliver = intent.get("absent_block_confirmed", False)
-        confirm_option(intent, intent.get("block_readback_confirmed", False), self.deliver)
+        self.progress = intent.get("prefix_progress_confirmed", False)
+        confirm_option(
+            intent, intent.get("block_readback_confirmed", False), self.deliver, self.progress
+        )
+        self.profile = policy(self.deliver, self.progress)["profile"]
         graph = intent["compilation"]
         from .native_inline_grouped import confirm_spacing
 
@@ -149,6 +169,45 @@ class PrefixProbe:
         self.guard(session)
         return length
 
+    async def checked_reads(self, session, data, offset, chunk, started, record):
+        """Keep a slow read bounded by both the original request and verified File 3 state."""
+        loop = asyncio.get_running_loop()
+        stop = started + MAX_PROGRESS_SECONDS
+        interval = asyncio.timeout_at(min(stop, started + DELIVERY_SECONDS))
+        journal = self.native.storage.receipt
+
+        async def check(allowed):
+            # A file-size ReadProperty participates in the current restore. Never
+            # extend an expired interval, nor start a new restore to get more time.
+            before = loop.time()
+            if before >= interval.when():
+                raise TimeoutError("Staged File 3 progress check expired.")
+            size = await self.state(session, allowed)
+            if journal(self.intent["id"]) != record:
+                raise ValueError("Transfer journal changed during File 3 progress checks.")
+            if loop.time() >= interval.when():
+                raise TimeoutError("Staged File 3 progress check expired.")
+            interval.reschedule(min(stop, before + DELIVERY_SECONDS))
+            return size
+
+        async def progress(position, block, eof):
+            end = position + len(block)
+            if end > size or block != data[position:end] or (eof and end != size):
+                raise ValueError("Staged File 3 changed during the prefix read.")
+            if end < size and end // CHECK_BYTES > position // CHECK_BYTES:
+                await check((size,))
+
+        async with interval:
+            size = await check((offset, offset + chunk))
+            for _ in range(2):
+                seen = await self.native.files.read(
+                    session, 3, chunk=chunk, check_progress=progress
+                )
+                if seen != data[:size]:
+                    raise ValueError("Live File 3 does not match the entire dispatched prefix.")
+                await check((size,))
+        return size, seen, interval.when()
+
     async def confirm(self, session, data, offset, chunk, invoke_id, *, started):
         from .native_interrupted_restore import prefix_layout
 
@@ -175,26 +234,32 @@ class PrefixProbe:
             raise ValueError("Unanswered block does not match the active dispatch journal.")
         # No fresh operation timer and no independent write authority. A missing
         # read, disagreement, cancellation or deadline ends the current transfer.
-        budget = (
-            asyncio.timeout_at(started + DELIVERY_SECONDS)
-            if self.deliver
-            else asyncio.timeout(PROBE_SECONDS)
-        )
-        async with budget:
-            length = await self.state(session, (offset, length) if self.deliver else (length,))
-            for _ in range(2):
-                seen = await self.native.files.read(session, 3, chunk=chunk)
-                if seen != data[:length]:
-                    raise ValueError("Live File 3 does not match the entire dispatched prefix.")
-                await self.state(session, (length,))
+        if self.progress:
+            length, seen, self.deadline = await self.checked_reads(
+                session, data, offset, chunk, started, record
+            )
+        else:
+            budget = (
+                asyncio.timeout_at(started + DELIVERY_SECONDS)
+                if self.deliver
+                else asyncio.timeout(PROBE_SECONDS)
+            )
+            async with budget:
+                length = await self.state(session, (offset, length) if self.deliver else (length,))
+                for _ in range(2):
+                    seen = await self.native.files.read(session, 3, chunk=chunk)
+                    if seen != data[:length]:
+                        raise ValueError("Live File 3 does not match the entire dispatched prefix.")
+                    await self.state(session, (length,))
+            if self.deliver:
+                self.deadline = started + DELIVERY_SECONDS
         if record != get(intent["id"]):
             raise ValueError("Transfer journal changed while reading File 3.")
         self.guard(session)
         if self.deliver:
-            self.deadline = started + DELIVERY_SECONDS
             self.record = record
         return {
-            "profile": DELIVERY_PROFILE if self.deliver else PROFILE,
+            "profile": self.profile,
             "file": 3,
             "offset": offset,
             "bytes": chunk,

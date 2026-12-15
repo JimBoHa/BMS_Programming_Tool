@@ -70,9 +70,18 @@ def reviewed(native, options, identity, stamp, data):
         "gap-deadline",
         "gap-bad-prefix",
         "gap-second-loss",
+        "progress-gap-delivered",
+        "progress-gap-accepted",
+        "progress-gap-duplicate",
+        "progress-gap-journal",
+        "progress-gap-ack-lost",
+        "progress-gap-second-loss",
+        "progress-gap-deadline",
     ],
 )
 async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, case):
+    progress = case.startswith("progress-")
+    case = case.removeprefix("progress-")
     peer, _, _, native, _ = native_link
     data = bytes(range(143))
     peer.restore = True
@@ -164,6 +173,10 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
             if case == "gap-deadline":
                 monkeypatch.setattr(prefix, "DELIVERY_SECONDS", 0.01)
                 body["compilation"]["block_readback_policy"] = prefix.policy(True)
+            if progress:
+                body["prefix_progress_confirmed"] = True
+                body["valve_request"]["check_prefix_progress"] = True
+                body["compilation"]["block_readback_policy"] = prefix.policy(True, True)
             intent = native.storage.intent(body)
             folder = native.storage.directory / intent["backup_id"]
             folder.mkdir(mode=0o700)
@@ -226,6 +239,8 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
                     expected = data[: 32 if gap else 64]
                     assert rounds == [expected] * 2
                     assert result["block_readback"]["absent"] is gap
+                    if progress:
+                        assert result["block_readback"]["profile"] == prefix.PROGRESS_PROFILE
                     assert result["block_readback"]["sha256"] == sha(expected)
                     assert not result["all_block_acks_received"]
                 else:
@@ -279,6 +294,101 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
             }.get(case, [0, 32])
             if case in ("first", "wrong-ack", "final", "unselected"):
                 assert not rounds
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["match", "timeout", "total-deadline", "journal", "size-change", "early-eof", "corrupt"],
+)
+async def test_prefix_progress_bounds_each_read_and_entire_operation(monkeypatch, case):
+    from types import SimpleNamespace
+
+    # Two full reads take more than the legacy allowance on a slow route.
+    # Advance a local monotonic clock only. No wall-clock timing assumptions.
+    now = 0
+    size = prefix.CHECK_BYTES * 4 + 384
+    image = bytes(range(256)) * (size // 256 + 3)
+    source = image[:size]
+    record = {"intent": {"id": "fixture"}}
+    states = []
+    passes = []
+
+    class Limit:
+        def __init__(self, end):
+            self.end = end
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def when(self):
+            return self.end
+
+        def reschedule(self, end):
+            assert now < self.end and end <= prefix.MAX_PROGRESS_SECONDS
+            self.end = end
+
+    async def state(session, allowed):
+        states.append(now)
+        if case == "size-change" and len(states) == 2:
+            assert allowed == (size,)
+            raise ValueError("Staged size changed")
+        assert size in allowed
+        return size
+
+    async def read(session, file_id, *, chunk, check_progress):
+        nonlocal now
+        assert file_id == 3 and chunk == 384
+        passes.append(now)
+        for pos in range(0, size, chunk):
+            now += 1.25 if case == "total-deadline" else 0.75
+            if case == "timeout" and not pos:
+                now += 90
+            block = source[pos : pos + chunk]
+            if case == "corrupt" and len(passes) > 1 and not pos:
+                block = b"!" + block[1:]
+            await check_progress(pos, block, case == "early-eof" or pos + chunk == size)
+        return source
+
+    loop = SimpleNamespace(time=lambda: now)
+    clock = SimpleNamespace(get_running_loop=lambda: loop, timeout_at=Limit)
+    monkeypatch.setattr(prefix, "asyncio", clock)
+    storage = SimpleNamespace(receipt=lambda rid: {} if case == "journal" and now > 0 else record)
+    native = SimpleNamespace(storage=storage, files=SimpleNamespace(read=read))
+    probe = SimpleNamespace(native=native, state=state, intent=record["intent"])
+    run = prefix.PrefixProbe.checked_reads(probe, {}, image, size - 384, 384, 0, record)
+    if case == "match":
+        length, seen, deadline = await run
+        assert length == size and seen == source
+        assert len(passes) == 2 and len(states) == 11
+        assert prefix.DELIVERY_SECONDS < now < deadline <= prefix.MAX_PROGRESS_SECONDS
+    else:
+        error = TimeoutError if case in ("timeout", "total-deadline") else ValueError
+        with pytest.raises(error):
+            await run
+
+
+def test_extended_read_requires_its_own_review_and_confirmation():
+    body = {
+        "valve_request": {
+            "verify_missing_block": True,
+            "slow_routed_transfer": True,
+            "deliver_absent_block": True,
+            "check_prefix_progress": True,
+        },
+        "compilation": {"block_readback_policy": prefix.policy(True, True)},
+    }
+    prefix.confirm_option(body, True, True, True)
+    for delivery, progress in [(False, True), (True, False), (True, 1)]:
+        with pytest.raises(ValueError, match="block readback policy"):
+            prefix.confirm_option(body, True, delivery, progress)
+    body["compilation"]["block_readback_policy"] = prefix.policy(True)
+    with pytest.raises(ValueError, match="block readback policy"):
+        prefix.confirm_option(body, True, True, True)
+    with pytest.raises(ValueError):
+        prefix.policy(False, True)
 
 
 def test_matching_choice_is_mandatory():
@@ -379,9 +489,13 @@ def stage_peer(peer, monkeypatch, *, absent=False):
     return drops
 
 
-@pytest.mark.parametrize(("slow", "deliver"), [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    ("slow", "deliver", "progress"),
+    [(False, False, False), (True, False, False), (True, True, False), (True, True, True)],
+    ids=["False-False", "True-False", "True-True", "checked-progress"],
+)
 async def test_review_to_verified_valve_with_one_missing_ack(
-    native_link, monkeypatch, slow, deliver
+    native_link, monkeypatch, slow, deliver, progress
 ):
     import asyncio
     from types import SimpleNamespace
@@ -416,6 +530,7 @@ async def test_review_to_verified_valve_with_one_missing_ack(
             lambda p, m: stage_peer(p, m, absent=deliver),
             slow=slow,
             deliver=deliver,
+            progress=progress,
         )
     if slow:
         written = [e for e in native_link[0].events if e[0] == "write"]

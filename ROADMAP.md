@@ -31,6 +31,12 @@ the new request. It stops on uncertainty or a second loss. An isolated
 protocol peer verified delivery and a return to baseline. Field verification
 of this additional path remains open.
 
+The [slow prefix read option](docs/native-inline-monitor.md#check-progress-during-a-slow-prefix-read)
+adds bounded progress checks to JCI-09 and JCI-10 for a lost reply
+late in a large parallel valve transfer. Both full reads are still
+required. This API option needs its own review and Apply confirmation.
+Live verification of the additional recovery path remains open.
+
 The [parallel program review](docs/native-inline-monitor.md#coordinated-clock-tests-on-6226)
 on 6.2.0.1054 can validate a scheduled Unoccupied input alongside a
 separate Auto mode input before both observation and valve transfers.

@@ -2232,6 +2232,7 @@ class NativeApplications(
             validate_binary_terminal_recovery_plan(plan["body"], plan["options"])
         read_block = False
         deliver_absent = False
+        prefix_progress = False
         slow_routed = False
         if inline_operation in (inline_grouped, grouped_valve):
             slow_routed = request.slow_routed_confirmed
@@ -2241,7 +2242,10 @@ class NativeApplications(
         if inline_operation is grouped_valve:
             read_block = request.block_readback_confirmed
             deliver_absent = request.absent_block_confirmed
-            valve_prefix.confirm_option(plan["body"], read_block, deliver_absent)
+            prefix_progress = request.prefix_progress_confirmed
+            valve_prefix.confirm_option(plan["body"], read_block, deliver_absent, prefix_progress)
+            if plan["options"].check_prefix_progress is not prefix_progress:
+                raise ValueError("Confirm exactly the reviewed File 3 progress checks.")
             if plan["options"].deliver_absent_block is not deliver_absent:
                 raise ValueError("The absent block policy changed after review.")
             if read_block and self.files.block_reply_timeout is None:
@@ -2723,6 +2727,7 @@ class NativeApplications(
                             "application_transfer_confirmed": True,
                             **({"block_readback_confirmed": True} if read_block else {}),
                             **({"absent_block_confirmed": True} if deliver_absent else {}),
+                            **({"prefix_progress_confirmed": True} if prefix_progress else {}),
                             **({"slow_routed_confirmed": True} if slow_routed else {}),
                             **({"recover_missing_file_reply": True} if recover_reply else {}),
                             **recovery,

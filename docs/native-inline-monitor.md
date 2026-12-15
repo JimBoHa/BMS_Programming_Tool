@@ -1849,6 +1849,31 @@ did not receive a reply. Inspect `block_readback.absent` to distinguish the
 two cases. Independently read and verify the entire application and saved
 settings after restart. This option never starts a second restore.
 
+### Check progress during a slow prefix read
+
+If a reply goes missing late in a large transfer, reading the entire
+stored portion twice can take longer than 85 seconds. For the routed
+parallel valve API, select `check_prefix_progress` with the proven gap
+options above. Check for `routed-valve-prefix/3` in
+`compilation.block_readback_policy`. Confirm `prefix_progress_confirmed`
+on Apply in addition to the original confirmations. Existing reviews
+keep their original deadlines and cannot be upgraded during a transfer.
+
+The operation gets at most 300 seconds from the original unanswered
+request to verify both complete reads. At each 12 KiB boundary and
+between reads the tool rechecks the selected route, controller identity,
+restore timestamp, active restore state, failure timeout, file size and
+local transfer record. The tool also checks the bytes as they arrive.
+No interval between checks can exceed 85 seconds. The controller must
+continue reporting the same staged length. The operator's original
+operation deadline still applies.
+
+One missing reply still allows at most one new request, only when both
+reads prove the block absent. A read error, changed byte, change in
+controller state or expired interval stops the operation. Use the
+pending receipt to reconcile the outcome before any further write.
+This mode never changes the device timeout or starts a second restore.
+
 ### Allow more space between routed program blocks
 
 For a routed parallel application, select `slow_routed_transfer` during the
