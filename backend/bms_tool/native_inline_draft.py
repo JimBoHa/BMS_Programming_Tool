@@ -198,6 +198,7 @@ class RetainedDraft(MonitorReview):
     early_taper: StrictBool = False
     low_gain: StrictBool = False
     parallel_fan: StrictBool = False
+    parallel_archive_sha256: Hash | None = None
     prototype_source: Literal["capture", "built-in"] = "capture"
     prototype_capture_id: Identifier | None = None
     prototype_sha256: Hash | None = None
@@ -213,6 +214,8 @@ class RetainedDraft(MonitorReview):
     @model_validator(mode="after")
     def source_fields(self):
         has_capture = self.prototype_source == "capture"
+        if self.parallel_archive_sha256 is not None and not self.parallel_fan:
+            raise ValueError("Select the parallel fan drawing from this archive.")
         if self.parallel_fan and (
             has_capture
             or self.sampling != "alternating-pulses"
@@ -262,6 +265,42 @@ def compare_identifiers(source, candidate):
     }
 
 
+def _archive_copy(source, files, options):
+    # Local copies may use additional fan profiles. Leave grouped installation
+    # and its previously sealed relay comparisons on their original path.
+    from .native_parallel_archive import verified_selection
+
+    archive = verified_selection(source, files, options.parallel_archive_sha256)
+    mode = archive["fan_mode"]
+    candidate, report = _parallel_draft(
+        files,
+        options.first_instance,
+        options.purpose,
+        options.early_taper,
+        "comparison",
+        low_gain=options.low_gain,
+        variable_speed=mode == "variable-speed",
+        zone_state=mode == "zone-state",
+        master_instance=archive["master_instance"],
+    )
+    info = report["compilation"]
+    if (
+        report["profile"] != archive["draft_profile"]
+        or report["inputs_sha256"] != archive["inputs_sha256"]
+        or report.get("master_bindings", {}) != archive["master_bindings"]
+        or info["effective_native_sha256"] != archive["effective_sha256"]
+        or any(info["points"][k] != v["object"] for k, v in archive["points"].items())
+    ):
+        raise ValueError("The local drawing differs from the verified fan and valve sources.")
+    return candidate, {
+        **report,
+        "parallel_fan": True,
+        "parallel_archive": archive,
+        "sampling": options.sampling,
+        "layout": options.layout,
+    }
+
+
 def from_captures(native, options):
     source, files = native.storage.load(options.capture_id)
     if (
@@ -299,7 +338,10 @@ def from_captures(native, options):
         {"restore_capture_id": source["id"], "restore_snapshot_sha256": source["evidence_sha256"]}
     )
     require_restore_source(recovery)
-    candidate, compiled = reviewed_draft(files, options, options.purpose, prototype=prototype)
+    if getattr(options, "parallel_archive_sha256", None) is not None:
+        candidate, compiled = _archive_copy(source, files, options)
+    else:
+        candidate, compiled = reviewed_draft(files, options, options.purpose, prototype=prototype)
     report = {
         **compiled,
         "target": {**source["target"], "device": source["device"]},

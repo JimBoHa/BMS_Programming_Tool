@@ -132,6 +132,12 @@ class NativeBackupRecords:
                 if valve_class == 241:
                     report["inline_early_taper"] = True
                     report["inline_low_gain"] = True
+        else:
+            from .native_parallel_archive import archive_fan
+
+            fan = archive_fan(snapshot, files)
+            if fan is not None:
+                report["parallel_archive"] = fan
         return report
 
     def capabilities(self, request):

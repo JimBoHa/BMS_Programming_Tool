@@ -5,6 +5,12 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [saved fan and valve review](docs/native-inline-monitor.md#reviewing-a-saved-fan-and-valve-drawing)
+shows the actual output and input assignments in a retained backup. It
+supports local relay, variable-speed, zone-state and follower drafts.
+The review displays both proposed adjustment objects and leaves physical
+fan proof and supervisory mapping for commissioning.
+
 The [clock settling check](docs/native-inline-monitor.md#checking-a-clock-value-during-a-scan)
 can distinguish an early reading of the previous average from a persistent
 calculation error. It requires independent coverage of the full clock cycle

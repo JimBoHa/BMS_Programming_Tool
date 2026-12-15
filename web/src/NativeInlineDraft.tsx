@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { api, download } from "./api";
 import { randomUUID } from "./browserCrypto";
 import { controllerKey } from "./workflow";
+import { NativeFanWiring } from "./NativeFanWiring";
+import {
+  type FanArchive,
+  matchesFanReview,
+  validReheatSettings,
+} from "./nativeParallelArchive";
 import type { SnapshotRestoreArchive } from "./nativeSnapshotRestoreContract";
 
 type Row = Record<string, any>;
@@ -32,6 +38,7 @@ function validIdentifierCounts(counts: Row | undefined) {
 export function NativeInlineDraft({
   source,
   sources,
+  parallel,
   edgeSampling,
   completedSampling,
   guardedSampling,
@@ -44,6 +51,7 @@ export function NativeInlineDraft({
 }: {
   source: SnapshotRestoreArchive;
   sources: Row[];
+  parallel?: FanArchive;
   edgeSampling?: boolean;
   completedSampling?: boolean;
   guardedSampling?: boolean;
@@ -71,7 +79,7 @@ export function NativeInlineDraft({
   const lowGain = valveResponse === "low-gain";
   const [layout, setLayout] = useState<string>(groupedLayout);
   const [sampling, setSampling] = useState(
-    edgeSampling ? "clock-edge" : "paired",
+    parallel ? "alternating-pulses" : edgeSampling ? "clock-edge" : "paired",
   );
   const [first, setFirst] = useState("3000000");
   const [review, setReview] = useState<Row | null>(null);
@@ -94,6 +102,7 @@ export function NativeInlineDraft({
   const selection = JSON.stringify([
     source.capture_id,
     source.snapshot_sha256,
+    parallel?.binding_sha256,
     builtIn ? catalogue : null,
     donor?.id,
     donor?.evidence_sha256,
@@ -163,6 +172,12 @@ export function NativeInlineDraft({
       first_instance: Number(first),
       purpose,
       layout,
+      ...(parallel
+        ? {
+            parallel_fan: true,
+            parallel_archive_sha256: parallel.binding_sha256,
+          }
+        : {}),
       ...(identifierCounts ? { include_identifier_counts: true } : {}),
       ...(sampling !== "paired" ? { sampling } : {}),
       ...(earlyTaper ? { early_taper: true } : {}),
@@ -177,7 +192,7 @@ export function NativeInlineDraft({
         const saved = await download(
           base + "/export",
           { ...request, review_sha256: applicable.review_sha256 },
-          "inline-reheat-" + purpose + ".moi",
+          (parallel ? "parallel" : "inline") + "-reheat-" + purpose + ".moi",
           active,
         );
         if (active() && saved)
@@ -187,14 +202,18 @@ export function NativeInlineDraft({
         if (!active()) return;
         const response = r.compilation?.discharge_response;
         if (
-          r.profile !== profile ||
+          (parallel
+            ? !matchesFanReview(source, parallel, r, purpose, Number(first))
+            : r.profile !== profile || r.parallel_fan === true) ||
           r.snapshot_sha256 !== source.snapshot_sha256 ||
           r.capture_id !== source.capture_id ||
           (builtIn
             ? r.primitive_catalogue !== catalogue ||
               r.prototype_capture_id !== undefined ||
               r.prototype_snapshot_sha256 !== undefined ||
-              !/^[0-9a-f]{64}$/.test(r.prototype_sha256)
+              (parallel
+                ? r.prototype_sha256 !== undefined
+                : !/^[0-9a-f]{64}$/.test(r.prototype_sha256))
             : r.prototype_capture_id !== donor!.id ||
               r.prototype_snapshot_sha256 !== donor!.evidence_sha256 ||
               r.primitive_catalogue !== undefined) ||
@@ -236,13 +255,26 @@ export function NativeInlineDraft({
   }
   const details = applicable?.compilation;
   return (
-    <details className="native-compiler-source">
-      <summary>Draft an inline reheat program</summary>
+    <details className="native-compiler-source native-reheat-copy">
+      <summary>
+        {parallel
+          ? "Draft a parallel fan-powered reheat program"
+          : "Draft an inline reheat program"}
+      </summary>
       <p>
-        Build a local program file from the selected archive. The airflow window
-        is 30 seconds. The valve lockout starts at 30 CFM and the discharge
-        limit starts at 125 °F.
+        Build a local copy from the selected backup. The draft averages airflow
+        over about 30 seconds and starts with a 30 CFM minimum. It reduces the
+        allowed heat as discharge approaches 125 °F and calls for zero heat at
+        the limit.
       </p>
+      {parallel ? (
+        <NativeFanWiring archive={parallel} />
+      ) : (
+        <p>
+          Inline reheat requires a valid airflow average at or above the
+          minimum. Otherwise the proposed valve command is closed.
+        </p>
+      )}
       {!builtIn && !donor && (
         <p role="status">
           Select a verified logic block source captured from the same model and
@@ -251,7 +283,7 @@ export function NativeInlineDraft({
       )}
       <fieldset>
         <legend>Draft settings</legend>
-        {edgeSampling && (
+        {edgeSampling && !parallel && (
           <label>
             Airflow sampling
             <select
@@ -303,29 +335,31 @@ export function NativeInlineDraft({
             )}
           </label>
         )}
-        <label>
-          Logic block source
-          <select
-            aria-label="Logic block source"
-            value={donorId}
-            onChange={(e) =>
-              reset(() => {
-                setValveResponse("standard");
-                setDonor(e.target.value);
-              })
-            }
-          >
-            {catalogue && (
-              <option value="built-in">BMS Tool built-in blocks</option>
-            )}
-            {candidates.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.identity["object-name"]} ·{" "}
-                {new Date(c.captured_at).toLocaleString()}
-              </option>
-            ))}
-          </select>
-        </label>
+        {!parallel && (
+          <label>
+            Logic block source
+            <select
+              aria-label="Logic block source"
+              value={donorId}
+              onChange={(e) =>
+                reset(() => {
+                  setValveResponse("standard");
+                  setDonor(e.target.value);
+                })
+              }
+            >
+              {catalogue && (
+                <option value="built-in">BMS Tool built-in blocks</option>
+              )}
+              {candidates.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.identity["object-name"]} ·{" "}
+                  {new Date(c.captured_at).toLocaleString()}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label>
           Program purpose
           <select
@@ -337,32 +371,34 @@ export function NativeInlineDraft({
             <option value="control">Control the heating valve</option>
           </select>
         </label>
-        <label>
-          Drawing layout
-          <select
-            aria-label="Drawing layout"
-            value={layout}
-            onChange={(e) =>
-              reset(() => {
-                setValveResponse("standard");
-                setLayout(e.target.value);
-              })
-            }
-          >
-            <option value={groupedLayout}>Grouped Activities</option>
-            {groupedLayout === "ordered-activities" && (
-              <option value="positioned-activities">
-                Earlier grouped file order
-              </option>
-            )}
-            {groupedLayout !== "activities" && (
-              <option value="activities">
-                Grouped Activities (previous layout)
-              </option>
-            )}
-            <option value="flat">Single root drawing</option>
-          </select>
-        </label>
+        {!parallel && (
+          <label>
+            Drawing layout
+            <select
+              aria-label="Drawing layout"
+              value={layout}
+              onChange={(e) =>
+                reset(() => {
+                  setValveResponse("standard");
+                  setLayout(e.target.value);
+                })
+              }
+            >
+              <option value={groupedLayout}>Grouped Activities</option>
+              {groupedLayout === "ordered-activities" && (
+                <option value="positioned-activities">
+                  Earlier grouped file order
+                </option>
+              )}
+              {groupedLayout !== "activities" && (
+                <option value="activities">
+                  Grouped Activities (previous layout)
+                </option>
+              )}
+              <option value="flat">Single root drawing</option>
+            </select>
+          </label>
+        )}
         {canTaperEarly && (
           <label>
             Heating valve response
@@ -399,6 +435,13 @@ export function NativeInlineDraft({
           />
         </label>
       </fieldset>
+      {parallel && (
+        <p>
+          Local copy only. This uses built-in blocks, ordered Activities and two
+          alternating pulse timers. Review and save leave the controller
+          unchanged.
+        </p>
+      )}
       {details && (
         <p role="status">
           {details.root_members} root blocks · {details.added_records} added
@@ -415,11 +458,43 @@ export function NativeInlineDraft({
           {purpose === "observe"
             ? "The existing valve wiring is preserved."
             : "The draft connects the valve to the protected heat command."}
+          {parallel &&
+            purpose === "control" &&
+            " The fan wiring stays in place."}
           {earlyTaper &&
             " Early taper selected. Verify discharge temperature under load."}
           {lowGain &&
             " Low gain selected. Check warm-up and peak temperature under load."}
         </p>
+      )}
+      {details && validReheatSettings(details.new_avs) && (
+        <table className="native-fan-sources">
+          <caption>
+            Draft adjustments · Verify mapping separately in the supervisory
+            system
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Point</th>
+              <th scope="col">BACnet object</th>
+              <th scope="col">Default</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[
+              ["VLV-LOCKOUT-CFM", "CFM"],
+              ["MAX-DA-T", "°F"],
+            ].map(([k, unit]) => (
+              <tr key={k}>
+                <th scope="row">{k}</th>
+                <td>{details.new_avs[k].object}</td>
+                <td>
+                  {details.new_avs[k].default} {unit}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
       {identifierCounts && applicable && (
         <details>

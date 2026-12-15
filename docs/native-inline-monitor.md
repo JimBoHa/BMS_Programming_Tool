@@ -1150,6 +1150,51 @@ For new grouped reviews, Studio writes each generated Activity before its ports 
 
 New CLI reviews use `--layout ordered-activities` by default. Previously reviewed files can still be reproduced with `--layout activities` or `--layout positioned-activities`. Exporting an older sealed CLI review that omitted the layout also reproduces its original file.
 
+## Reviewing a saved fan and valve drawing
+
+In **Program**, select a retained native backup and choose **Inspect retained
+native backup**. Expand **Draft a parallel fan-powered reheat program**. The
+source of the assignments is the saved application and its two parameter
+files. No interface is required. Check the fan output, current input, duct
+probe and hot-water valve against the intended box. Verify the switch in
+the field under both start and stop conditions.
+
+The tool traces the fan wiring before offering the draft. The detected
+path determines which existing decision the draft uses.
+
+| Fan control | Decision checked against the local current switch |
+| --- | --- |
+| Relay | The command feeding the relay |
+| Variable speed | The present request, preceding drive request and speed output |
+| Zone state | The final decision from the saved state table |
+| Follower | The incoming fan request, with all four saved master links checked |
+
+For a follower, review the device and point references under **Saved master
+references**. Check the real source device and delivery of current values
+separately. An ambiguous reference, missing proof or unrecognized path
+cannot qualify a local control drawing.
+
+Start with **Observe existing controls** to leave the valve wiring in place.
+For **Control the heating valve**, the review also reconstructs the
+observation version and compares their connections. Only the heating valve
+may change its source. The parallel sequence requires current proof when
+the fan is requested, even if primary flow is adequate. When both fan
+signals are off, sufficient primary flow can permit heat. Either design
+reduces permitted heat near the discharge ceiling.
+
+Choose **Review local program**. Check the actual object numbers and defaults
+under **Draft adjustments**. Supervisory mapping is a separate task.
+**Save reviewed program file** rechecks the original capture, fan wiring
+and settings before exporting the local copy. Changing the purpose,
+response, first instance or selected backup requires a new review.
+
+The local review and export requests use `parallel_fan: true`, the saved
+`parallel_archive.binding_sha256` as `parallel_archive_sha256`, built-in
+blocks, ordered Activities and alternating pulses. The binding is specific
+to the selected archive and route. It gives no authority to transfer the
+file. Existing relay transfer requests continue to use their original
+receipt format. No live procedure is added for the other fan profiles.
+
 ## Inspecting parallel fan inputs before a draft
 
 Use the three files from one controller capture. This check runs locally and
