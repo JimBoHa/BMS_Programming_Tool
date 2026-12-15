@@ -24,6 +24,7 @@ from .models import StrictModel
 from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
 from .native_counter_readback import counter_reads
+from .native_inactive_priority import priority_state
 from .native_snapshot_restore import Hash, Identifier, records
 from .property_evidence import PropertyEvidence
 
@@ -53,6 +54,7 @@ class InstalledReview(CheckpointReview):
     slow_identity_reads: StrictBool = False
     recover_missing_counter_reply: StrictBool = False
     verify_recovered_restore: StrictBool = False
+    measured_history_sha256: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 def identity_scope(native, options, session):
@@ -145,13 +147,24 @@ def installed_source(native, options, record):
     live = references[-1].get("counter_readback") or {}
     if any(r.get("returned_image") for r in references):
         raise ValueError("The stored evidence refers to a returned original.")
-    return confirmed_source(native, intent, events[-1], references, live, payload, installed=True)
+    return confirmed_source(
+        native,
+        intent,
+        events[-1],
+        references,
+        live,
+        payload,
+        installed=True,
+        measured_history=options.measured_history_sha256,
+    )
 
 
 def source(native, options):
     record = native.storage.receipt(options.receipt_id)
     if isinstance(options, InstalledReview):
         if options.verify_recovered_restore:
+            if options.measured_history_sha256:
+                raise ValueError("Measured history requires an acknowledged grouped installation.")
             from .native_recovered_checkpoint import recovered_source
 
             return recovered_source(native, options, record)
@@ -207,7 +220,9 @@ def source(native, options):
     return confirmed_source(native, intent, after[-1], recalls[-2:], live, payload, installed=False)
 
 
-def confirmed_source(native, intent, tip, recalls, live, payload, *, installed):
+def confirmed_source(
+    native, intent, tip, recalls, live, payload, *, installed, measured_history=None
+):
     desired = live.get("live_seconds")
     digest = sha(MoiIdentity(payload).data)
     if (
@@ -263,7 +278,23 @@ def confirmed_source(native, intent, tip, recalls, live, payload, *, installed):
             )
     position = elapsed_location(files, change, live["object"])
     original_position = elapsed_location(initial, change, live["object"])
-    if initial[12][original_position : original_position + 4] != desired.to_bytes(4, "big"):
+    if measured_history is not None:
+        from .native_measured_elapsed import verify
+
+        if not installed or name != "ZN-TOCC":
+            raise ValueError(
+                "Expected the measured temporary occupancy point of an installed image."
+            )
+        verify(
+            native,
+            intent,
+            initial,
+            recalls,
+            evidence=measured_history,
+            obj=live["object"],
+            seconds=desired,
+        )
+    elif initial[12][original_position : original_position + 4] != desired.to_bytes(4, "big"):
         raise ValueError("The verified original did not store the same positive elapsed time.")
     if files[12][position : position + 4] != bytes(4):
         raise ValueError("An elapsed checkpoint requires the original zero storage discrepancy.")
@@ -273,23 +304,6 @@ def confirmed_source(native, intent, tip, recalls, live, payload, *, installed):
         files,
         {"object": live["object"], "name": name, "seconds": desired, "original": digest},
     )
-
-
-def priority_state(priorities, *, verify_inactive_priority_16):
-    if len(priorities) != 16:
-        raise ValueError("The binary counter has an incomplete priority array.")
-    if verify_inactive_priority_16:
-        last = priorities[15]
-        if (
-            not all(getattr(p, "_choice", None) == "null" for p in priorities[:15])
-            or getattr(last, "_choice", None) != "enumerated"
-            or int(last.enumerated) != 0
-        ):
-            raise ValueError("Expected only inactive Enumerated zero at priority 16.")
-        return {"inactive_priority_16": {"type": "enumerated", "value": 0}}
-    if any(getattr(p, "_choice", None) != "null" for p in priorities):
-        raise ValueError("The binary counter has a command or an incomplete priority array.")
-    return {}
 
 
 async def point(native, session, intent, bound, *, verify_inactive_priority_16=False, missed=None):
@@ -350,6 +364,11 @@ async def prepare(native, options, session, recovery_info):
         raise ValueError("The returned program or saved data changed. Read back again.")
     if await point(native, session, intent, bound, **check) != before:
         raise ValueError("Binary state history changed during preflight.")
+    if isinstance(options, InstalledReview) and options.measured_history_sha256:
+        from .native_measured_elapsed import recheck
+
+        await recheck(native, session, intent, bound, before, options.measured_history_sha256)
+        wait["measured_history_sha256"] = options.measured_history_sha256
     if source(native, options)[1] != tip:
         raise ValueError("The stored counter readback changed during review.")
     return (
@@ -451,6 +470,10 @@ async def apply(native, request, *, installed=False):
                 raise ValueError("The reviewed device identity timing changed.")
             if options.verify_inactive_priority_16 != ("inactive_priority_16" in body["history"]):
                 raise ValueError("The reviewed priority confirmation changed.")
+            if getattr(options, "measured_history_sha256", None) != body.get(
+                "measured_history_sha256"
+            ):
+                raise ValueError("The selected measured history changed.")
             _, fresh, files, proof = await prepare(native, options, session, reads)
             if files != old or any(body[k] != v for k, v in proof.items()):
                 raise ValueError("The counter, binary history or returned configuration changed.")

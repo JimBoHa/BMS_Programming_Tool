@@ -1623,6 +1623,10 @@ values from the recorded scope and check for further activity. Verify the
 saved totals after restart. This option preserves history without commanding
 occupancy or changing a schedule. Omit it for the two fan points alone.
 
+If the controller still reports the measured seconds but saved a zero after
+restart, use the [installed timer check](native-application-transfer.md#temporary-occupancy-measured-before-a-parallel-transfer)
+to compare the other five totals and the recorded transfer history.
+
 Use the two completed fan-profile trials and both verified returns to the
 same effective program. Capture the controller again. In the retained
 `inline-sequence/draft/review` request select `parallel_fan: true`,

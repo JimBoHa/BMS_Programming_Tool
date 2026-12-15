@@ -5,6 +5,12 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [installed timer check](docs/native-application-transfer.md#temporary-occupancy-measured-before-a-parallel-transfer)
+can verify a temporary occupancy timer on an installed parallel controller
+when the live elapsed time matches its reviewed history and only the saved
+timer returned to zero. It checks the five other counters, both fan points
+and command priorities before saving the existing elapsed time.
+
 The [effective fan output check](docs/native-inline-monitor.md#checking-the-effective-fan-output)
 can include the output after overrides in a saved parallel reheat drawing.
 It requires agreement with the automatic request and independent current
