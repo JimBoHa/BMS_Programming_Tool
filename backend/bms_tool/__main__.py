@@ -84,6 +84,11 @@ def main():
         help="List saved input assignments and check the fan proof path without making a draft.",
     )
     parallel.add_argument("--purpose", choices=("observe", "control"))
+    parallel.add_argument(
+        "--check-fan-output",
+        action="store_true",
+        help="Also require the effective fan output to agree with the automatic request and current switch in this local draft.",
+    )
     fan_profile = parallel.add_mutually_exclusive_group()
     fan_profile.add_argument(
         "--master-instance",
@@ -167,13 +172,14 @@ def main():
             if args.inspect_inputs:
                 if (
                     args.purpose is not None
+                    or args.check_fan_output
                     or args.output is not None
                     or args.review_sha256 is not None
                     or args.low_gain
                     or args.early_taper
                 ):
                     parser.error(
-                        "--inspect-inputs cannot select a response, draft purpose or export."
+                        "--inspect-inputs cannot select fan checks, a response, a draft purpose or export."
                     )
                 from .native_inline_draft import inspect_parallel_inputs
 

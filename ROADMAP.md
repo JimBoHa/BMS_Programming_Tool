@@ -5,6 +5,12 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [effective fan output check](docs/native-inline-monitor.md#checking-the-effective-fan-output)
+can include the output after overrides in a saved parallel reheat drawing.
+It requires agreement with the automatic request and independent current
+switch. Verify reader behavior and valve closure on the installed hardware
+before extending the live transfer workflow.
+
 The [saved fan and valve review](docs/native-inline-monitor.md#reviewing-a-saved-fan-and-valve-drawing)
 shows the actual output and input assignments in a retained backup. It
 supports local relay, variable-speed, zone-state and follower drafts.

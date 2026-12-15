@@ -74,6 +74,7 @@ export function NativeInlineDraft({
     catalogue ? "built-in" : source.capture_id,
   );
   const [purpose, setPurpose] = useState("observe");
+  const [checkFanOutput, setCheckFanOutput] = useState(false);
   const [valveResponse, setValveResponse] = useState("standard");
   const earlyTaper = valveResponse === "early";
   const lowGain = valveResponse === "low-gain";
@@ -113,6 +114,7 @@ export function NativeInlineDraft({
     canTaperEarly,
     lowGainAvailable,
     valveResponse,
+    checkFanOutput,
     guardedSampling,
     alternatingPulses,
     first,
@@ -176,6 +178,7 @@ export function NativeInlineDraft({
         ? {
             parallel_fan: true,
             parallel_archive_sha256: parallel.binding_sha256,
+            ...(checkFanOutput ? { check_fan_output: true } : {}),
           }
         : {}),
       ...(identifierCounts ? { include_identifier_counts: true } : {}),
@@ -203,7 +206,14 @@ export function NativeInlineDraft({
         const response = r.compilation?.discharge_response;
         if (
           (parallel
-            ? !matchesFanReview(source, parallel, r, purpose, Number(first))
+            ? !matchesFanReview(
+                source,
+                parallel,
+                r,
+                purpose,
+                Number(first),
+                checkFanOutput,
+              )
             : r.profile !== profile || r.parallel_fan === true) ||
           r.snapshot_sha256 !== source.snapshot_sha256 ||
           r.capture_id !== source.capture_id ||
@@ -422,6 +432,27 @@ export function NativeInlineDraft({
             </span>
           </label>
         )}
+        {parallel && (
+          <label>
+            Fan command check
+            <select
+              aria-label="Fan command check"
+              aria-describedby="fan-command-check-hint"
+              value={checkFanOutput ? "effective" : "request"}
+              onChange={(e) =>
+                reset(() => setCheckFanOutput(e.target.value === "effective"))
+              }
+            >
+              <option value="request">Automatic request and current</option>
+              <option value="effective">Also check the effective output</option>
+            </select>
+            <span id="fan-command-check-hint">
+              {checkFanOutput
+                ? "The automatic request, output after overrides and current switch must agree. If all three are off, heat also requires primary airflow. This draft still needs field verification."
+                : "This checks the automatic request against the current switch. A higher-priority override can change the fan output without changing the request."}
+            </span>
+          </label>
+        )}
         <label>
           First new object instance
           <input
@@ -440,6 +471,14 @@ export function NativeInlineDraft({
           Local copy only. This uses built-in blocks, ordered Activities and two
           alternating pulse timers. Review and save leave the controller
           unchanged.
+        </p>
+      )}
+      {parallel && applicable?.effective_fan_output && (
+        <p role="status">
+          The local drawing reads the present value of{" "}
+          {applicable.effective_fan_output.object} after overrides. Its fan
+          output reader is {applicable.effective_fan_output.reader}. No field
+          proof has been collected for this drawing.
         </p>
       )}
       {details && (

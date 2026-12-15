@@ -160,17 +160,44 @@ export function validReheatSettings(settings: Data | undefined) {
   );
 }
 
+function matchesFanOutput(
+  archive: FanArchive,
+  report: Data,
+  first: number,
+  enabled: boolean,
+) {
+  const output = report.effective_fan_output;
+  const drawing = report.compilation;
+  const reader = drawing?.runtime?.fan_output_reader;
+  if (!enabled) return output === undefined && reader === undefined;
+  if (typeof reader !== "string" || !/^556,[1-9][0-9]{0,6}$/.test(reader))
+    return false;
+  const instance = Number(reader.slice(4));
+  return (
+    instance > first &&
+    instance <= 4194302 &&
+    Array.isArray(drawing.added_objects) &&
+    drawing.added_objects.filter((id: unknown) => id === reader).length === 1 &&
+    output?.reader === reader &&
+    output.object === archive.points.fan_command.object &&
+    output.property === 85 &&
+    output.field_verified === false
+  );
+}
+
 export function matchesFanReview(
   source: SnapshotRestoreArchive,
   expected: FanArchive,
   report: Data,
   purpose: string,
   first: number,
+  checkFanOutput = false,
 ) {
   const drawing = report.compilation;
   const delta = report.comparison;
   const observe = purpose === "observe";
   return (
+    matchesFanOutput(expected, report, first, checkFanOutput) &&
     report.profile === expected.draft_profile &&
     report.parallel_fan === true &&
     report.physical_proof_verified === false &&

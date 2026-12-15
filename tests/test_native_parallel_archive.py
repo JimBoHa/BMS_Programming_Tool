@@ -156,7 +156,11 @@ def test_archive_choice_is_exclusive_to_the_local_parallel_review():
         "parallel_archive_sha256": "a" * 64,
     }
     RetainedDraft(**request)
+    RetainedDraft(**request, check_fan_output=True)
     for patch in [
+        {"check_fan_output": 1},
+        {"check_fan_output": "true"},
+        {"check_fan_output": True, "parallel_archive_sha256": None},
         {"parallel_fan": False},
         {"layout": "flat"},
         {"sampling": "clock-edge"},
@@ -236,6 +240,36 @@ async def test_closed_interface_rebuild_and_download(
         for patch in ({"purpose": "observe"}, {"parallel_archive_sha256": "e" * 64}):
             refused = await client.post(url + "/export", json={**export, **patch})
             assert refused.status_code == 422
+        enabled = {**body, "check_fan_output": True}
+        updated = await client.post(url + "/review", json=enabled)
+        assert updated.status_code == 200
+        description = updated.json()
+        assert description["review_sha256"] != data["review_sha256"]
+        assert (
+            description["effective_fan_output"]["object"] == fan["points"]["fan_command"]["object"]
+        )
+        for invalid in (
+            {**export, "check_fan_output": True},
+            {**body, "review_sha256": description["review_sha256"]},
+        ):
+            refused = await client.post(url + "/export", json=invalid)
+            assert refused.status_code == 422
+        copied = await client.post(
+            url + "/export", json={**enabled, "review_sha256": description["review_sha256"]}
+        )
+        assert copied.status_code == 200
+        assert (
+            copied.content
+            == compile_parallel(
+                peer.files,
+                FIRST,
+                purpose="control",
+                low_gain=True,
+                check_fan_output=True,
+                **selection,
+            )[0]
+        )
+        assert copied.content != payload.content
         if mode == "relay":
             observe = await client.post(
                 url + "/review", json={**body, "purpose": "observe", "low_gain": False}
