@@ -285,6 +285,29 @@ to an acknowledged inline installation or retained application restore.
    preserves the installed application and the original receipt history.
    An inconclusive result requires readback. Do not repeat the write.
 
+#### Temporary occupancy measured before a parallel transfer
+
+A grouped parallel installation may have carried a newer elapsed time than
+the original saved slot. Use this option only if the transfer receipt
+confirmed all six measured totals. Review two independent captures. Both
+must show that exact application and a zero saved occupancy timer. The
+running timer must still match the reviewed measurement. The other five
+saved totals must match the measured values.
+
+For this case, supply `measured_history_sha256` from the receipt's
+`compilation.fan_history.evidence_sha256` in the installed elapsed review.
+Use the controller's exact `expected_firmware` and the current inactive
+priority option. If all slots are empty after restart, leave
+`verify_inactive_priority_16` off. Set it only if slot 16 holds inactive
+Enumerated zero and every higher priority is empty. Check the actual slots
+again after a restart. The tool checks both fan points and temporary occupancy
+again during review and confirmation. It accepts no replacement seconds
+from the caller. A changed counter or other activity invalidates the plan.
+
+The existing confirmation saves the same elapsed seconds once. Reopen the
+receipt and check the saved timer and all five other totals. An uncertain
+reply requires readback. Never repeat the write.
+
 #### File exchange deadline
 
 Before sending a command, the tool checks the reviewed application and

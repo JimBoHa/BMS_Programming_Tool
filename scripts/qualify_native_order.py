@@ -64,6 +64,7 @@ BACKEND = [
     "native_elapsed_read_recovery",
     "native_monitor_return",
     "native_elapsed_checkpoint",
+    "native_measured_elapsed",
     "native_recovered_checkpoint",
     "native_dispatch_deadline",
     "native_block_reply",
@@ -117,7 +118,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1841
+BACKEND_CASES = 1856
 BROWSER_CASES = 569
 PREFILL_CASES = 6
 
