@@ -1663,6 +1663,13 @@ released or only inactive Enumerated zero in slot 16. The priority state
 must stay the same throughout the sample pair.
 Both reads must agree. A partial cycle or a decrease requires investigation.
 
+The same selection also covers a backup with zero elapsed seconds on an
+inactive `ZN-TOCC` when both live readings show the same positive runtime.
+The saved and live occupancy change counts must match and be positive.
+All four fan totals must match the backup. Only the elapsed value differs
+in the proposed and recovery copies. The original backup stays intact.
+If a fan starts or a total changes, repeat the review with fresh readings.
+
 Carry the comparison digest into the grouped review and confirm the history
 with the transfer. The later valve review and recovery use the same six
 values from the recorded scope and check for further activity. Verify the

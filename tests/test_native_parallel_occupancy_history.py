@@ -56,12 +56,14 @@ def simulate(peer, persist):
     peer.do_ReinitializeDeviceRequest = MethodType(save, peer)
 
 
-async def exercise(link, monkeypatch, *, combined=False):
+async def exercise(link, monkeypatch, *, combined=False, timer_only=False):
     setup = counters.target_with_counter
 
     async def prepare(*args, **kwargs):
         peer, native, opts, values, seen = await setup(*args, **kwargs)
         peer.files = with_occupancy(peer.files)
+        if timer_only:
+            peer.files[12] = peer.files[12][:-5] + slot(0)
         before = peer.do_ReadPropertyRequest
         slots = [PriorityValue(null=()) for _ in range(15)] + [PriorityValue(enumerated=0)]
 
@@ -71,7 +73,7 @@ async def exercise(link, monkeypatch, *, combined=False):
             value = {
                 75: ObjectIdentifier((5, 974)),
                 77: CharacterString("ZN-TOCC"),
-                15: Unsigned(8),
+                15: Unsigned(6 if timer_only else 8),
                 33: Unsigned(311),
                 85: Enumerated(0),
                 81: Boolean(False),
@@ -92,23 +94,35 @@ async def exercise(link, monkeypatch, *, combined=False):
         return peer, native, opts, values, seen
 
     monkeypatch.setattr(counters, "target_with_counter", prepare)
+    if timer_only:
+        monkeypatch.setattr(group, "advance", lambda values: None)
     monkeypatch.setattr(paired, "emulate_persistence", simulate)
     return await group.selected(link, monkeypatch, include_occupancy=True, combined=combined)
 
 
-@pytest.mark.parametrize("combined", [False, True])
+@pytest.mark.parametrize(
+    "combined,timer_only",
+    [(False, False), (True, False), (True, True)],
+    ids=["False", "True", "timer-only"],
+)
 async def test_grouped_install_and_return_preserve_all_six_totals(
-    native_link, monkeypatch, combined
+    native_link, monkeypatch, combined, timer_only
 ):
     peer, _, _, native, _ = native_link
-    req, plan, expected, _ = await exercise(native_link, monkeypatch, combined=combined)
+    req, plan, expected, _ = await exercise(
+        native_link, monkeypatch, combined=combined, timer_only=timer_only
+    )
     assert peer.events.count(("state", "start-restore")) == (0 if combined else 4)
     original = dict(peer.files)
     proof = plan["compilation"]["fan_history"]
     assert proof["measurement"]["points"][totals.OCCUPANCY]["live"] == {
-        "changes": 8,
+        "changes": 6 if timer_only else 8,
         "seconds": 311,
     }
+    if timer_only:
+        rows = proof["measurement"]["points"]
+        assert rows[totals.OCCUPANCY]["saved"] == {"changes": 6, "seconds": 0}
+        assert all(rows[name]["live"] == rows[name]["saved"] for name in totals.POINTS)
     actual = await group.install(native, plan, True)
     assert actual["result"]["status"] == "verified", actual["result"]
     assert actual["result"]["fan_history_readback"]["matched"]
@@ -175,6 +189,43 @@ def test_partial_or_reset_occupancy_history_excluded(changes, seconds):
     }
     live[totals.OCCUPANCY] = {"changes": changes, "seconds": seconds}
     assert totals.compare(points, saved, [live, live])[1] == "diverged"
+
+
+def test_idle_timer_only_requires_five_matching_totals_and_two_equal_reads():
+    files, capture, _, _ = original()
+    files[12] = files[12][:-5] + slot(0)
+    points, saved, digest = totals.retained(files, capture["identity"], include_occupancy=True)
+    live = deepcopy(saved)
+    live[totals.OCCUPANCY]["seconds"] = 74231
+    pair = [deepcopy(live), deepcopy(live)]
+    rows, status = totals.compare(points, saved, pair)
+    assert status == "live_ahead"
+    assert totals.compare(points, saved, [saved, live])[1] == "unstable"
+    proof = totals.binding(capture, digest, rows, status, pair)
+    assert history.checked_history(capture, files, pair, seal(proof)) == proof
+    original_image, app, *_ = merged(files)
+    patch = paired.copies.edits(app, rows)
+    changed = {k for k, (before, after) in patch.items() if before != after}
+    assert changed == {(168 << 22 | 974, 33)}
+    image = paired.copies.carry(original_image, rows)
+    assert MoiIdentity(image).data == MoiIdentity(paired.copies.rebuild(app, patch)).data
+    assert files[12][-5:] == slot(0)
+    for key in points:
+        for field in totals.FIELDS:
+            if key == totals.OCCUPANCY and field == "seconds":
+                continue
+            mismatched = deepcopy(live)
+            mismatched[key][field] += 1
+            assert totals.compare(points, saved, [mismatched] * 2)[1] == "diverged"
+            with pytest.raises(ValueError, match="changed"):
+                history.checked_history(capture, files, [mismatched] * 2, seal(proof))
+    changed = deepcopy(live)
+    changed[totals.OCCUPANCY]["seconds"] += 1
+    with pytest.raises(ValueError, match="changed"):
+        history.checked_history(capture, files, [changed] * 2, seal(proof))
+    for count in (saved, live):
+        count[totals.OCCUPANCY]["changes"] = 0
+    assert totals.compare(points, saved, [live] * 2)[1] == "diverged"
 
 
 def test_other_binary_value_is_not_temporary_occupancy():
