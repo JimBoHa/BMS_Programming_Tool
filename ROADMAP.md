@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The [returned calculation review](docs/native-inline-monitor.md#review-a-returned-calculation-after-an-interrupted-connection)
+uses a new live observation and a new backup after a verified original
+return. It preserves the original receipt and settings and requires a
+separate, confirmed review to connect the valve.
+
 The [returned timer check](docs/native-application-transfer.md#timer-on-a-returned-valve-program)
 verifies the original control program after an interrupted valve connection.
 The calculation stays separate from the running valve until a fresh review,

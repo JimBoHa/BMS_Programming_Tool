@@ -17,6 +17,7 @@ from . import native_parallel_valve_history as measured
 from . import native_preflight_reads as preflight
 from . import native_snapshot_restore as restore
 from . import native_valve_response_change as response_change
+from .application_files import ROUTED_BLOCK_PAUSE
 from .application_preservation import runtime_parameter_changes
 from .application_store import PROFILE as APPLICATION_PROFILE
 from .application_store import utc
@@ -47,6 +48,9 @@ class ValveReview(DeviceDetailsRequest):
     capture_id: restore.Identifier
     snapshot_sha256: restore.Hash
     observation_receipt_id: restore.Identifier
+    recovered_valve_receipt_id: restore.Identifier | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     observation_sha256: restore.Hash
     control_draft_sha256: restore.Hash
     scheduled_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
@@ -171,11 +175,19 @@ def drawing_changes(observed, controlled, graph):
     )
 
 
-def connect(files, observation, control, graph, *, parallel_proof=None, measured_pair=None):
+def connect(
+    files, observation, control, graph, *, parallel_proof=None, measured_pair=None, returned=None
+):
     """Use current saved values, never values copied back from the earlier drawing."""
     old, expected = MoiIdentity(observation), MoiIdentity(control)
     stored = MoiIdentity(files[3])
-    if old.data != stored.data:
+    if returned is not None:
+        if (
+            sha(old.data) != returned["observation_sha256"]
+            or sha(stored.data) != returned["native_sha256"]
+        ):
+            raise ValueError("The current application differs from the verified return.")
+    elif old.data != stored.data:
         raise ValueError("The running program differs from the reviewed observation.")
     runtime = ParameterApplication(files[3], files[11], files[12])
     _, counters, _ = runtime_parameter_changes(stored, runtime)
@@ -246,6 +258,8 @@ def connect(files, observation, control, graph, *, parallel_proof=None, measured
 
 
 def binding(native, options, identity, *, history=None):
+    from .native_returned_calculation import binding as returned_binding
+
     read = readback.GroupedReadback(
         **options.model_dump(include=set(DeviceDetailsRequest.model_fields)),
         operation_id="bind-grouped-readback",
@@ -254,10 +268,15 @@ def binding(native, options, identity, *, history=None):
     source, observation = readback.reviewed(native, read)
     if source["identity"] != identity:
         raise ValueError("This observation belongs to a different controller.")
+    recovery_id = options.recovered_valve_receipt_id
     if history is not None:
         # Reconstruct even years later. A past receipt can never authorize a fresh application.
         if history["evidence_sha256"] != options.observation_sha256:
             raise ValueError("The grouped observation reference changed.")
+        if history.get("returned_calculation") != returned_binding(
+            native, source, recovery_id, historical=True
+        ):
+            raise ValueError("The historical observation differs from its original return.")
         return source, observation, history
     station = next(
         (
@@ -267,9 +286,14 @@ def binding(native, options, identity, *, history=None):
         ),
         None,
     )
-    if station != source or source["connector_config"] != native.bacnet.config:
+    expected = (
+        native.storage.receipt(recovery_id, include_events=False)["intent"]
+        if recovery_id
+        else source
+    )
+    if station != expected or source["connector_config"] != native.bacnet.config:
         raise ValueError("Select the latest grouped observation on this connection.")
-    proof = readback.latest(native, source, observation)
+    proof = readback.latest(native, source, observation, recovered_valve_receipt_id=recovery_id)
     if proof["evidence_sha256"] != options.observation_sha256:
         raise ValueError("Review the latest matching grouped observation.")
     return (
@@ -283,6 +307,7 @@ def binding(native, options, identity, *, history=None):
                 "last_restore_time",
                 "finished_at",
                 "comparison",
+                *(("returned_calculation",) if recovery_id else ()),
             )
         },
     )
@@ -290,8 +315,13 @@ def binding(native, options, identity, *, history=None):
 
 def compile_valve(native, options, identity, files, *, history=None):
     if options.previous_valve is not None:
+        if options.recovered_valve_receipt_id:
+            raise ValueError("A response change cannot use a returned calculation.")
         return response_change.compile_change(native, options, identity, files, history)
     source, observation, proof = binding(native, options, identity, history=history)
+    restored = proof.get("returned_calculation")
+    if restored and restored["control_draft_sha256"] != options.control_draft_sha256:
+        raise ValueError("Use the same control drawing as the interrupted connection.")
     req = source["grouped_request"]
     if (
         req.get("early_taper", False) is not options.early_taper
@@ -347,6 +377,7 @@ def compile_valve(native, options, identity, files, *, history=None):
         graph,
         parallel_proof=report["comparison"] if options.parallel_fan else None,
         measured_pair=measured_pair,
+        returned=restored,
     )
     identifiers = draft.compare_identifiers(observation, payload)
     if (
@@ -374,6 +405,11 @@ def compile_valve(native, options, identity, files, *, history=None):
             else {}
         ),
         "observation": proof,
+        **(
+            {"routed_block_pause_seconds": ROUTED_BLOCK_PAUSE}
+            if restored and source["target"].get("dnet") is not None
+            else {}
+        ),
         "root": graph["root_ref"],
         "target": source["target"],
         "control_draft_sha256": options.control_draft_sha256,
@@ -436,7 +472,12 @@ async def guard(native, session, identity, compilation):
         raise ValueError("The live allocation changed during the controller review.")
     if (
         await verify_station() != evidence["last_restore_time"]
-        or readback.latest(native, source, grouped.reconstruct(native, source))["evidence_sha256"]
+        or readback.latest(
+            native,
+            source,
+            grouped.reconstruct(native, source),
+            recovered_valve_receipt_id=evidence.get("returned_calculation", {}).get("receipt_id"),
+        )["evidence_sha256"]
         != evidence["evidence_sha256"]
     ):
         raise ValueError("The grouped observation or startup changed during the live check.")

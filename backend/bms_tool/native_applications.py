@@ -1972,7 +1972,7 @@ class NativeApplications(
         return capacity
 
     async def dispatch_reviewed_image(
-        self, session, receipt_id, output, chunk, before, *, prefix=""
+        self, session, receipt_id, output, chunk, before, *, prefix="", paced=False
     ):
         """Use the same guarded File 3 transfer for apply and exact-original recovery."""
         self.phase("starting reviewed application restore")
@@ -1999,7 +1999,9 @@ class NativeApplications(
         def block(detail, packet):
             before("dispatch-application-block", detail)(packet)
 
-        transfer = await self.files.write(session, 3, output, before_send=block, chunk=chunk)
+        transfer = await self.files.write(
+            session, 3, output, before_send=block, chunk=chunk, **({"paced": True} if paced else {})
+        )
         self.storage.event(receipt_id, prefix + "application-file-acknowledged", transfer)
         self.phase("committing reviewed application")
         await self.files.state(
@@ -2691,7 +2693,18 @@ class NativeApplications(
 
                         return dispatch
 
-                    await self.dispatch_reviewed_image(session, receipt_id, output, chunk, before)
+                    pace = (
+                        inline_operation is grouped_valve
+                        and "routed_block_pause_seconds" in intent["compilation"]
+                    )
+                    await self.dispatch_reviewed_image(
+                        session,
+                        receipt_id,
+                        output,
+                        chunk,
+                        before,
+                        **({"paced": True} if pace else {}),
+                    )
                     result.update(protocol_accepted=True, may_have_applied=True)
                     readiness = await self.wait_for_restore_readiness(session, intent)
                     result["restore_readiness"] = readiness

@@ -1677,6 +1677,34 @@ test checks the primary-air path. It cannot verify the running fan, switch
 closure under load or physical valve travel. The original heating command
 continues to control the valve throughout this observation.
 
+### Review a returned calculation after an interrupted connection
+
+Use this path only when the original application has been independently
+verified after an interrupted valve connection. A return keeps the existing
+valve logic in control. If the timer readback remains pending, first finish
+the [returned timer check](native-application-transfer.md#timer-on-a-returned-valve-program).
+
+1. Keep the calculation receipt and the interrupted valve receipt. Reconnect
+   to the original controller on its original route. The most recent transfer
+   on that route must be the confirmed return. The tool checks the entire
+   chain back to the calculation, including settings merged into the return
+   image, the recovered file and any elapsed-time confirmation.
+2. Call `inline-sequence/grouped/observe` with the calculation receipt in
+   `receipt_id` and the interrupted receipt in `recovered_valve_receipt_id`.
+   Check the result under `returned_calculation`. The file before and after
+   sampling must match the returned image. Measurements before the return
+   are ineligible even if the file bytes are unchanged.
+3. Take a fresh backup. In the valve review use the same
+   `recovered_valve_receipt_id`, the original calculation receipt, the new
+   observation digest and the same control draft. Review the current
+   settings and exact valve connection again. A different transfer,
+   changed program or intervening restart invalidates the review.
+4. Apply only the new single-use review. For a routed connection the plan
+   reports `routed_block_pause_seconds`. Each matched File 3 reply is
+   followed by a quarter-second pause before the next block. A missing
+   reply or different offset still stops transmission. No block is resent.
+   Verify the running program, retained settings, inputs and actual response.
+
 ### Connect a verified parallel valve
 
 After the grouped idle observation, capture the unchanged running

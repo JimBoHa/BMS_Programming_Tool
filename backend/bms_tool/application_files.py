@@ -37,6 +37,7 @@ from .bacnet_exchange import confirmed_exchange, validate_block_reply_timeout
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 STATES = frozenset({"start-backup", "end-backup", "start-restore", "end-restore"})
+ROUTED_BLOCK_PAUSE = 0.25
 
 
 class MissingFileReply(ValueError):
@@ -326,7 +327,9 @@ class ApplicationFiles:
                 raise ValueError("Application File made no progress before EOF.")
         raise ValueError("Application File exceeded its chunk budget.")
 
-    async def write(self, session, file_id, data, *, before_send, chunk=384):
+    async def write(self, session, file_id, data, *, before_send, chunk=384, paced=False):
+        if type(paced) is not bool or (paced and file_id != 3):
+            raise ValueError("Block pacing requires a reviewed application stream.")
         if file_id not in self.writable_files:
             raise ValueError("File is outside the reviewed application scope.")
         if not isinstance(data, bytes) or not 1 <= len(data) <= MAX_FILE_BYTES:
@@ -359,4 +362,8 @@ class ApplicationFiles:
             reply = await self.exchange(session, request, AtomicWriteFileACK, before_send=dispatch)
             if reply.fileStartRecord is not None or reply.fileStartPosition != offset:
                 raise ValueError("Application write ACK does not confirm its reviewed offset.")
+            if paced and offset + len(payload) < len(data):
+                # Leave room for other stations between acknowledged requests.
+                # The next exchange still guards the route and invokes its own dispatch.
+                await asyncio.sleep(ROUTED_BLOCK_PAUSE)
         return {"file": file_id, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
