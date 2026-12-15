@@ -573,6 +573,12 @@ can distinguish a new controller-calculated airflow offset from an
 unexpected change during elapsed counter verification. It requires an
 independent live match and preserves the original byte checks.
 
+The [verification backup](docs/native-backup-failures.md#recover-one-lost-verification-read)
+on a reviewed inline monitor or original application return can request
+one lost file block again after the controller acknowledges the transfer
+and passes readiness checks. The option defaults to off and applies to
+one verification only. A pending result still requires receipt review.
+
 The native editing prerequisite integration combines the supported local Real-default
 file-copy editor (`FMT-SIGNAL-DEFAULT-COPY-001`) with explicit backup/readback
 state effects (`COMM-NATIVE-EFFECTS-001`). Both criteria and scopes remain intact.

@@ -15,6 +15,145 @@ from .test_native_applications import apply_request, review
 from .test_native_applications import native_link as native_link  # noqa: F401
 
 
+def test_initial_verification_is_explicit_and_limited_to_supported_transfers():
+    from bms_tool.native_applications import NativeApply, NativeCapture
+    from bms_tool.native_inline_monitor_transfer import MonitorApply
+    from bms_tool.native_snapshot_restore_transfer import RestoreApply
+
+    for model in (MonitorApply, RestoreApply):
+        assert model.model_fields["recover_missing_file_reply"].default is False
+        with pytest.raises(ValidationError) as error:
+            model.model_validate({"recover_missing_file_reply": 1})
+        assert any(
+            e["loc"] == ("recover_missing_file_reply",) and e["type"] == "bool_type"
+            for e in error.value.errors()
+        )
+    for model in (NativeApply, NativeCapture):
+        assert "recover_missing_file_reply" not in model.model_fields
+
+
+@pytest.mark.parametrize(
+    "case", ["once", "original", "default", "second", "abort", "before", "end"]
+)
+async def test_initial_verification_recovers_only_a_confirmed_file_read(
+    native_link, monkeypatch, case
+):
+    from bms_tool.native_inline_monitor_transfer import MonitorApply, review
+
+    from .test_native_inline_monitor import MonitorReview, observation_peer
+
+    peer, bacnet, _, service, target = native_link
+    observation_peer(peer, "")
+    backup = await service.capture(**target, operation_id="initial-test-copy")
+    monitor = await review(
+        service,
+        MonitorReview(
+            **target,
+            operation_id="initial-test-review",
+            capture_id=backup["id"],
+            snapshot_sha256=backup["snapshot_evidence_sha256"],
+            first_instance=100,
+        ),
+    )
+
+    async def transfer(monitor, **extra):
+        req = MonitorApply(
+            operation_id="initial-test-monitor",
+            token=monitor["token"],
+            review_sha256=monitor["review_sha256"],
+            monitor_confirmed=True,
+            application_transfer_confirmed=True,
+            **extra,
+        )
+        return await service.apply_reviewed(req, default_edit=False, inline_kind="inline-monitor")
+
+    if case == "original":
+        applied = await transfer(monitor)
+        assert applied["result"]["status"] == "verified"
+        restore = await service.preview_snapshot_restore(
+            **target,
+            operation_id="initial-test-return",
+            restore_capture_id=backup["id"],
+            restore_snapshot_sha256=backup["snapshot_evidence_sha256"],
+        )
+    start = len(peer.events)
+    ids = []
+    original = peer.do_AtomicReadFileRequest
+
+    async def interrupt(packet):
+        after = ("state", "end-restore") in peer.events[start:]
+        file_id = int(packet.fileIdentifier[1])
+        offset = int(packet.accessMethod.streamAccess.fileStartPosition)
+        if after == (case != "before") and (file_id, offset) == (3, 0):
+            ids.append(packet.apduInvokeID)
+            if len(ids) == 1 or case == "second":
+                peer.events.append(("read", file_id, offset))
+                if case == "abort":
+                    await peer.response(
+                        AbortPDU(True, packet.apduInvokeID, AbortReason.noResponse, context=packet)
+                    )
+                return
+        await original(packet)
+
+    monkeypatch.setattr(peer, "do_AtomicReadFileRequest", interrupt)
+    if case == "end":
+        peer.mode = "drop-end"
+    if case == "original":
+        receipt = await service.apply_snapshot_restore(
+            operation_id="initial-test-restore",
+            token=restore["token"],
+            review_sha256=restore["review_sha256"],
+            historical_application_confirmed=True,
+            application_transfer_confirmed=True,
+            recover_missing_file_reply=True,
+        )
+    else:
+        extra = {} if case == "default" else {"recover_missing_file_reply": True}
+        receipt = await transfer(monitor, **extra)
+
+    events = peer.events[start:]
+    result = receipt["result"]
+    assert not bacnet.app.asap.clientTransactions and not bacnet.lock.locked()
+    if case == "before":
+        assert len(ids) == 1 and result["status"] == "not_sent"
+        assert ("state", "start-restore") not in events
+        assert not receipt["pending"] and "file_read_recovery" not in result
+        return
+    assert events.count(("state", "start-restore")) == 1
+    assert events.count(("state", "end-restore")) == 1
+    assert receipt == service.storage.receipt(receipt["intent"]["id"])
+    assert receipt["intent"].get("recover_missing_file_reply", False) is (case != "default")
+    tail = events[events.index(("state", "end-restore")) + 1 :]
+    if case == "end":
+        assert not ids and "file_read_recovery" not in result
+        assert result["status"] == "unknown" and receipt["pending"]
+        return
+    assert tail[0] == ("state", "start-backup") and tail[-1] == ("state", "end-backup")
+    assert all(x[0] == "read" for x in tail[1:-1])
+    assert result["protocol_accepted"]
+    if case in ("default", "abort"):
+        assert len(ids) == 1
+        assert not result.get("file_read_recovery", {}).get("attempts")
+    else:
+        assert len(ids) == len(set(ids)) == 2
+        (attempt,) = result["file_read_recovery"]["attempts"]
+        assert [attempt["original_invoke_id"], attempt["additional_invoke_id"]] == ids
+        assert attempt["verified"] is (case != "second")
+    if case in ("once", "original"):
+        assert not receipt["pending"] and result["status"] == "verified"
+        assert (
+            result["operational"]
+            and result["native_sha256"] == receipt["intent"]["native_payload_sha256"]
+        )
+        assert result["preservation"][
+            "effective_saved_application_values_verified"
+            if case == "original"
+            else "native_graph_verified"
+        ]
+    else:
+        assert receipt["pending"] and result["status"] == "unknown"
+
+
 def test_extra_file_read_limit_requires_an_explicit_recovery_request():
     base = dict(operation_id="check-file-limit", receipt_id="a" * 32)
     assert NativeReadback(**base).max_extra_file_reads == 1

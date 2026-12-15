@@ -38,6 +38,7 @@ class RestoreApply(StrictModel):
     review_sha256: Hash
     historical_application_confirmed: StrictBool
     application_transfer_confirmed: StrictBool
+    recover_missing_file_reply: StrictBool = False
 
 
 class NativeSnapshotRestoreOperations:

@@ -22,13 +22,21 @@ claim that an unavailable controller has returned to operational status.
 
 ## Recover one lost verification read
 
-When a controller acknowledges the application but the verification backup
-cannot finish, retain the transfer receipt and check the controller status.
-Use the native application `POST /readback` endpoint at the original local
-interface with the existing receipt ID and a new operation ID. The optional
-`recover_missing_file_reply` field accepts a Boolean and defaults to false.
-This option is available only for a pending transfer with a confirmed
-application file and confirmed End Restore. Session authorization still applies.
+The native application API accepts the optional Boolean
+`recover_missing_file_reply` on three requests. It defaults to false.
+Session authorization and all transfer confirmations still apply.
+
+- On `POST /inline-monitor/apply` or `POST /application-restore/apply`,
+  set it to true to allow a replacement read during the first verification
+  backup. The transfer intent records the choice. The option takes
+  effect only after the file and End Restore have both been acknowledged
+  in order and the controller has passed its readiness checks. The source
+  backup, preflight and transfer keep their usual behavior.
+- If verification is unresolved, keep the original receipt and check
+  controller status. For a pending, acknowledged transfer, use
+  `POST /readback` on the original local interface with the receipt ID
+  and a new operation ID. Choose the option again for this request.
+  Never resend the program to fill a missing verification reply.
 
 By default, enabling this option allows one extra read across Files 11, 12
 and 3 combined. If several different blocks have gone unanswered, an operator
@@ -42,7 +50,7 @@ the same route, file, offset and count, with a new transaction identifier.
 The original operation deadline still applies. Device errors, wrong
 positions, malformed matching replies and cancellation do not qualify.
 
-The readback records the attempt under `file_read_recovery.attempts`, including
+The transfer result or later readback records `file_read_recovery.attempts`, including
 the original transaction, the new transaction if dispatched, and the recovered
 block length and digest if validated. The block's verification flag concerns
 only that response. Check the enclosing readback status, native file digest,

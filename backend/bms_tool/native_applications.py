@@ -252,6 +252,15 @@ def backup_effects():
     }
 
 
+def _confirmed_restore(receipt):
+    stages = [event["stage"] for event in receipt["events"]]
+    return (
+        stages.count("application-file-acknowledged") == 1
+        and stages.count("ack-end-restore") == 1
+        and stages.index("application-file-acknowledged") < stages.index("ack-end-restore")
+    )
+
+
 class NativeReadback(InstanceReconcile):
     recover_missing_file_reply: StrictBool = False
     max_extra_file_reads: int = Field(default=1, strict=True, ge=1, le=3)
@@ -1991,6 +2000,13 @@ class NativeApplications(
             self.plans.pop(request.token, None)
             raise ValueError(inline_shadow.TRANSFER_HOLD)
         inline_operation = INLINE_OPERATIONS.get(inline_kind)
+        recover_reply = (
+            (snapshot_restore and isinstance(request, RestoreApply))
+            or (
+                inline_kind == inline_monitor.KIND
+                and isinstance(request, inline_monitor.MonitorApply)
+            )
+        ) and request.recover_missing_file_reply
         if (
             sum(
                 (
@@ -2616,6 +2632,7 @@ class NativeApplications(
                                 request, "name_change_confirmed", False
                             ),
                             "application_transfer_confirmed": True,
+                            **({"recover_missing_file_reply": True} if recover_reply else {}),
                             **recovery,
                         }
                     )
@@ -2642,7 +2659,20 @@ class NativeApplications(
                     readiness = await self.wait_for_restore_readiness(session, intent)
                     result["restore_readiness"] = readiness
                     if readiness["ready"]:
-                        result.update(await self.verify(session, intent))
+                        extra = {}
+                        if recover_reply:
+                            active = self.storage.receipt(receipt_id)
+                            if (
+                                active["intent"] != intent
+                                or not active["pending"]
+                                or active["result"] is not None
+                                or not _confirmed_restore(active)
+                            ):
+                                raise ValueError(
+                                    "Confirm the transfer receipt before verification."
+                                )
+                            extra["recover_missing_file_reply"] = True
+                        result.update(await self.verify(session, intent, **extra))
                     else:
                         result["readback"] = readiness["observation"]
                         latest = next(
@@ -2684,7 +2714,6 @@ class NativeApplications(
             extra = {}
             if request.recover_missing_file_reply:
                 active = self.storage.receipt(request.receipt_id)
-                stages = [event["stage"] for event in active["events"]]
                 outcome = active["result"] or {}
                 if (
                     active != receipt
@@ -2692,10 +2721,7 @@ class NativeApplications(
                     or outcome.get("protocol_accepted") is not True
                     or outcome.get("receipt_id") != intent["id"]
                     or outcome.get("intent_sha256") != intent["evidence_sha256"]
-                    or stages.count("ack-end-restore") != 1
-                    or stages.count("application-file-acknowledged") != 1
-                    or stages.index("application-file-acknowledged")
-                    > stages.index("ack-end-restore")
+                    or not _confirmed_restore(active)
                 ):
                     raise ValueError("Select a pending application with a confirmed transfer.")
                 extra["recover_missing_file_reply"] = True
