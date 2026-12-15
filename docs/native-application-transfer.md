@@ -96,6 +96,11 @@ four-byte typed identities: the root native object header and the root Device
 Object_Identifier property. It does not search and replace numbers or rewrite
 peer identifiers. Gzip output receives a regenerated CRC32 and size trailer.
 
+The format 62/62 reader can recover an Analog Value's Restore Command Priority
+mask from the saved parameter directory. Each of its sixteen bits belongs to
+one command priority. The effective application preserves their order and
+values. Field transfer of an omitted property has a separate datatype check.
+
 Saved parameters are merged using the captured parameter directory's native
 class, object selector, property, storage type and offset. The compiler validates
 slot bounds, overlap, complete dynamic storage coverage and per-value checksums.
@@ -110,6 +115,39 @@ These three files constitute an application and saved-parameter snapshot. They
 are not a firmware image, full BACnet internetwork backup, or claim of arbitrary
 CAF logic editing. This change implements native connected instance editing;
 other application edits require their own typed editor and validation.
+
+## Compare saved output settings
+
+Run the following local inspection with the application, static directory and
+dynamic values from the same capture. Include the original manifest to check
+the file hashes, sizes and saved Device identity. A retained CV application
+requires this manifest so that a factory root cannot be mistaken for the
+assigned Device.
+
+```shell
+bms-tool inspect-native-outputs --application file-3.bin --static file-11.bin --dynamic file-12.bin --manifest manifest.json
+```
+
+For a 60/60 or 62/62 drawing without the saved files, use
+`bms-tool inspect-native-outputs --application file-3.bin --drawing-only`.
+In this mode the saved column and change list are null. Selecting only one
+saved file or mixing them with drawing-only mode fails.
+
+- Read the two columns together. Each output retains the object identifier,
+  stored terminal label, native slots, units, configured output endpoints
+  and stroke time when present. The change list compares those settings.
+- A decreasing range means that increasing the command reduces the configured
+  output signal. A missing endpoint leaves the direction unknown. A zero
+  command alone cannot establish valve closure or actual wiring.
+- The report shows the 16 restore bits in their encoded order. These settings
+  do not report the active priority array. An older inactive record cannot
+  supply a value in place of its paired active record.
+- Historical box flow results stay in their source files. Their field count
+  is available during inspection. The original controls on transferring
+  historical results and qualifying omitted application fields still apply.
+
+The command reads local files and prints JSON. It performs no controller
+queries, commands, file export or transfer review.
 
 ## Ownership and recovery
 

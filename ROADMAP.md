@@ -316,6 +316,10 @@ application types retain their original snapshots and block transfer review.
 checks paired descriptions and output restore masks together with saved
 location and typed configuration fields. Both drawing variants preserve
 the active values. Export requires a new review after a directory change.
+[Saved output inspection](docs/native-application-transfer.md#compare-saved-output-settings)
+compares native output endpoints, terminals, stroke times and command restore
+bits in a local drawing and its saved parameters. Physical response, active
+commands and transfer checks require independent evidence.
 [Backup failure diagnostics](docs/native-backup-failures.md) retain both a failed
 File read and unconfirmed cleanup without retrying either operation.
 [Legacy actuator state verification](docs/native-legacy-actuator-state.md)

@@ -18,6 +18,14 @@ def main():
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--data")
     serve.add_argument("--open-browser", action="store_true")
+    settings = sub.add_parser(
+        "inspect-native-outputs", help="Compare local output wiring, scaling and restore masks."
+    )
+    settings.add_argument("--application", required=True, type=Path)
+    settings.add_argument("--static", type=Path)
+    settings.add_argument("--dynamic", type=Path)
+    settings.add_argument("--manifest", type=Path)
+    settings.add_argument("--drawing-only", action="store_true")
     gate = sub.add_parser(
         "inline-heat-gate", help="Review a native inline heating permissive in a local backup"
     )
@@ -144,6 +152,10 @@ def main():
 
             threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")).start()
         uvicorn.run(create_app(args.data), host="127.0.0.1", port=args.port, access_log=False)
+    elif args.command == "inspect-native-outputs":
+        from .native_output_inspection import inspect_local_outputs
+
+        print(json.dumps(inspect_local_outputs(args), indent=2, allow_nan=False))
     elif args.command == "inline-heat-gate":
         from .native_inline_heat import local_copy
 
