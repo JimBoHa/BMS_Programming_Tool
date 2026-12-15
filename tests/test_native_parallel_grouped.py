@@ -231,3 +231,64 @@ def test_retained_parallel_review_rejects_incompatible_layout():
     for diff in ({"layout": "flat"}, {"sampling": "paired"}, {"prototype_source": "capture"}):
         with pytest.raises(ValueError, match="parallel fan"):
             group.draft.RetainedDraft(**{**request, **diff})
+
+
+@pytest.mark.asyncio
+async def test_routed_idle_valve_observation_is_read_only(native_link, monkeypatch):
+    peer, _, _, service, target = native_link
+    result, source, original = await installed(native_link, monkeypatch)
+    await check_receipt(
+        peer,
+        service,
+        target,
+        monkeypatch,
+        result,
+        method="controller-time",
+        centered=True,
+        routed=True,
+    )
+    await peer_tools.original(service, peer, target, "parallel-grouped", source, original)
+
+
+def test_routed_idle_valve_requires_explicit_timing_and_replays_slow_samples():
+    from .test_native_inline_grouped_readback import limits
+    from .test_native_window_stamps import indication_capture
+
+    _, window, selectors, slots, calibration, timing, device = indication_capture(
+        lambda tick: 0.0 if tick < 40 else 50.0
+    )
+    flags = dict.fromkeys(("fan_command", "fan_contact", "fan_requested", "fan_proven"), False)
+    output = [{"requested": t, "received": t + 1.35, **limits(t), **flags} for t in range(0, 81, 2)]
+    output[-1]["received"] = 85
+    refs = {"window": selectors, "control": {**limits(0), **flags}, "registers": slots}
+
+    def compare(routed=True):
+        return read.compare(
+            refs,
+            window,
+            output,
+            calibration=calibration,
+            timing=timing,
+            device=device,
+            routed_valve_reads=routed,
+        )
+
+    with pytest.raises(ValueError, match="controller-timed"):
+        read.proposal_assessment(refs, None, True)
+    with pytest.raises(ValueError, match="Invalid routed"):
+        compare(1)
+    assert compare(False)["status"] == "mismatch"
+    checked = compare()
+    assert checked["status"] == "matched"
+    assert checked["proposed_output"]["stable_reads"] == len(output)
+    assert checked["proposed_output"]["routed_valve_reads"] is True
+    output[-1]["received"] += 0.01
+    assert compare()["proposed_output"]["errors"] == {"observation_interruption": 1}
+    output[-1]["received"] = 85
+    output[-1]["closing_clock"] -= 1
+    assert compare()["proposed_output"]["stable_reads"] == len(output) - 1
+    output[-1]["fan_contact"] = True
+    assert compare()["proposed_output"]["errors"] == {"fan_left_idle": 1}
+    output[-1]["fan_contact"] = False
+    output[1]["proposed_valve"] = 1.0
+    assert compare()["proposed_output"]["errors"]["above_allowed"] == 1

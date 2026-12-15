@@ -1622,6 +1622,14 @@ against the original capture. Supply the verified grouped receipt as
 historical restore workflow. The transfer interrupts control. Neither
 review starts a transfer or writes a point.
 
+On a slow route, select `method: "controller-time"`, `centered_registers: true`,
+`airflow_indication: true` and `routed_valve_reads: true` in the grouped
+observation. For the proposed valve, the tool counts a reply taking up to
+five seconds only if the two controller ticks agree. It still needs 30
+settled samples, the full airflow check and idle fan signals. The recorded
+comparison includes the option so a later review replays the same checks.
+The read leaves the program and command priorities unchanged.
+
 Use `inline-sequence/grouped/observe` to compare the calculation while the
 fan is idle. Each reply includes the relay, current switch and the two
 Boolean signals derived from them. An active signal during this idle test,

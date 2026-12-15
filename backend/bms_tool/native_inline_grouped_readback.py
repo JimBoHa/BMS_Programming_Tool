@@ -42,6 +42,7 @@ class GroupedReadback(DeviceDetailsRequest):
     airflow_indication: StrictBool = False
     verify_timer_durations: StrictBool = False
     include_network_inputs: StrictBool = False
+    routed_valve_reads: StrictBool = False
 
 
 def reviewed(native, options):
@@ -452,8 +453,28 @@ def assessment(graph, compare_rows=compare_control):
     return compare_rows if response == STANDARD else partial(compare_rows, response=response)
 
 
+def proposal_assessment(signals, timing, routed):
+    """Use the valve review's tick guards on explicitly routed, timed observations."""
+    if type(routed) is not bool:
+        raise ValueError("Invalid routed valve observation mode.")
+    assess = assessment(signals)
+    if not routed:
+        return assess
+    if not isinstance(timing, dict) or timing.get("profile") != stamps.INDICATION:
+        raise ValueError("Routed valve reads require a controller-timed airflow indication.")
+    return partial(assess, routed=True)
+
+
 def compare(
-    signals, window, control, *, calibration=None, timing=None, device=None, control_misses=None
+    signals,
+    window,
+    control,
+    *,
+    calibration=None,
+    timing=None,
+    device=None,
+    control_misses=None,
+    routed_valve_reads=False,
 ):
     means = (
         registers.compare("airflow-30", window, signals["window"], signals["registers"])
@@ -470,7 +491,10 @@ def compare(
     )
     if control_misses is not None and (not timing or timing.get("profile") != stamps.INDICATION):
         raise ValueError("A recovered control poll requires an airflow indication.")
-    outputs = assessment(signals)(control, signals["control"], missed=control_misses)
+    assess = proposal_assessment(signals, timing, routed_valve_reads)
+    outputs = assess(control, signals["control"], missed=control_misses)
+    if routed_valve_reads:
+        outputs["routed_valve_reads"] = True
     states = {means["status"], outputs["status"]}
     return {
         "status": "mismatch"
@@ -537,6 +561,7 @@ async def observe(native, options):
         selectors = selection(image, intent["compilation"])
         timers = duration_plan(image, intent) if options.verify_timer_durations else None
         timing = stamps.prepare(options, "airflow-30")
+        assess = proposal_assessment(selectors, timing, options.routed_valve_reads)
         attempt = log.begin(native.storage, intent["id"])
         lost = [] if options.airflow_indication else None
         async with native.path._path(options) as session:
@@ -571,7 +596,7 @@ async def observe(native, options):
             native.phase("observe-proposed-valve")
             missed = [] if options.airflow_indication else None
             control = await control_trace(
-                native, session, selectors["control"], missed=missed, assess=assessment(selectors)
+                native, session, selectors["control"], missed=missed, assess=assess
             )
             if timers:
                 native.phase("check-timer-durations-after-sampling")
@@ -615,8 +640,11 @@ async def observe(native, options):
                 timing=timing,
                 device=options.device,
                 control_misses=missed,
+                routed_valve_reads=options.routed_valve_reads,
             ),
         }
+        if options.routed_valve_reads:
+            evidence["routed_valve_reads"] = True
         if options.include_network_inputs:
             evidence["network_inputs"] = inputs
         if missed:
@@ -665,6 +693,7 @@ def latest(native, intent, image):
         or proof["read_only"] is not True
         or proof["controls_outputs"] is not False
         or proof["authorizes_transfer"] is not False
+        or ("routed_valve_reads" in proof and proof["routed_valve_reads"] is not True)
         or not proof["last_restore_time"]
         or proof["selectors"] != selectors
         or proof["comparison"]["status"] != "matched"
@@ -679,6 +708,7 @@ def latest(native, intent, image):
             timing=proof.get("controller_time"),
             device=intent["identity"]["device"],
             control_misses=proof.get("missed_control_polls"),
+            routed_valve_reads=proof.get("routed_valve_reads", False),
         )
         != proof["comparison"]
     ):

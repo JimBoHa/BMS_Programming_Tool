@@ -197,6 +197,7 @@ async def check_receipt(
     after_proof=None,
     method="registers",
     centered=False,
+    routed=False,
 ):
     intent = result["intent"]
     original = peer.files.copy()
@@ -226,6 +227,8 @@ async def check_receipt(
         recover_missing_file_reply=method == "controller-time",
         centered_registers=centered,
         verify_timer_durations=check_timers,
+        airflow_indication=routed,
+        routed_valve_reads=routed,
         include_network_inputs=check_timers,
     )
     with pytest.raises(ValueError, match="this station"):
@@ -433,6 +436,8 @@ async def check_receipt(
         assert ("controller_time" in proof) is (method == "controller-time")
         assert ("register_layout" in proof.get("controller_time", {})) is centered
         assert proof["comparison"]["status"] == "matched", proof["comparison"]
+        assert ("routed_valve_reads" in proof) is routed
+        assert ("routed_valve_reads" in proof["comparison"]["proposed_output"]) is routed
         assert (
             proof["read_only"]
             and not proof["controls_outputs"]
