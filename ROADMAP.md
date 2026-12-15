@@ -17,7 +17,15 @@ once, and the timer write still has a single dispatch.
 A [routed parallel valve transfer](docs/native-inline-monitor.md#check-a-missing-block-reply-during-a-parallel-valve-transfer)
 can verify one missing interior reply by checking the complete stored
 prefix twice during the same restore. This optional check requires
-separate review and confirmation. Each block is sent at most once.
+separate review and confirmation. With this choice each block is sent
+at most once.
+
+JCI-09 and JCI-10 now include [one proven gap](docs/native-inline-monitor.md#recover-one-proven-gap-in-the-active-transfer)
+on a slowly paced parallel valve transfer. This separate API option requires
+two exact reads of the preceding bytes and a matching acknowledgement for
+the new request. It stops on uncertainty or a second loss. An isolated
+protocol peer verified delivery and a return to baseline. Field verification
+of this additional path remains open.
 
 The [parallel program review](docs/native-inline-monitor.md#coordinated-clock-tests-on-6226)
 on 6.2.0.1054 can validate a scheduled Unoccupied input alongside a

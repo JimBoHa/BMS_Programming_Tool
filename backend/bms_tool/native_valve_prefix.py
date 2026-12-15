@@ -1,7 +1,8 @@
 """Confirm an unanswered interior File 3 block in a single ongoing valve transfer.
 
-No retry, new restore or cross-session continuation. The next dispatch includes
-the proof in its existing durable event, before any additional bytes can leave.
+The original policy only accepts a proven delivery. A separate explicit policy
+also allows one new request for a proven gap in the same active transfer.
+The next durable dispatch records the evidence before any bytes can leave.
 """
 
 import asyncio
@@ -13,28 +14,83 @@ from .moi_identity import seal, sha
 from .property_evidence import PropertyEvidence
 
 PROFILE = "routed-valve-prefix/1"
+DELIVERY_PROFILE = "routed-valve-prefix/2"
 PROBE_SECONDS = 45
+DELIVERY_SECONDS = 85
 MIN_RESTORE_TIMEOUT = 120
 
 
-def policy():
+def policy(deliver=False):
     return {
-        "profile": PROFILE,
+        "profile": DELIVERY_PROFILE if deliver else PROFILE,
         "max_missing_replies": 1,
         "prefix_reads": 2,
         "file": 3,
         "first_and_final_ack_required": True,
-        "repeat_write": False,
-        "probe_seconds": PROBE_SECONDS,
+        "repeat_write": deliver,
+        "probe_seconds": DELIVERY_SECONDS if deliver else PROBE_SECONDS,
+        **(
+            {
+                "only_if_absent": True,
+                "max_new_requests": 1,
+                "new_offset_ack_required": True,
+                "budget_from_original_request": True,
+            }
+            if deliver
+            else {}
+        ),
         "minimum_restore_timeout": MIN_RESTORE_TIMEOUT,
     }
 
 
-def confirm_option(body, confirmed):
-    flag = body.get("valve_request", {}).get("verify_missing_block", False)
+def confirm_option(body, confirmed, deliver=False):
+    request = body.get("valve_request", {})
+    flag = request.get("verify_missing_block", False)
     chosen = body["compilation"].get("block_readback_policy")
-    if flag is not confirmed or chosen != (policy() if flag else None):
+    if (
+        type(confirmed) is not bool
+        or type(deliver) is not bool
+        or flag is not confirmed
+        or request.get("deliver_absent_block", False) is not deliver
+        or (deliver and (not flag or request.get("slow_routed_transfer") is not True))
+        or chosen != (policy(deliver) if flag else None)
+    ):
         raise ValueError("Confirm the exact block readback policy from the reviewed transfer.")
+
+
+def check_gap(native, intent, previous, block, payload, sent, chunk):
+    """Account for one unreceived dispatch without counting its bytes twice."""
+    PrefixProbe(native, intent)  # Recheck both choices and the original scope.
+    offset = sent - chunk
+    prior = previous["detail"].get("invoke_id")
+    current = block.get("invoke_id")
+    if (
+        intent.get("absent_block_confirmed") is not True
+        or not 0 < offset < sent < len(payload)
+        or type(prior) is not int
+        or not 0 <= prior <= 255
+        or type(current) is not int
+        or not 0 <= current <= 255
+        or current == prior
+        or previous["detail"].get("offset") != offset
+        or block.get("offset") != offset
+        or block["absent_block_readback"]
+        != {
+            "profile": DELIVERY_PROFILE,
+            "file": 3,
+            "offset": offset,
+            "bytes": chunk,
+            "invoke_id": prior,
+            "ack_received": False,
+            "verified_prefix_reads": 2,
+            "length": offset,
+            "sha256": sha(payload[:offset]),
+            "last_dispatch_sha256": seal(previous),
+            "absent": True,
+        }
+    ):
+        raise ValueError("Absent block evidence does not match the original request.")
+    return offset
 
 
 class PrefixProbe:
@@ -42,7 +98,8 @@ class PrefixProbe:
         self.native = native
         self.intent = intent
         self.used = False
-        confirm_option(intent, intent.get("block_readback_confirmed", False))
+        self.deliver = intent.get("absent_block_confirmed", False)
+        confirm_option(intent, intent.get("block_readback_confirmed", False), self.deliver)
         graph = intent["compilation"]
         from .native_inline_grouped import confirm_spacing
 
@@ -75,7 +132,7 @@ class PrefixProbe:
         ):
             raise ValueError("The route changed during the File 3 prefix check.")
 
-    async def state(self, session, length):
+    async def state(self, session, allowed):
         self.guard(session)
         read = self.native.path._read
         device = self.intent["identity"]["device"]
@@ -85,13 +142,14 @@ class PrefixProbe:
             != self.intent["identity"]
             or str(await read(session, device, "last-restore-time")) != stamp
             or int(await read(session, device, "backup-failure-timeout")) < MIN_RESTORE_TIMEOUT
-            or int(await read(session, "file,3", "file-size")) != length
             or int(await read(session, device, "system-status")) != DeviceStatus.downloadInProgress
+            or (length := int(await read(session, "file,3", "file-size"))) not in allowed
         ):
             raise ValueError("Controller, restore state or File 3 prefix length changed.")
         self.guard(session)
+        return length
 
-    async def confirm(self, session, data, offset, chunk, invoke_id):
+    async def confirm(self, session, data, offset, chunk, invoke_id, *, started):
         from .native_interrupted_restore import prefix_layout
 
         if self.used:
@@ -117,18 +175,26 @@ class PrefixProbe:
             raise ValueError("Unanswered block does not match the active dispatch journal.")
         # No fresh operation timer and no independent write authority. A missing
         # read, disagreement, cancellation or deadline ends the current transfer.
-        async with asyncio.timeout(PROBE_SECONDS):
-            await self.state(session, length)
+        budget = (
+            asyncio.timeout_at(started + DELIVERY_SECONDS)
+            if self.deliver
+            else asyncio.timeout(PROBE_SECONDS)
+        )
+        async with budget:
+            length = await self.state(session, (offset, length) if self.deliver else (length,))
             for _ in range(2):
                 seen = await self.native.files.read(session, 3, chunk=chunk)
                 if seen != data[:length]:
                     raise ValueError("Live File 3 does not match the entire dispatched prefix.")
-                await self.state(session, length)
+                await self.state(session, (length,))
         if record != get(intent["id"]):
             raise ValueError("Transfer journal changed while reading File 3.")
         self.guard(session)
+        if self.deliver:
+            self.deadline = started + DELIVERY_SECONDS
+            self.record = record
         return {
-            "profile": PROFILE,
+            "profile": DELIVERY_PROFILE if self.deliver else PROFILE,
             "file": 3,
             "offset": offset,
             "bytes": chunk,
@@ -138,4 +204,16 @@ class PrefixProbe:
             "length": length,
             "sha256": sha(seen),
             "last_dispatch_sha256": seal(events[-1]),
+            **({"absent": length == offset} if self.deliver else {}),
         }
+
+    def before_delivery(self, session, original, packet):
+        self.guard(session)
+        if (
+            not self.deliver
+            or not self.used
+            or packet.apduInvokeID == original
+            or self.native.storage.receipt(self.intent["id"]) != self.record
+            or asyncio.get_running_loop().time() >= self.deadline
+        ):
+            raise ValueError("The proven gap no longer matches the active transfer.")

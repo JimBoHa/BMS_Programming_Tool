@@ -74,7 +74,9 @@ async def test_two_transfers_with_controller_specific_measurements(
     await combined_trial(native_link, monkeypatch, parallel)
 
 
-async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None, *, slow=False):
+async def combined_trial(
+    native_link, monkeypatch, parallel, stage_peer=None, *, slow=False, deliver=False
+):
     peer, _, _, native, target = native_link
     if parallel:
         prepare(peer, allocated_count=1300)
@@ -181,6 +183,7 @@ async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None, *,
             low_gain=True,
             routed_valve_reads=True,
             verify_missing_block=stage_peer is not None,
+            deliver_absent_block=deliver,
             slow_routed_transfer=slow,
             control_draft_sha256=review["review_sha256"],
             observation_sha256=proof["evidence_sha256"],
@@ -214,6 +217,7 @@ async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None, *,
                     "token": accepted["token"],
                     "review_sha256": accepted["review_sha256"],
                     "block_readback_confirmed": True,
+                    "absent_block_confirmed": deliver,
                 }
             )
             lost = stage_peer(peer, monkeypatch)
@@ -227,6 +231,18 @@ async def combined_trial(native_link, monkeypatch, parallel, stage_peer=None, *,
             assert not end["result"]["all_block_acks_received"]
             assert [end["result"]["block_readback"]["invoke_id"]] == lost
             assert end["intent"]["block_readback_confirmed"]
+            if deliver:
+                assert end["intent"]["absent_block_confirmed"]
+                assert end["result"]["block_readback"]["absent"]
+                affected = [
+                    e["detail"]
+                    for e in end["events"]
+                    if e["stage"] == "dispatch-application-block" and e["detail"]["offset"] == 384
+                ]
+                assert len(affected) == 2 and affected[0]["invoke_id"] != affected[1]["invoke_id"]
+                assert affected[1]["absent_block_readback"] == end["result"]["block_readback"]
+                with pytest.raises(ValueError, match="block readback policy"):
+                    valve.reconstruct(native, {**end["intent"], "absent_block_confirmed": False})
             with pytest.raises(ValueError, match="block readback policy"):
                 valve.reconstruct(native, {**end["intent"], "block_readback_confirmed": False})
         assert end["result"]["status"] == "verified" and not end["pending"], end["result"]

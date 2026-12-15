@@ -89,8 +89,16 @@ def prefix_layout(native, intent, events, payload):
     if type(chunk) is not int or not 32 <= chunk <= 384:
         raise ValueError("Invalid interrupted block size.")
     sent = 0
-    for event in events[4:]:
+    gap = False
+    for index, event in enumerate(events[4:], start=4):
         block = event["detail"]
+        if "absent_block_readback" in block:
+            from .native_valve_prefix import check_gap
+
+            if gap or index < 6 or any("previous_block_readback" in e["detail"] for e in events):
+                raise ValueError("Multiple block exceptions in an interrupted transfer.")
+            sent = check_gap(native, intent, events[index - 1], block, payload, sent, chunk)
+            gap = True
         data = payload[sent : sent + chunk]
         if (
             not data

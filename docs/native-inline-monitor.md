@@ -1818,6 +1818,37 @@ Verify the full image, preserved settings, priorities and supervisory
 commands before closing recovery. The attempted valve change remains
 uninstalled.
 
+### Recover one proven gap in the active transfer
+
+JCI-09 and JCI-10 cover the transfer and interrupted return. A missing reply
+alone gives no authority to send the same data a second time. The previous
+policy above and the default behavior remain available unchanged.
+
+For a routed parallel valve connection, select `deliver_absent_block` in
+addition to `slow_routed_transfer` and `verify_missing_block`. Review
+`routed-valve-prefix/2` and confirm `absent_block_confirmed` separately
+from the two existing options. This choice permits only one exception to
+normal delivery in the entire restore.
+
+- If the controller stored the block, both reads must prove the complete
+  prefix through that block. The next request advances to the next offset.
+- If the file ends exactly at the missing interior block's starting offset,
+  two complete reads must match every preceding byte. The controller must
+  still be in the same active restore with unchanged identity, route,
+  restore time, file length and dispatch history. The tool journals
+  `absent_block_readback` before one new request with identical bytes at
+  that offset. This requires a fresh invoke ID and a matching write ACK.
+- The decision and dispatch have an 85-second budget starting with the
+  unanswered request. The controller's restore timeout must be at least
+  120 seconds. The enclosing operation deadline still applies. Any other
+  outcome stops the transfer. A later interrupted return checks the proof
+  and counts those bytes once when validating the partial file.
+
+The receipt keeps `all_block_acks_received` false because the first request
+did not receive a reply. Inspect `block_readback.absent` to distinguish the
+two cases. Independently read and verify the entire application and saved
+settings after restart. This option never starts a second restore.
+
 ### Allow more space between routed program blocks
 
 For a routed parallel application, select `slow_routed_transfer` during the
