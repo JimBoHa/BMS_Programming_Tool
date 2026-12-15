@@ -546,7 +546,8 @@ The [failed inline transfer return](docs/native-application-transfer.md#return-a
 uses the pending operation’s pre-transfer image for two failure cases.
 Verify the exact interrupted prefix or the complete acknowledged program
 on a station that failed to start. Both require a fresh review and a
-separate recovered-original result after startup.
+separate recovered-original result after startup. A larger original needs
+a matching application capacity read during review and before transfer.
 
 The [interrupted restore workflow](docs/native-application-transfer.md#recover-an-interrupted-retained-application)
 permits a single reviewed restart of a retained application transfer from

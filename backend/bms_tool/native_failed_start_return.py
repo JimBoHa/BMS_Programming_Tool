@@ -122,8 +122,8 @@ async def preflight(native, session, options):
     if not 480 <= limit <= 65535:
         raise ValueError("Unsupported transfer size for recovery.")
     if previous is None:
-        if empty != intent["identity"] or len(payload) > len(candidate):
-            raise ValueError("The station or the original image size no longer qualifies.")
+        if empty != intent["identity"]:
+            raise ValueError("The interrupted station identity changed.")
         events = native.storage.receipt(intent["id"])["events"]
         chunk, sizes = partial.prefix_layout(native, intent, events, candidate)
         data = await partial.read_prefix(native, options, session, intent, candidate, chunk, sizes)
@@ -139,8 +139,6 @@ async def preflight(native, session, options):
         size = len(candidate)
     else:
         size = int(await native.path._read(session, "file,3", "file-size"))
-        if len(payload) > size:
-            raise ValueError("Insufficient file capacity for recovery.")
         native.phase("compare-acknowledged-failed-image")
         proof = await inspect_failed_start(native, session, intent, empty, candidate)
     if (
@@ -153,10 +151,20 @@ async def preflight(native, session, options):
         raise ValueError(
             "The failed image, restore time or retained receipt changed. Read back again."
         )
+    # A shorter trial establishes only a lower bound. File size during
+    # recovery describes the failed image, not the available storage.
+    extra = {}
+    if len(payload) > size:
+        capacity = await native.check_application_capacity(session, payload)
+        if await native.instances._identity(session, "device,4194303") != empty:
+            raise ValueError("Controller identity changed during the recovery capacity read.")
+        extra["capacity_check"] = {"prior_bound": size, "reported_bytes": capacity}
+        size = capacity
     return (
         intent,
         payload,
         {
+            **extra,
             "profile": PROFILE,
             "receipt_id": intent["id"],
             "target": intent["target"],
@@ -219,7 +227,9 @@ async def apply(native, request):
         async with native.path._path(options) as session:
             PropertyEvidence.pin(session, options.router)
             intent, payload, fresh = await preflight(native, session, options)
-            if any(body[k] != v for k, v in fresh.items()):
+            if body.get("capacity_check") != fresh.get("capacity_check") or any(
+                body[k] != v for k, v in fresh.items()
+            ):
                 raise ValueError("The failed start or original changed after the review.")
             recovery.current_plan(native, plan)
             native.path._guard(session)

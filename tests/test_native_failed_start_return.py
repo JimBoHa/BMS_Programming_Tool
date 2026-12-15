@@ -209,3 +209,198 @@ async def test_interrupted_monitor_returns_original_only(native_link, scenario):
     with pytest.raises(ValueError):
         await restore.apply(native, action(recovery))
     assert mutations(peer) == before and native.storage.receipt(options.receipt_id)["pending"]
+
+
+async def shorter_trial(link, target, monkeypatch, interrupted):
+    """Use two authored images on one peer. Only the trial compiler is a test double."""
+    from types import SimpleNamespace
+
+    from bacpypes3.apdu import ReadPropertyACK
+    from bacpypes3.basetypes import DateTime, TimeStamp
+    from bacpypes3.constructeddata import Any
+    from bacpypes3.primitivedata import Date, ObjectIdentifier, Time, Unsigned
+    from bms_tool.application_store import private_write
+    from bms_tool.native_applications import INLINE_OPERATIONS
+
+    from .test_native_inline_monitor import observation_peer
+    from .test_native_inline_sequence import authored_source
+
+    peer, _, _, native, _ = link
+    observation_peer(peer, "")
+    peer.files = authored_source(catalog=True)
+    cap = await native.capture(**target, operation_id="capture-longer-original")
+    original, _ = native.restore_source(
+        {
+            "restore_capture_id": cap["id"],
+            "restore_snapshot_sha256": cap["snapshot_evidence_sha256"],
+        }
+    )
+    candidate = authored_source()[3]
+    assert len(original) > len(candidate) > 128
+    kind = "authored-short-trial"
+
+    def reconstruct(service, intent):
+        assert service is native and intent["payload_sha256"] == sha(candidate)
+        return candidate
+
+    task = SimpleNamespace(PROFILE=kind, CONFIRMATION="test_confirmed", reconstruct=reconstruct)
+    monkeypatch.setitem(INLINE_OPERATIONS, kind, task)
+    parent = native.storage.intent(
+        {
+            "id": "a" * 32,
+            "target": cap["target"],
+            "identity": cap["identity"],
+            "old_name": cap["identity"]["object-name"],
+            "new_name": cap["identity"]["object-name"],
+            "old_instance": peer.instance,
+            "new_instance": peer.instance,
+            "connector_config": native.bacnet.config,
+            "change_kind": kind,
+            "operation_profile": kind,
+            "test_confirmed": True,
+            "application_transfer_confirmed": True,
+            "backup_id": cap["id"],
+            "payload_sha256": sha(candidate),
+            "native_payload_sha256": sha(MoiIdentity(candidate).data),
+        }
+    )
+    rid = parent["id"]
+    if interrupted:
+        private_write(
+            native.storage.capture_folder(cap["id"]) / "reviewed-application.bin", candidate
+        )
+        for stage in (
+            "dispatch-start-restore",
+            "ack-start-restore",
+            "restore-preparation-start",
+            "restore-preparation-finished",
+        ):
+            native.storage.event(rid, stage, {})
+        for at in (0, 64):
+            native.storage.event(
+                rid,
+                "dispatch-application-block",
+                dict(
+                    file=3,
+                    service=7,
+                    offset=at,
+                    bytes=64,
+                    payload_sha256=sha(candidate[at : at + 64]),
+                ),
+            )
+        peer.files[3] = candidate[:64]
+    else:
+        native.storage.event(
+            rid,
+            "application-file-acknowledged",
+            {"file": 3, "bytes": len(candidate), "sha256": sha(candidate)},
+        )
+        native.storage.event(rid, "ack-end-restore", {})
+        peer.files[3] = candidate
+        peer.instance = 1
+        peer.metadata.update({"object-name": "No Application", "application-software-version": ""})
+    native.storage.finish(
+        rid,
+        {
+            "status": "unknown",
+            "may_have_applied": True,
+            "protocol_accepted": not interrupted,
+            "intent_sha256": parent["evidence_sha256"],
+        },
+    )
+    peer.metadata["system-status"] = 2
+    previous = peer.do_ReadPropertyRequest
+    restart = peer.do_ReinitializeDeviceRequest
+    reads = []
+
+    async def read(req):
+        prop = str(req.propertyIdentifier)
+        if req.objectIdentifier == ObjectIdentifier((10, 3)) and prop == "file-size":
+            value = Unsigned(len(peer.files[3]))
+        elif prop == "last-restore-time":
+            value = TimeStamp(dateTime=DateTime(date=Date("2020-01-03"), time=Time("04:05:06")))
+        else:
+            if prop == "3380":
+                reads.append(peer.application_capacity)
+                if getattr(peer, "replace_during_capacity", False):
+                    peer.metadata["firmware-revision"] = "replacement"
+                if getattr(peer, "unavailable_capacity", False):
+                    from bacpypes3.errors import ExecutionError
+
+                    raise ExecutionError(errorClass="property", errorCode="unknown-property")
+            return await previous(req)
+        return await peer.response(
+            ReadPropertyACK(
+                context=req,
+                objectIdentifier=req.objectIdentifier,
+                propertyIdentifier=req.propertyIdentifier,
+                propertyValue=Any(value),
+            )
+        )
+
+    async def activate(req):
+        await restart(req)
+        if str(req.reinitializedStateOfDevice) == "end-restore" and peer.files[3] == original:
+            peer.metadata["system-status"] = 0
+            peer.metadata["application-software-version"] = cap["identity"][
+                "application-software-version"
+            ]
+
+    peer.do_ReadPropertyRequest = read
+    peer.do_ReinitializeDeviceRequest = activate
+    if not interrupted:
+        observed = await native.reconcile(receipt_id=rid, operation_id="acknowledged-shorter")
+        assert observed["latest_readback"]["application_start"]["compared_bytes"] == len(candidate)
+    options = restore.Review(**target, receipt_id=rid, operation_id="review-longer-original")
+    return options, original, len(candidate), reads
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+@pytest.mark.parametrize(
+    "case", ["fits", "too-small", "changed", "lost-space", "different-station", "unknown"]
+)
+async def test_longer_original_needs_confirmed_capacity(
+    native_link, monkeypatch, interrupted, case
+):
+    peer, _, _, native, _ = native_link
+    async with selected_target(native_link, interrupted) as target:
+        opts, original, trial_size, reads = await shorter_trial(
+            native_link, target, monkeypatch, interrupted
+        )
+        before = list(mutations(peer))
+        peer.application_capacity = len(original)
+        if case == "too-small":
+            peer.application_capacity -= 1
+            with pytest.raises(ValueError, match="capacity"):
+                await restore.review(native, opts)
+            assert reads == [len(original) - 1]
+        else:
+            plan = await restore.review(native, opts)
+            assert plan["capacity_check"] == {
+                "prior_bound": trial_size,
+                "reported_bytes": len(original),
+            }
+            assert plan["minimum_capacity"] == len(original)
+            assert reads == [len(original)] and list(mutations(peer)) == before
+            if case == "fits":
+                recovered = await restore.apply(native, action(plan))
+                assert reads == [len(original)] * 2
+                assert not recovered["pending"] and peer.files[3] == original
+                assert recovered["latest_readback"]["status"] == "recovered_original"
+                assert mutations(peer).count(("state", "start-restore")) == 1
+                return
+            if case in ("changed", "lost-space"):
+                peer.application_capacity += 1 if case == "changed" else -1
+            peer.replace_during_capacity = case == "different-station"
+            peer.unavailable_capacity = case == "unknown"
+            error = {
+                "changed": "changed after the review",
+                "lost-space": "capacity",
+                "different-station": "identity changed",
+                "unknown": "unknown-property",
+            }[case]
+            with pytest.raises(ValueError, match=error):
+                await restore.apply(native, action(plan))
+            assert reads == [len(original), peer.application_capacity]
+        assert list(mutations(peer)) == before
+        assert native.storage.receipt(opts.receipt_id)["pending"]
