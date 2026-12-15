@@ -118,6 +118,15 @@ other application edits require their own typed editor and validation.
 
 ## Compare saved output settings
 
+In **Program → Native backup defaults**, choose a retained backup and select
+**Inspect retained native backup**. Expand **Compare saved output settings**
+to compare each drawing entry with the saved settings. A changed row shows
+both sets of values. Check the direction of the range before judging a valve
+command. The table also includes any stored Analog Value restore masks.
+Changing the selected backup clears the comparison, including a pending
+result. If the saved files cannot be interpreted, you can still inspect the
+original records.
+
 Run the following local inspection with the application, static directory and
 dynamic values from the same capture. Include the original manifest to check
 the file hashes, sizes and saved Device identity. A retained CV application
