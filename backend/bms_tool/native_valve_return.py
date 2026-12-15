@@ -6,6 +6,7 @@ eligible for this path is the effective original from the pre-write backup.
 
 import re
 
+from . import native_empty_valve_start as empty_start
 from . import native_failed_start_return as failed
 from . import native_interrupted_restore as partial
 from . import native_monitor_return as recovery
@@ -46,7 +47,12 @@ def original_dispatch(native, record):
     attempted = read_private(folder / "reviewed-application.bin", MAX_FILE_BYTES)
     if sha(MoiIdentity(attempted).data) != intent["native_payload_sha256"]:
         raise ValueError("The retained valve application differs from its confirmed review.")
-    _, sizes = partial.prefix_layout(native, intent, events[:index], attempted)
+    if index == 1:
+        empty_start.validate(intent, events[:index])
+        empty_start.retained(native, intent, attempted)
+        sizes = {0}
+    else:
+        _, sizes = partial.prefix_layout(native, intent, events[:index], attempted)
     payload, original = recovery.original(native, intent)
     retained = folder / "failed-start-original.bin"
     marker = events[index]["detail"]
@@ -86,6 +92,8 @@ def original_dispatch(native, record):
             "original_snapshot_sha256": original["request"]["restore_snapshot_sha256"],
         },
     }
+    if index == 1:
+        binding["failed_start"] = empty_start.evidence(intent, events[:index], original, payload)
     if seal({k: marker.get(k) for k in binding}) != seal(binding):
         raise ValueError("The return no longer matches the original valve backup.")
     return payload, marker, events[index + 1 :]

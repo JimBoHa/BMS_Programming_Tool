@@ -1797,6 +1797,27 @@ file at that point. Check the full running program, settings and valve
 response after restart. No receipt permits resuming a transfer in another
 session.
 
+### Return the original after an unanswered start
+
+If the start request times out before the first parallel valve program
+block, the device may already have cleared its application storage. Never
+infer that the old application is running from a missing reply. Check the
+controller directly. Wait until any active restore ends.
+
+The existing failed-start return review recognizes a single start dispatch
+with no acknowledgement or File 3 dispatch. It checks the original device,
+firmware, route, last restore time and the two retained application images.
+The device must report Download Required and zero bytes in File 3 both
+before and after a capacity check. Apply repeats the review. A nonempty
+file, another dispatch, a changed station or missing evidence stops the
+operation. The review records zero bytes compared. No partial application
+is reported as verified.
+
+Confirm only the return of the prior application. The controller restarts.
+Verify the full image, preserved settings, priorities and supervisory
+commands before closing recovery. The attempted valve change remains
+uninstalled.
+
 ### Allow more space between routed program blocks
 
 For a routed parallel application, select `slow_routed_transfer` during the
