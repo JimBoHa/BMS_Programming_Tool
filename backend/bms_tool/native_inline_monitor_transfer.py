@@ -330,9 +330,16 @@ async def guard_network_commands(
         and (not window or compact or grouped_observation)
         and not getattr(options, "sample_register", False)
     )
-    if auto and (not second_clock or not reissue or auto == reissue):
+    parallel_handoff = (
+        grouped_observation
+        and identity["firmware-revision"] == FIRMWARE
+        and getattr(options, "parallel_fan", False)
+        and not local
+        and not getattr(options, "sample_register", False)
+    )
+    if auto and (not (second_clock or parallel_handoff) or not reissue or auto == reissue):
         raise ValueError(
-            "Select separate schedule and Auto inputs on a supported second release clock."
+            "Select separate schedule and Auto inputs on a supported clock or parallel program."
         )
     if reissue and not (second_clock or window and identity["firmware-revision"] == FIRMWARE):
         raise ValueError("Scheduled reissue requires the proportional window observation profile.")
