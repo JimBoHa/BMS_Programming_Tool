@@ -287,6 +287,10 @@ include other native edit families or restore field reviews.
 
 ## Existing capabilities to preserve and credit
 
+The [application File reader](docs/bacnet-files.md#service-contract) offers
+an optional longer read window for one selected File on a slow route.
+The existing identity, metadata and completeness checks still apply.
+
 [IP route-change qualification](docs/ip-route-change-qualification.md) now
 exercises the genuine guided workflow against two authored routed controllers
 with the same Device instance. It preserves the bind and verifies each selected

@@ -1,14 +1,160 @@
 """Authored native application bytes and actual UDP File transfers; no site data."""
 
+import asyncio
 import gzip
 
 import pytest
 from bacpypes3.errors import ExecutionError
 from bacpypes3.primitivedata import CharacterString, ObjectIdentifier, Real, Unsigned
-from bms_tool.controller_application import ControllerApplication
+from bms_tool.controller_application import ApplicationReadRequest, ControllerApplication
 from bms_tool.moi_application import MoiApplication
 
 from .test_bacnet_files import link as link
+
+
+async def test_extended_read_keeps_one_application_bound_to_its_file(link):
+    server, connector, files, target = link
+    server.payload = authored_application()
+    server.stream.fileSize = len(server.payload)
+    server.stream.fileType = ".moi"
+    original = server.do_AtomicReadFileRequest
+
+    async def delayed(request):
+        await asyncio.sleep(0.23)
+        await original(request)
+
+    server.do_AtomicReadFileRequest = delayed
+    service = ControllerApplication(connector, connector.store, files)
+    file = str(server.stream.objectIdentifier)
+    before = files.status()
+    with pytest.raises(ValueError, match="timed out"):
+        await service.read_application(target, file_object=file)
+    assert not service.captures(target)
+    await asyncio.sleep(0.25)
+    result = await service.read_application(
+        {**target, "extended_file_read": True}, file_object=file
+    )
+    assert result["status"] == "read" and result["identity_verified"]
+    assert result["receipt"]["bytes"] == len(server.payload)
+    assert result["file_read_limits"] == {"request_seconds": 6, "operation_seconds": 360}
+    assert all(
+        request.fileIdentifier == server.stream.objectIdentifier
+        for request in server.atomic_requests
+    )
+    assert files.status() == before
+    assert not connector.app._requests and not connector.lock.locked()
+    with pytest.raises(ValueError, match="timed out"):
+        await service.read_application(target, file_object=file)
+    await asyncio.sleep(0.25)
+    assert len(service.captures(target)) == 1
+
+
+@pytest.mark.parametrize("bad", [1, 0, "false", "true", None])
+async def test_extended_file_option_is_strict(bad, link):
+    server, _, _, target = link
+    with pytest.raises(ValueError, match="extended_file_read"):
+        ApplicationReadRequest(
+            **target, file_object=str(server.stream.objectIdentifier), extended_file_read=bad
+        )
+    assert not server.all_requests
+
+
+async def test_extended_read_requires_explicit_file_and_rechecks_metadata(link):
+    server, connector, files, target = link
+    server.payload = authored_application()
+    server.stream.fileSize = len(server.payload)
+    server.stream.fileType = ".moi"
+    file = str(server.stream.objectIdentifier)
+    service = ControllerApplication(connector, connector.store, files)
+    extended = {**target, "extended_file_read": True}
+    with pytest.raises(ValueError, match="Select a specific application"):
+        await service.read_application(extended)
+    assert not server.atomic_requests
+    wrong = await service.read_application(extended, file_object="file,521")
+    assert wrong["status"] == "format_unavailable" and not server.atomic_requests
+    original = server.do_AtomicReadFileRequest
+
+    async def changed(request):
+        await original(request)
+        server.stream.objectName = "Changed while reading"
+
+    server.do_AtomicReadFileRequest = changed
+    with pytest.raises(ValueError, match="metadata.*changed"):
+        await service.read_application(extended, file_object=file)
+    with pytest.raises(ValueError, match="extended_file_read"):
+        service.captures(extended)
+    assert not service.captures(target)
+    assert not connector.lock.locked() and not connector.app._requests
+
+
+async def test_selected_file_deadline_expires_during_a_missing_page(link, monkeypatch):
+    server, connector, files, target = link
+    server.payload = authored_application()
+    server.stream.fileSize = len(server.payload)
+    server.stream.fileType = ".moi"
+    original_timeout = asyncio.timeout
+    deadlines = {}
+
+    def track(seconds):
+        deadline = original_timeout(seconds)
+        if seconds in (360, 485):
+            deadlines[seconds] = deadline
+        return deadline
+
+    monkeypatch.setattr(asyncio, "timeout", track)
+    server.drop = True
+    original = server.do_AtomicReadFileRequest
+
+    async def expire(request):
+        await original(request)
+        deadlines[360].reschedule(asyncio.get_running_loop().time())
+
+    server.do_AtomicReadFileRequest = expire
+    service = ControllerApplication(connector, connector.store, files)
+    with pytest.raises(ValueError, match="timed out after 0 bytes during file data"):
+        await service.read_application(
+            {**target, "extended_file_read": True},
+            file_object=str(server.stream.objectIdentifier),
+        )
+    assert deadlines[360].expired() and not deadlines[485].expired()
+    assert len(server.atomic_requests) == 1
+    assert not service.captures(target)
+    assert not connector.lock.locked() and not connector.app._requests
+
+
+async def test_extended_read_cancellation_leaves_no_capture_or_pending_exchange(link):
+    server, connector, files, target = link
+    server.payload = authored_application()
+    server.stream.fileSize = len(server.payload)
+    server.stream.fileType = ".moi"
+    file = str(server.stream.objectIdentifier)
+    server.drop = True
+    waiting = asyncio.Event()
+    original = server.do_AtomicReadFileRequest
+
+    async def dropped(request):
+        await original(request)
+        waiting.set()
+
+    server.do_AtomicReadFileRequest = dropped
+    service = ControllerApplication(connector, connector.store, files)
+    job = asyncio.create_task(
+        service.read_application({**target, "extended_file_read": True}, file_object=file)
+    )
+    try:
+        await asyncio.wait_for(waiting.wait(), 5)
+        assert connector.lock.locked()
+    finally:
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+    assert len(server.atomic_requests) == 1
+    assert not service.captures(target)
+    assert not connector.lock.locked() and not connector.app._requests
+    server.drop = False
+    result = await service.read_application(target, file_object=file)
+    assert "file_read_limits" not in result
+    assert "file_read_limits" not in result["receipt"]
 
 
 def encoded(value):

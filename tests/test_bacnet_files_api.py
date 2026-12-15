@@ -12,6 +12,40 @@ from .test_bacnet_files import link as link
 from .test_bacnet_files import port
 
 
+async def test_only_selected_application_read_accepts_extended_window(link, tmp_path):
+    from .test_controller_application import authored_application
+
+    server, _, _, target = link
+    server.payload = authored_application()
+    server.stream.fileSize = len(server.payload)
+    server.stream.fileType = ".moi"
+    app = create_app(tmp_path / "one-slow-file")
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            headers = {"X-Studio-Token": (await client.get("/api/session")).json()["token"]}
+            client.headers.update(headers)
+            route = "/api/bacnet/controller/application/read"
+            loopback, _ = target["address"].rsplit(":", 1)
+            opened = await client.post(
+                "/api/bacnet/connect", json={"local_address": f"{loopback}:{port()}"}
+            )
+            assert opened.is_success
+            data = {**target, "extended_file_read": True}
+            assert (await client.post(route, json=data)).status_code == 422
+            assert (await client.post("/api/bacnet/files/inspect", json=data)).status_code == 422
+            assert not server.all_requests
+            data["file_object"] = str(server.stream.objectIdentifier)
+            response = await client.post(route, json=data)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["read_only"] and body["status"] == "read"
+            assert body["file_read_limits"] == body["receipt"]["file_read_limits"]
+            assert body["receipt"]["sha256"] == hashlib.sha256(server.payload).hexdigest()
+            assert set(server.all_requests) == {"ReadPropertyRequest", "AtomicReadFileRequest"}
+
+
 async def test_http_file_capture_stream_records_and_offline_restart(link, tmp_path):
     server, _, _, target = link
     directory = tmp_path / "http-files"
