@@ -290,7 +290,11 @@ class ApplicationFiles:
         )
         await self.exchange(session, request, SimpleAckPDU, before_send=before_send)
 
-    async def read(self, session, file_id, *, chunk=416, recovery=None, recovery_limit=1):
+    async def read(
+        self, session, file_id, *, chunk=416, recovery=None, recovery_limit=1, check_progress=None
+    ):
+        if check_progress is not None and (file_id != 3 or recovery is not None):
+            raise ValueError("Progress checks require an uninterrupted staged File 3 read.")
         if type(recovery_limit) is not int or not 1 <= recovery_limit <= 3:
             raise ValueError("Allow one to three additional backup reads.")
         if recovery_limit > 1 and recovery is None:
@@ -360,6 +364,8 @@ class ApplicationFiles:
             data = bytes(access.fileData)
             if len(data) > chunk or len(result) + len(data) > MAX_FILE_BYTES:
                 raise ValueError("Application File exceeds its bounded capture profile.")
+            if check_progress is not None:
+                await check_progress(offset, data, bool(reply.endOfFile))
             if extra is not None and (data or reply.endOfFile and result):
                 extra.update(
                     verified=True,

@@ -59,6 +59,7 @@ class ValveReview(DeviceDetailsRequest):
     routed_valve_reads: StrictBool = False
     verify_missing_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     deliver_absent_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    check_prefix_progress: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class ValveApply(StrictModel):
@@ -73,6 +74,7 @@ class ValveApply(StrictModel):
     recover_missing_file_reply: StrictBool = False
     block_readback_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     absent_block_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    prefix_progress_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
 def receipt_fields(options):
@@ -320,6 +322,8 @@ def binding(native, options, identity, *, history=None):
 
 
 def compile_valve(native, options, identity, files, *, history=None):
+    if options.check_prefix_progress and not options.deliver_absent_block:
+        raise ValueError("Prefix progress checks require reviewed absent block handling.")
     if options.deliver_absent_block and not (
         options.verify_missing_block and options.slow_routed_transfer
     ):
@@ -431,7 +435,11 @@ def compile_valve(native, options, identity, files, *, history=None):
         "observation": proof,
         **grouped.spacing(options, paced),
         **(
-            {"block_readback_policy": prefix.policy(options.deliver_absent_block)}
+            {
+                "block_readback_policy": prefix.policy(
+                    options.deliver_absent_block, options.check_prefix_progress
+                )
+            }
             if options.verify_missing_block
             else {}
         ),
@@ -621,6 +629,12 @@ async def review(native, options):
                         if options.deliver_absent_block
                         else ""
                     )
+                    + (
+                        " Allow up to five minutes for both reads together. Each interval "
+                        "requires fresh controller, restore state and file size checks."
+                        if options.check_prefix_progress
+                        else ""
+                    )
                 )
             ),
             connector_config=config,
@@ -649,7 +663,10 @@ def validate_review(plan):
     ):
         raise ValueError("The grouped valve review is stale or inconsistent.")
     prefix.confirm_option(
-        body, plan["options"].verify_missing_block, plan["options"].deliver_absent_block
+        body,
+        plan["options"].verify_missing_block,
+        plan["options"].deliver_absent_block,
+        plan["options"].check_prefix_progress,
     )
 
 
@@ -678,6 +695,7 @@ def reconstruct(native, intent):
         intent,
         intent.get("block_readback_confirmed", False),
         intent.get("absent_block_confirmed", False),
+        intent.get("prefix_progress_confirmed", False),
     )
     grouped.confirm_spacing(intent, intent.get("slow_routed_confirmed", False))
     options = ValveReview(**intent["valve_request"], operation_id="reopen-grouped-control")

@@ -75,7 +75,14 @@ async def test_two_transfers_with_controller_specific_measurements(
 
 
 async def combined_trial(
-    native_link, monkeypatch, parallel, stage_peer=None, *, slow=False, deliver=False
+    native_link,
+    monkeypatch,
+    parallel,
+    stage_peer=None,
+    *,
+    slow=False,
+    deliver=False,
+    progress=False,
 ):
     peer, _, _, native, target = native_link
     if parallel:
@@ -184,6 +191,7 @@ async def combined_trial(
             routed_valve_reads=True,
             verify_missing_block=stage_peer is not None,
             deliver_absent_block=deliver,
+            check_prefix_progress=progress,
             slow_routed_transfer=slow,
             control_draft_sha256=review["review_sha256"],
             observation_sha256=proof["evidence_sha256"],
@@ -218,6 +226,7 @@ async def combined_trial(
                     "review_sha256": accepted["review_sha256"],
                     "block_readback_confirmed": True,
                     "absent_block_confirmed": deliver,
+                    "prefix_progress_confirmed": progress,
                 }
             )
             lost = stage_peer(peer, monkeypatch)
@@ -233,6 +242,13 @@ async def combined_trial(
             assert end["intent"]["block_readback_confirmed"]
             if deliver:
                 assert end["intent"]["absent_block_confirmed"]
+                if progress:
+                    assert end["intent"]["prefix_progress_confirmed"]
+                    assert end["result"]["block_readback"]["profile"] == "routed-valve-prefix/3"
+                    with pytest.raises(ValueError, match="block readback policy"):
+                        valve.reconstruct(
+                            native, {**end["intent"], "prefix_progress_confirmed": False}
+                        )
                 assert end["result"]["block_readback"]["absent"]
                 affected = [
                     e["detail"]
