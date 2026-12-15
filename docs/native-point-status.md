@@ -1,10 +1,27 @@
 # Native point reliability and service-state inspection
 
-Connect → **Native point status** closes a gap in the existing one-property reader. Select one exact Device and up to 16 analog, binary or multistate input/output/value objects, or Accumulator objects. Use the existing object-list and point tools to choose identifiers; this inspector performs no discovery or automatic reference traversal.
+After connecting, open **Points & I/O → Detailed point evidence**. Select one exact Device and up to 16 analog, binary or multistate input/output/value objects, or Accumulator objects. Use the existing object-list and point tools to choose identifiers; this inspector performs no discovery or automatic reference traversal.
 
 An already-open plain BACnet/IPv4 interface is required. Supply the exact Device identifier and either its direct IPv4 endpoint or an explicit IPv4 router endpoint with matching DNET:MAC. The Device and every point must return their exact Object_Identifier before the point's remaining fields are read. Reopening/exporting a retained report does not contact a controller.
 
 The inspector reads native Object_Name, Description, Present_Value, Units where defined on that standard class, Status_Flags, Reliability and Out_Of_Service. The optional checkbox explicitly reads commandable Priority_Array count and individual slots, and Relinquish_Default, where the pinned standard class declares those properties. A device may still reject an optional property. No optional property is assumed to exist merely because its datatype is known.
+
+## Review command priorities
+
+Select **Read optional priority slots and relinquish defaults** for a commandable
+point. The Command slots section lists the observed values in priority order.
+For example, when priority 8 reads 0 and priority 16 reads 1, both entries
+appear. Zero is a command value. A native Null means that slot was empty at
+the time of its read. The relinquish default is shown separately.
+
+Expand **Review all 16 slots** to see the empty positions and incomplete reads.
+A partial report can hide other commands. If identity is unverified, confirm
+the target before using any observations. The list reuses the original report,
+including the raw property evidence. Expanding the list makes no requests.
+The readings occur in sequence and cannot establish who issued a command,
+which command is currently in effect or how the equipment responded.
+
+## Interpreting the raw report
 
 Native values retain their actual datatype and encoded evidence: analog Real, BinaryPV enum, multistate/Accumulator Unsigned, units/reliability numeric codes and known/unknown enum names, raw status flags and service-state Boolean. No engineering scaling, unit conversion, sensor range, hardware binding or operator-entered trend metadata is inferred. PriorityValue Null, typed choices and signed zero remain distinct. Slots are sequential observations, so the inspector does not infer a current winning priority, command owner, write permission, effective actuator output or coherent command vector.
 

@@ -1,0 +1,43 @@
+.point-command-slots {
+  border-top: 1px solid var(--line, #d8e3e9);
+  padding-block: 16px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.point-command-slots h3 {
+  margin: 0 0 8px;
+}
+.point-command-slots p {
+  margin: 8px 0;
+}
+.point-command-slots [role="status"] {
+  font-weight: 600;
+}
+.point-command-slots summary {
+  cursor: pointer;
+  padding-block: 8px;
+}
+.point-command-slots summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.point-command-slots dl,
+.point-command-slots ol {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.point-command-slots dl div,
+.point-command-slots li {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 0;
+  font-variant-numeric: tabular-nums;
+}
+.point-command-slots dt {
+  font-weight: 600;
+}
+.point-command-slots dd {
+  margin: 0;
+}
