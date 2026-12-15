@@ -617,8 +617,12 @@ def create_app(state_dir=None, *, operation_power=None):
 
     native_applications = None
 
-    def instance_activity_guard():
-        if native_applications is not None and native_applications.has_pending():
+    def instance_activity_guard(*, returning_monitor=None):
+        if native_applications is not None and (
+            native_applications.has_other_pending(returning_monitor)
+            if returning_monitor is not None
+            else native_applications.has_pending()
+        ):
             raise ValueError(
                 "Resolve the retained native application transfer before another engineering change."
             )
@@ -628,7 +632,9 @@ def create_app(state_dir=None, *, operation_power=None):
             )
 
     device_instances = DeviceInstances(bacnet, store, activity_guard=instance_activity_guard)
-    native_applications = NativeApplications(bacnet, store, device_instances)
+    native_applications = NativeApplications(
+        bacnet, store, device_instances, block_reply_timeout=15
+    )
     signal_compiler = SignalCompilerService(native_applications.storage)
     backup_records = NativeBackupRecords(native_applications.storage)
     backup_comparison = NativeBackupComparison(backup_records)
@@ -1018,7 +1024,8 @@ def create_app(state_dir=None, *, operation_power=None):
         if length and int(length) > request_limit:
             detail = (
                 "Evidence upload exceeds 20 MiB plus multipart framing."
-                if evidence_upload else "Request exceeds 9 MiB."
+                if evidence_upload
+                else "Request exceeds 9 MiB."
             )
             return JSONResponse({"detail": detail}, 413)
         response = await call_next(request)

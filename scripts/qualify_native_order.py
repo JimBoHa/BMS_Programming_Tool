@@ -36,6 +36,8 @@ BACKEND = [
     "saved_command_restore_mask",
     "native_output_inspection",
     "native_output_inspection_api",
+    "native_backup_failures",
+    "native_read_recovery",
     "native_applications",
     "native_application_api",
     "native_order_capabilities",
@@ -57,6 +59,16 @@ BACKEND = [
     "native_window_registers",
     "native_window_cadence",
     "native_window_stamps",
+    "native_counter_readback",
+    "native_elapsed_read_recovery",
+    "native_monitor_return",
+    "native_elapsed_checkpoint",
+    "native_recovered_checkpoint",
+    "native_dispatch_deadline",
+    "native_block_reply",
+    "native_interrupted_restore",
+    "native_application_start_failure",
+    "native_failed_start_return",
     "native_inline_phase",
     "native_inline_sequence",
     "inline_builtin_primitives",
@@ -102,7 +114,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1562
+BACKEND_CASES = 1764
 BROWSER_CASES = 569
 PREFILL_CASES = 6
 

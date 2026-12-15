@@ -29,14 +29,14 @@ from .test_native_order_transfer import applying, order_review
 
 
 @asynccontextmanager
-async def selected_target(link, routed):
+async def selected_target(link, routed, *, router=NativeRouter):
     target = link[4]
     transport = None
     try:
         if routed:
             address, port = target["address"].rsplit(":", 1)
             transport, proxy = await asyncio.get_running_loop().create_datagram_endpoint(
-                lambda: NativeRouter((address, int(port))), local_addr=("127.0.0.1", 0)
+                lambda: router((address, int(port))), local_addr=("127.0.0.1", 0)
             )
             target = {
                 "address": "3001:7",

@@ -255,6 +255,9 @@ async def test_journal_size_failure_before_restore_is_not_sent(native_link, monk
 class NativeRouter(asyncio.DatagramProtocol):
     """Literal routed envelope proxy; native service payloads are forwarded unchanged."""
 
+    def extra_request(self, request):
+        return False
+
     def __init__(self, upstream):
         self.upstream = upstream
         self.clients = {}
@@ -290,7 +293,7 @@ class NativeRouter(asyncio.DatagramProtocol):
                         ConfirmedPrivateTransferRequest,
                         ReinitializeDeviceRequest,
                     ),
-                )
+                ) or self.extra_request(request)
                 assert not request.apduSeg
                 self.clients[request.apduInvokeID] = source
                 self.requests.append({"type": type(request).__name__, "frame": frame.hex()})

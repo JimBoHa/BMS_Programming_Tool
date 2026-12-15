@@ -33,7 +33,7 @@ from bacpypes3.basetypes import (
 
 from . import native_preflight_reads as preflight
 from .application_wire import ApplicationWire
-from .bacnet_exchange import confirmed_exchange
+from .bacnet_exchange import confirmed_exchange, validate_block_reply_timeout
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 STATES = frozenset({"start-backup", "end-backup", "start-restore", "end-restore"})
@@ -45,6 +45,10 @@ class MissingFileReply(ValueError):
 
 class MissingPollReply(TimeoutError):
     """An owned read-only poll reached the wire but no reply was observed."""
+
+
+class MissingElapsedReply(TimeoutError):
+    """A dispatched elapsed-counter property read received no candidate response."""
 
 
 class ReadDispatch:
@@ -103,14 +107,45 @@ def stream_request(file_id, offset, chunk):
     )
 
 
+def _guard_dispatch(deadline, before_send):
+    """Exclude only synchronous, local pre-dispatch work from the I/O watchdog."""
+    if before_send is None:
+        return None
+
+    def prepare(packet):
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        limit = deadline.when()
+        if deadline.expired() or limit is None or start >= limit:
+            raise TimeoutError("The file exchange expired before dispatch.")
+        before_send(packet)
+        # confirmed_exchange starts its response clock after this callback.
+        # Preserve time already spent on asynchronous setup, and leave the
+        # enclosing operation deadline, cancellation and APDU timeout alone.
+        deadline.reschedule(limit + (loop.time() - start))
+
+    return prepare
+
+
 class ApplicationFiles:
-    def __init__(self, path, *, writable_files, timeout=4, gap=0.02):
+    def __init__(self, path, *, writable_files, timeout=4, gap=0.02, block_reply_timeout=None):
         self.path = path
         self.writable_files = frozenset(writable_files)
         if not self.writable_files or not self.writable_files <= {3, 11, 12}:
             raise ValueError("Application profile cannot admit firmware or boot File objects.")
         self.timeout, self.gap = timeout, gap
+        self.block_reply_timeout = block_reply_timeout
         self.wire = ApplicationWire(path)
+
+    @property
+    def block_reply_timeout(self):
+        return self._block_reply_timeout
+
+    @block_reply_timeout.setter
+    def block_reply_timeout(self, value):
+        if value is not None:
+            validate_block_reply_timeout(value)
+        self._block_reply_timeout = value
 
     async def exchange(self, session, request, expected, *, before_send=None, track_read=False):
         self.path._guard(session)
@@ -135,22 +170,45 @@ class ApplicationFiles:
             and request.propertyArrayIndex is None
             and preflight.atomic_property(session, int(request.propertyIdentifier))
         )
-        dispatch = ReadDispatch() if poll or track_file or station_read else None
+        elapsed = (
+            isinstance(request, ReadPropertyRequest)
+            and expected is ReadPropertyACK
+            and before_send is None
+            and request.propertyArrayIndex is None
+            # Identity, health, priority array and elapsed history of the
+            # single binary point selected by counter_reads.
+            and int(request.propertyIdentifier)
+            in (15, 16, 33, 36, 75, 77, 81, 85, 87, 103, 111, 112, 114, 115)
+            and session.get("elapsed_probe_property")
+            == (str(request.objectIdentifier), int(request.propertyIdentifier))
+        )
+        dispatch = ReadDispatch() if poll or track_file or station_read or elapsed else None
+        delayed_block = (
+            self.block_reply_timeout is not None
+            and isinstance(request, AtomicWriteFileRequest)
+            and expected is AtomicWriteFileACK
+            and str(request.fileIdentifier) == "file,3"
+            and before_send is not None
+        )
+        timeout = self.block_reply_timeout if delayed_block else self.timeout
+        timing = (
+            {"block_reply_timeout": timeout} if delayed_block else {"response_timeout": timeout}
+        )
         try:
             async with self.wire.receive(session, request) as proof:
-                reply = await asyncio.wait_for(
-                    confirmed_exchange(
+                async with asyncio.timeout(timeout + 2) as deadline:
+                    reply = await confirmed_exchange(
                         session["app"],
                         request,
                         single_attempt=True,
-                        before_send=before_send,
-                        response_timeout=self.timeout,
+                        before_send=_guard_dispatch(deadline, before_send),
+                        **timing,
                         **({"observer": dispatch} if dispatch else {}),
-                    ),
-                    self.timeout + 2,
-                )
+                    )
             session["last_application_wire"] = self.wire.validate(reply, session, request, proof)
         except (ErrorRejectAbortNack, TimeoutError) as exc:
+            if elapsed and _unanswered(request, proof, exc, dispatch):
+                raise MissingElapsedReply("No reply to an elapsed-counter property read.") from exc
             if station_read and _unanswered(request, proof, exc, dispatch):
                 raise preflight.NoPropertyReply("Unanswered station property read.") from exc
             if poll and _unanswered(request, proof, exc, dispatch):
@@ -183,7 +241,11 @@ class ApplicationFiles:
         )
         await self.exchange(session, request, SimpleAckPDU, before_send=before_send)
 
-    async def read(self, session, file_id, *, chunk=416, recovery=None):
+    async def read(self, session, file_id, *, chunk=416, recovery=None, recovery_limit=1):
+        if type(recovery_limit) is not int or not 1 <= recovery_limit <= 3:
+            raise ValueError("Allow one to three additional backup reads.")
+        if recovery_limit > 1 and recovery is None:
+            raise ValueError("Additional reads require an active verification record.")
         if type(file_id) is not int or not 1 <= file_id <= 4194302:
             raise ValueError("Select an actual File identifier.")
         if type(chunk) is not int or not 32 <= chunk <= 416:
@@ -193,7 +255,16 @@ class ApplicationFiles:
             offset = len(result)
             request = stream_request(file_id, offset, chunk)
             extra = None
-            recoverable = recovery is not None and not recovery and file_id in (3, 11, 12)
+            recoverable = (
+                recovery is not None
+                and file_id in (3, 11, 12)
+                and len(recovery) < recovery_limit
+                and all(
+                    event.get("verified") is True
+                    and (event["file"], event["offset"]) != (file_id, offset)
+                    for event in recovery
+                )
+            )
             try:
                 try:
                     reply = await self.exchange(
@@ -203,8 +274,8 @@ class ApplicationFiles:
                         **({"track_read": True} if recoverable else {}),
                     )
                 except MissingFileReply:
-                    # One additional *read* for the whole verification, within
-                    # the original backup session. No state or write service.
+                    # One extra read per missing block. All files share the
+                    # same budget. The extra exchange is never retried.
                     if not recoverable:
                         raise
                     self.path._guard(session)

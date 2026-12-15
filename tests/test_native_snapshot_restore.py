@@ -321,9 +321,9 @@ async def test_ack_without_complete_application_saved_values_and_operational_sta
     assert mutations(peer).count(("state", "end-restore")) == 1
 
 
-def with_counter(*, object_type=3, pid=15, legacy=False, version=62):
-    data = files(modules=1)
-    native = gzip.decompress(data[3])
+def with_counter(*, object_type=3, pid=15, legacy=False, version=62, label=None, base=None):
+    data = files(modules=1) if base is None else base.copy()
+    native = MoiIdentity(data[3]).data
     if version != 62:
         assert native.count(b"\x21\x3e") == 2
         native = native.replace(b"\x21\x3e", bytes([0x21, version]))
@@ -339,6 +339,7 @@ def with_counter(*, object_type=3, pid=15, legacy=False, version=62):
         [
             (32527, encoded(CharacterString("controller/counter"))),
             (75, encoded(ObjectIdentifier((object_type, instance)))),
+            *([(2390, encoded(CharacterString(label)))] if label is not None else []),
             (property_id, encoded(Unsigned(7))),
         ],
     )

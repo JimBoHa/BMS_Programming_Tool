@@ -27,8 +27,8 @@ MODE = "multi-state-value,41"
 OPTIONS = dict(scheduled_reissue_object=SCHEDULE, auto_reissue_object=MODE)
 
 
-def original(files=None):
-    files = fixture() if files is None else files
+def original(files=None, *, model="FX-PCV1630-0"):
+    files = fixture(model=model) if files is None else files
     image = MoiIdentity(files[3])
     rows = [image.data[x["offset"] : x["end_offset"]] for x in image.records]
     for num, label in [(40, "OCC-SCHEDULE"), (41, "SYSTEM-MODE")]:
@@ -299,15 +299,16 @@ async def test_report_requires_identity_and_does_not_equate_a_default_with_a_com
     assert (await observe_coordinated_inputs(native, None, intent))["status"] == "unconfirmed"
 
 
-def peer_sources(peer, *, files=None, first_instance=100, allocated_count=26):
+def peer_sources(peer, *, files=None, model="FX-PCV1630-0", first_instance=100, allocated_count=26):
     observation_peer(
         peer,
         "",
         firmware="6.2.2.6",
         first_instance=first_instance,
+        model=model,
         allocated_count=allocated_count,
     )
-    peer.files = original(files)
+    peer.files = original(files, model=model)
     delegate = peer.do_ReadPropertyRequest
     peer.extra_command = False
 
@@ -319,7 +320,7 @@ def peer_sources(peer, *, files=None, first_instance=100, allocated_count=26):
         mode = key == MODE
         data = point(mode)
         priorities = data["priority-array"]
-        if ("state", "end-restore") in self.events:
+        if ("state", "end-restore") in self.events and not getattr(self, "owners_present", False):
             priorities = array(0)
         elif self.extra_command and mode:
             priorities[12] = PriorityValue(unsigned=6)
