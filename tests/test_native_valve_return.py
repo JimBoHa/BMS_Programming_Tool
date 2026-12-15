@@ -6,14 +6,15 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from bacpypes3.apdu import ReadPropertyACK
+from bacpypes3.basetypes import DateTime, TimeStamp
 from bacpypes3.constructeddata import Any
-from bacpypes3.primitivedata import Unsigned
+from bacpypes3.primitivedata import Date, Time, Unsigned
 from bms_tool import native_elapsed_checkpoint as timer
 from bms_tool import native_empty_valve_start as empty_start
 from bms_tool import native_failed_start_return as restore
 from bms_tool import native_inline_grouped_valve as valve
 from bms_tool import native_valve_return as returned
-from bms_tool.moi_identity import MoiIdentity, sha
+from bms_tool.moi_identity import MoiIdentity, seal, sha
 from pydantic import ValidationError
 
 from .test_native_applications import native_link as native_link  # noqa: F401
@@ -35,6 +36,63 @@ def accept(plan):
         application_transfer_confirmed=True,
         fan_history_confirmed=True,
     )
+
+
+async def test_journal_reserves_one_verified_empty_start(native_link):
+    _, _, _, native, target = native_link
+    storage = native.storage
+    rid = "a" * 32
+    body = dict(
+        id=rid,
+        identity={"device": target["device"]},
+        change_kind=valve.KIND,
+        valve_connection_confirmed=True,
+        application_transfer_confirmed=True,
+        compilation=dict(
+            observation={"last_restore_time": "original"}, parallel_fan=True, controls_outputs=True
+        ),
+        payload_sha256=sha(b"attempt"),
+        backup_id="b" * 32,
+        target=native.target(restore.Review(**target, receipt_id=rid, operation_id="empty-review")),
+    )
+    intent = storage.intent(body)
+    start = storage.event(rid, "dispatch-start-restore", dict(service=20, invoke_id=1))
+    storage.finish(
+        rid,
+        dict(
+            status="unknown",
+            may_have_applied=True,
+            protocol_accepted=False,
+            intent_sha256=intent["evidence_sha256"],
+        ),
+    )
+    evidence = empty_start.evidence(
+        intent, [start], {"request": {"restore_snapshot_sha256": sha(b"backup")}}, b"original"
+    )
+    detail = dict(
+        failed_start=evidence,
+        intent_sha256=intent["evidence_sha256"],
+        receipt_id=rid,
+        target=intent["target"],
+        identity=intent["identity"],
+        original_capture_id=intent["backup_id"],
+        original_return_confirmed=True,
+        application_transfer_confirmed=True,
+        last_event_sha256=seal(start),
+        payload_sha256=sha(b"original"),
+    )
+    for key, value in (
+        ("last_event_sha256", "wrong"),
+        ("original_return_confirmed", False),
+        ("payload_sha256", "wrong"),
+        ("failed_start", {**evidence, "file_dispatches": 1}),
+    ):
+        with pytest.raises(ValueError):
+            storage.event(rid, restore.INTERRUPTED, {**detail, key: value})
+    marker = storage.event(rid, restore.INTERRUPTED, detail)
+    assert storage.receipt(rid)["events"] == [start, marker]
+    with pytest.raises(ValueError):
+        storage.event(rid, restore.INTERRUPTED, detail)
 
 
 @pytest.mark.parametrize(
@@ -185,6 +243,18 @@ async def interrupted(link, monkeypatch, *, timer_loss=True, interrupt_return=Fa
         await restart(req)
 
     async def size(req):
+        if empty and str(req.propertyIdentifier) == "last-restore-time":
+            # The observation peer exits its temporary property handler before
+            # recovery. The same authored controller still has that timestamp.
+            stamp = TimeStamp(dateTime=DateTime(date=Date("2020-01-03"), time=Time("03:04:05")))
+            return await peer.response(
+                ReadPropertyACK(
+                    context=req,
+                    objectIdentifier=req.objectIdentifier,
+                    propertyIdentifier=req.propertyIdentifier,
+                    propertyValue=Any(stamp),
+                )
+            )
         if empty and int(req.propertyIdentifier) == 3380:
             return await peer.response(
                 ReadPropertyACK(

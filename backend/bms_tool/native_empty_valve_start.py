@@ -39,6 +39,33 @@ def retained(native, intent, candidate):
         raise ValueError("The retained valve image changed.")
 
 
+def reservation(intent, result, event, detail):
+    """Recheck the single-start exception inside the journal transaction."""
+    stamp = validate(intent, [event])
+    proof = detail["failed_start"]
+    if (
+        result.get("status") != "unknown"
+        or result.get("protocol_accepted") is not False
+        or result.get("may_have_applied") is not True
+        or result.get("receipt_id") != intent["id"]
+        or result.get("intent_sha256") != intent["evidence_sha256"]
+        or detail.get("intent_sha256") != intent["evidence_sha256"]
+        or detail.get("receipt_id") != intent["id"]
+        or detail.get("original_capture_id") != intent["backup_id"]
+        or detail.get("original_return_confirmed") is not True
+        or detail.get("application_transfer_confirmed") is not True
+        or detail.get("identity") != intent["identity"]
+        or detail.get("target") != intent["target"]
+        or proof.get("last_restore_time") != stamp
+        or proof.get("file_size") != 0
+        or proof.get("file_dispatches") != 0
+        or proof.get("compared_bytes") != 0
+        or proof.get("image_sha256") != intent["payload_sha256"]
+        or proof.get("original_export_sha256") != detail.get("payload_sha256")
+    ):
+        raise ValueError("The empty start no longer matches the pending return.")
+
+
 async def verify(native, session, intent, events):
     stamp = validate(intent, events)
     device = intent["identity"]["device"]
