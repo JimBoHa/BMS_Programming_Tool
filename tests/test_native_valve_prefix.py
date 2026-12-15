@@ -58,6 +58,18 @@ def reviewed(native, options, identity, stamp, data):
         "restarted",
         "late-difference",
         "unselected",
+        "no-gap-policy",
+        "gap-delivered",
+        "gap-lost-again",
+        "gap-ack-lost",
+        "gap-bad-ack",
+        "gap-accepted",
+        "gap-changed",
+        "gap-duplicate",
+        "gap-journal",
+        "gap-deadline",
+        "gap-bad-prefix",
+        "gap-second-loss",
     ],
 )
 async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, case):
@@ -71,6 +83,8 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
     dropped = []
     stamp = TimeStamp(dateTime=DateTime(date=Date("2020-01-03"), time=Time("04:05:06")))
     native.files.block_reply_timeout = 0.3
+    deliver = case.startswith("gap-")
+    requests = []
 
     async def props(request):
         prop = str(request.propertyIdentifier)
@@ -92,6 +106,16 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
         )
 
     async def staging(request):
+        pos = int(request.accessMethod.streamAccess.fileStartPosition)
+        requests.append((pos, request.apduInvokeID))
+        if (deliver and case != "gap-accepted") or case == "no-gap-policy":
+            if pos == 32 and (not dropped or case == "gap-lost-again"):
+                dropped.append(pos)
+                if case == "gap-bad-prefix":
+                    peer.files[3] = b"!" + peer.files[3][1:]
+                return
+            if case == "gap-second-loss" and pos == 64:
+                return
         await write(request)
         peer.files[3] = bytes(peer.stage)
         if dropped:
@@ -106,6 +130,12 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
         if isinstance(ack, AtomicWriteFileACK):
             position = int(ack.fileStartPosition)
             drop = {"first": [0], "final": [128], "second": [32, 64]}.get(case, [32])
+            if deliver and case != "gap-accepted":
+                if case == "gap-ack-lost" and position == 32:
+                    return
+                if case == "gap-bad-ack" and position == 32:
+                    ack.fileStartPosition = 0
+                return await send(ack)
             if position in drop:
                 if case == "wrong-ack":
                     ack.fileStartPosition = 0
@@ -124,6 +154,16 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
             identity = await native.instances._identity(session, "device,4194303")
             seen = str(await native.path._read(session, opts.device, "last-restore-time"))
             body = reviewed(native, opts, identity, seen, data)
+            if deliver:
+                body["absent_block_confirmed"] = True
+                body["slow_routed_confirmed"] = True
+                body["valve_request"].update(deliver_absent_block=True, slow_routed_transfer=True)
+                body["compilation"].update(
+                    routed_block_pause_seconds=1.25, block_readback_policy=prefix.policy(True)
+                )
+            if case == "gap-deadline":
+                monkeypatch.setattr(prefix, "DELIVERY_SECONDS", 0.01)
+                body["compilation"]["block_readback_policy"] = prefix.policy(True)
             intent = native.storage.intent(body)
             folder = native.storage.directory / intent["backup_id"]
             folder.mkdir(mode=0o700)
@@ -150,8 +190,13 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
             async def check(*args, **kwargs):
                 value = await actual(*args, **kwargs)
                 rounds.append(value)
-                if case == "journal":
+                if case in ("journal", "gap-journal"):
                     native.storage.event(rid, "intervening-event", {})
+                if case == "gap-changed":
+                    peer.stage.extend(data[32:64])
+                    peer.files[3] = bytes(peer.stage)
+                if case == "gap-duplicate":
+                    peer.files[3] = b"!" + peer.files[3][1:]
                 if case == "late-difference":
                     peer.files[3] = b"!" + peer.files[3][1:]
                 return value
@@ -161,9 +206,56 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
 
             async def run():
                 return await native.files.write(
-                    session, 3, data, chunk=32, before_send=before, paced=True, prefix_probe=probe
+                    session,
+                    3,
+                    data,
+                    chunk=32,
+                    before_send=before,
+                    paced=True,
+                    prefix_probe=probe,
+                    slow_routed=deliver,
                 )
 
+            if deliver or case == "no-gap-policy":
+                from bms_tool.native_interrupted_restore import prefix_layout
+
+                if case in ("gap-delivered", "gap-accepted"):
+                    result = await run()
+                    assert data == bytes(peer.stage)
+                    gap = case == "gap-delivered"
+                    expected = data[: 32 if gap else 64]
+                    assert rounds == [expected] * 2
+                    assert result["block_readback"]["absent"] is gap
+                    assert result["block_readback"]["sha256"] == sha(expected)
+                    assert not result["all_block_acks_received"]
+                else:
+                    with pytest.raises((ValueError, TimeoutError)):
+                        await run()
+                offsets = {
+                    "gap-delivered": [0, 32, 32, 64, 96, 128],
+                    "gap-accepted": [0, 32, 64, 96, 128],
+                    "gap-ack-lost": [0, 32, 32],
+                    "gap-bad-ack": [0, 32, 32],
+                    "gap-lost-again": [0, 32, 32],
+                    "gap-second-loss": [0, 32, 32, 64],
+                }.get(case, [0, 32])
+                assert [r[0] for r in requests] == offsets
+                ev = native.storage.receipt(rid)["events"]
+                if offsets.count(32) == 2:
+                    assert requests[1][1] != requests[2][1]
+                    assert prefix_layout(native, intent, ev[:7], data) == (32, {32, 64})
+                    proof = ev[6]["detail"]["absent_block_readback"]
+                    assert proof["last_dispatch_sha256"] == seal(ev[5])
+                    if len(offsets) > 3:
+                        assert prefix_layout(native, intent, ev[:8], data) == (32, {64, 96})
+                    for k in proof:
+                        bad = deepcopy(ev[:7])
+                        del bad[6]["detail"]["absent_block_readback"][k]
+                        with pytest.raises(ValueError):
+                            prefix_layout(native, intent, bad, data)
+                    with pytest.raises(ValueError):
+                        prefix_layout(native, intent, ev[:7] + [ev[6]], data)
+                return
             if case == "verified":
                 result = await run()
                 proof = result["block_readback"]
@@ -207,12 +299,41 @@ def test_matching_choice_is_mandatory():
         prefix.confirm_option({"compilation": {}}, True)
 
 
-def stage_peer(peer, monkeypatch):
+def test_absent_block_requires_both_choices_and_independent_confirmation():
+    body = {
+        "valve_request": dict(
+            verify_missing_block=True, deliver_absent_block=True, slow_routed_transfer=True
+        ),
+        "compilation": {"block_readback_policy": prefix.policy(True)},
+    }
+    prefix.confirm_option(body, True, True)
+    for confirmed, deliver in ((True, False), (False, True), (False, False)):
+        with pytest.raises(ValueError, match="readback policy"):
+            prefix.confirm_option(body, confirmed, deliver)
+    for k, v in body.items():
+        for key in v:
+            changed = deepcopy(body)
+            del changed[k][key]
+            with pytest.raises(ValueError, match="readback policy"):
+                prefix.confirm_option(changed, True, True)
+    body["compilation"]["block_readback_policy"] = prefix.policy()
+    with pytest.raises(ValueError, match="readback policy"):
+        prefix.confirm_option(body, True, True)
+
+
+def stage_peer(peer, monkeypatch, *, absent=False):
     """Expose only the received prefix during this authored restore."""
     original = peer.do_ReadPropertyRequest
     read_file = peer.do_AtomicReadFileRequest
     send = peer.response
     drops = []
+    original_write = peer.do_AtomicWriteFileRequest
+
+    async def staged_write(req):
+        if absent and int(req.accessMethod.streamAccess.fileStartPosition) == 384 and not drops:
+            drops.append(req.apduInvokeID)
+            return
+        await original_write(req)
 
     async def property_read(req):
         if not peer.restore:
@@ -252,13 +373,16 @@ def stage_peer(peer, monkeypatch):
         await send(reply)
 
     monkeypatch.setattr(peer, "do_ReadPropertyRequest", property_read)
+    monkeypatch.setattr(peer, "do_AtomicWriteFileRequest", staged_write)
     monkeypatch.setattr(peer, "do_AtomicReadFileRequest", read_staged)
     monkeypatch.setattr(peer, "response", lost_second)
     return drops
 
 
-@pytest.mark.parametrize("slow", [False, True])
-async def test_review_to_verified_valve_with_one_missing_ack(native_link, monkeypatch, slow):
+@pytest.mark.parametrize(("slow", "deliver"), [(False, False), (True, False), (True, True)])
+async def test_review_to_verified_valve_with_one_missing_ack(
+    native_link, monkeypatch, slow, deliver
+):
     import asyncio
     from types import SimpleNamespace
 
@@ -285,7 +409,14 @@ async def test_review_to_verified_valve_with_one_missing_ack(native_link, monkey
         clock.sleep = sleep
         monkeypatch.setattr(application_files, "asyncio", clock)
     async with selected_target(native_link, True, router=ValveRouter) as target:
-        await combined_trial((*native_link[:4], target), monkeypatch, True, stage_peer, slow=slow)
+        await combined_trial(
+            (*native_link[:4], target),
+            monkeypatch,
+            True,
+            lambda p, m: stage_peer(p, m, absent=deliver),
+            slow=slow,
+            deliver=deliver,
+        )
     if slow:
         written = [e for e in native_link[0].events if e[0] == "write"]
         # The fixture finally restores the baseline through a third, separate
