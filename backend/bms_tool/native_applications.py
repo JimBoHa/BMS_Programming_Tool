@@ -1868,7 +1868,7 @@ class NativeApplications(
             result["error"] = str(exc)
             missed = []
             if (
-                inline_operation is inline_monitor
+                inline_operation in (inline_monitor, grouped_valve)
                 and identity == intent["identity"]
                 and result.get("operational")
                 and backup.get("source_identity_matches")
@@ -2755,12 +2755,21 @@ class NativeApplications(
                 if (
                     active != receipt
                     or not active["pending"]
-                    or outcome.get("protocol_accepted") is not True
                     or outcome.get("receipt_id") != intent["id"]
                     or outcome.get("intent_sha256") != intent["evidence_sha256"]
-                    or not _confirmed_restore(active)
                 ):
                     raise ValueError("Select a pending application with a confirmed transfer.")
+                if outcome.get("protocol_accepted") is not True or not _confirmed_restore(active):
+                    if (
+                        intent["change_kind"] != grouped_valve.KIND
+                        or intent["connector_config"] != self.bacnet.config
+                    ):
+                        raise ValueError("Select a pending application with a confirmed transfer.")
+                    # Only the completed return qualifies for extra File reads.
+                    # This never retries the unacknowledged application write.
+                    from .native_valve_return import journal
+
+                    journal(self, active)
                 extra["recover_missing_file_reply"] = True
                 if request.max_extra_file_reads > 1:
                     extra["max_extra_file_reads"] = request.max_extra_file_reads

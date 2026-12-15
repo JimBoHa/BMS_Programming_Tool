@@ -11,13 +11,13 @@ from .moi_identity import MoiIdentity, seal, sha
 from .native_elapsed_checkpoint import CHECKPOINT_MODELS, confirmed_source
 
 
-def _ack(events, index, phase, target):
+def _ack(events, index, phase, target, prefix):
     sent, received = events[index : index + 2]
     tx, rx = sent["detail"], received["detail"]
     invoke = tx.get("invoke_id")
     if (
-        sent["stage"] != recovery.PREFIX + "dispatch-" + phase
-        or received["stage"] != recovery.PREFIX + "ack-" + phase
+        sent["stage"] != prefix + "dispatch-" + phase
+        or received["stage"] != prefix + "ack-" + phase
         or type(invoke) is not int
         or not 0 <= invoke <= 255
         or tx.get("service") != 20
@@ -30,23 +30,29 @@ def _ack(events, index, phase, target):
         raise ValueError("The recovery acknowledgement does not match its dispatch.")
 
 
-def _completed(events, target, payload, chunk):
+def after_restart(events, target, payload, chunk, *, prefix):
     """Require an ordered stream from byte zero, both acks and an operational restart."""
+    if (
+        prefix not in (recovery.PREFIX, "failed-start-")
+        or type(chunk) is not int
+        or not 32 <= chunk <= 384
+    ):
+        raise ValueError("Unrecognized recovery stream.")
     count = (len(payload) + chunk - 1) // chunk
     end = 4 + count
     if len(events) < end + 4:
         raise ValueError("Incomplete recovery journal.")
-    _ack(events, 0, "start-restore", target)
+    _ack(events, 0, "start-restore", target, prefix)
     if [e["stage"] for e in events[2:4]] != [
-        "interrupted-restore-preparation-start",
-        "interrupted-restore-preparation-finished",
+        prefix + "restore-preparation-start",
+        prefix + "restore-preparation-finished",
     ]:
         raise ValueError("Incomplete restore preparation.")
     for i, event in enumerate(events[4:end]):
         block = event["detail"]
         data = payload[i * chunk : (i + 1) * chunk]
         if (
-            event["stage"] != "interrupted-dispatch-application-block"
+            event["stage"] != prefix + "dispatch-application-block"
             or block.get("service") != 7
             or block.get("file") != 3
             or type(block.get("offset")) is not int
@@ -55,23 +61,30 @@ def _completed(events, target, payload, chunk):
             or block.get("payload_sha256") != sha(data)
         ):
             raise ValueError("The recovery stream does not match the complete retained file.")
-    if events[end]["stage"] != "interrupted-application-file-acknowledged" or events[end][
+    if events[end]["stage"] != prefix + "application-file-acknowledged" or events[end][
         "detail"
     ] != {"file": 3, "bytes": len(payload), "sha256": sha(payload)}:
         raise ValueError("Missing exact recovery file acknowledgement.")
-    _ack(events, end + 1, "end-restore", target)
+    _ack(events, end + 1, "end-restore", target, prefix)
     i = end + 3
     while i < len(events) and events[i]["stage"] == "restore-readiness-read":
         i += 1
     ready = events[i - 1]["detail"]
     if (
-        ready.get("identity_status") != "verified_new"
+        i == end + 3
+        or ready.get("identity_status") != "verified_new"
         or type(ready.get("system_status")) is not int
         or ready.get("system_status") != 0
-        or any(e["stage"] != "readback" for e in events[i:])
     ):
         raise ValueError("Select a completed recovery with only post-start readbacks.")
-    return [e["detail"] for e in events[i:]]
+    return events[i:]
+
+
+def _completed(events, target, payload, chunk):
+    rest = after_restart(events, target, payload, chunk, prefix=recovery.PREFIX)
+    if any(e["stage"] != "readback" for e in rest):
+        raise ValueError("Select a completed recovery with only post-start readbacks.")
+    return [e["detail"] for e in rest]
 
 
 def recovered_source(native, options, record):
