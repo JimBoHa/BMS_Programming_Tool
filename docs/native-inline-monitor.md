@@ -1764,8 +1764,38 @@ the [returned timer check](native-application-transfer.md#timer-on-a-returned-va
 4. Apply only the new single-use review. For a routed connection the plan
    reports `routed_block_pause_seconds`. Each matched File 3 reply is
    followed by a quarter-second pause before the next block. A missing
-   reply or different offset still stops transmission. No block is resent.
+   reply stops transmission by default. A different offset always stops it.
+   No block is resent.
    Verify the running program, retained settings, inputs and actual response.
+
+### Check a missing block reply during a parallel valve transfer
+
+The default transfer stops on a missing write reply. For a paced,
+routed parallel valve connection, the API can verify a single missing
+interior reply while the same restore is still active. Select
+`verify_missing_block` together with `parallel_fan` and
+`routed_valve_reads` in the valve review. Inspect
+`compilation.block_readback_policy`. Apply only the matching plan, with
+`block_readback_confirmed` and the usual transfer confirmations.
+
+The controller must still report Download In Progress, its original
+identity and restore timestamp, a failure timeout of at least 120 seconds
+and exactly the number of bytes dispatched. The tool checks the journal
+and reads the complete prefix twice within a 45-second budget. Both
+reads must match the reviewed image byte for byte. Each check uses the
+same route and session. The tool records `previous_block_readback` in
+the next dispatch before sending any further bytes. It never resends
+the block. If the controller cannot read its staged file, use the
+ordinary interrupted transfer recovery.
+
+The first and final blocks require matching acknowledgments. A second
+missing reply, wrong offset, negative reply, failed read or different
+prefix stops the transfer. After a successful end of restore, a receipt
+with `all_block_acks_received` set to false identifies the missing reply
+and its evidence under `block_readback`. This proves only the partial
+file at that point. Check the full running program, settings and valve
+response after restart. No receipt permits resuming a transfer in another
+session.
 
 ### Connect a verified parallel valve
 

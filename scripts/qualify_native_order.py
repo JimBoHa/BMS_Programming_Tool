@@ -71,6 +71,7 @@ BACKEND = [
     "native_combined_observation",
     "native_dispatch_deadline",
     "native_block_reply",
+    "native_valve_prefix",
     "native_interrupted_restore",
     "native_application_start_failure",
     "native_failed_start_return",
@@ -121,7 +122,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 1892
+BACKEND_CASES = 1908
 BROWSER_CASES = 569
 PREFILL_CASES = 6
 
