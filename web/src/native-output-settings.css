@@ -1,0 +1,69 @@
+.native-output-settings {
+  --output-accent: #096d65;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.native-output-settings summary {
+  cursor: pointer;
+  font-weight: 650;
+  padding-block: 8px;
+}
+.native-output-settings summary:focus-visible {
+  outline: 2px solid var(--output-accent);
+  outline-offset: 2px;
+}
+.native-output-settings table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.native-output-settings caption {
+  text-align: left;
+  font-weight: 650;
+  padding-block: 8px;
+}
+.native-output-settings :is(td, th) {
+  text-align: left;
+  border-bottom: 1px solid #cddce1;
+  padding: 10px 8px;
+  vertical-align: top;
+  line-height: 1.4;
+  white-space: normal;
+}
+.native-output-settings thead {
+  background: #f6fafb;
+}
+.native-output-settings th:first-child {
+  width: 26%;
+}
+.native-output-settings :is(strong, small, span) {
+  display: block;
+}
+.native-output-settings strong {
+  color: var(--output-accent);
+  font-size: 13px;
+}
+.native-output-settings small {
+  font-size: 13px;
+  font-weight: 400;
+  color: #455d6e;
+}
+.native-output-settings code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 530px) {
+  .native-output-settings th:first-child {
+    width: 28%;
+  }
+  .native-output-settings :is(td, th) {
+    padding-inline: 4px;
+    font-size: 13px;
+  }
+  .native-output-settings :is(strong, small) {
+    font-size: 12px;
+  }
+}

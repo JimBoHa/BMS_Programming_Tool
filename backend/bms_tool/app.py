@@ -850,6 +850,19 @@ def create_app(state_dir=None, *, operation_power=None):
     def native_backup_inspection_source(body: BackupInspectionSource):
         return backup_records.source(body.model_dump())
 
+    @app.post("/api/bacnet/controller/native-application/inspection/output-settings")
+    def native_backup_output_settings(body: BackupInspectionSource):
+        from .application_store import encoded
+        from .native_output_inspection import inspect_outputs
+
+        snapshot, files = backup_records.load_files(body.model_dump())
+        if snapshot["device"] != snapshot["identity"].get("device"):
+            raise ValueError("The retained output source has a conflicting Device identity.")
+        comparison = inspect_outputs(files, manifest=encoded(snapshot))
+        if comparison["device"] != snapshot["device"]:
+            raise ValueError("Saved outputs are associated with another Device.")
+        return {**backup_records.envelope(snapshot, files), "comparison": comparison}
+
     @app.post("/api/bacnet/controller/native-application/inspection/compare")
     def native_backup_compare(body: BackupComparisonRequest):
         return backup_comparison.compare(body.model_dump())

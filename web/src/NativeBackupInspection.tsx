@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { NativeBooleanTransferContext } from "./NativeBooleanTransferContext";
 import { api } from "./api";
 import { NativeRecords, type NativeArchiveSource } from "./NativeRecords";
+import { NativeOutputSettings } from "./NativeOutputSettings";
 import { NativeBackupCapabilities } from "./NativeBackupCapabilities";
 import { NativeCapacityEvidence } from "./NativeCapacityEvidence";
 import { NativeInlineDraft } from "./NativeInlineDraft";
@@ -246,6 +247,10 @@ export function NativeBackupInspection({
                   : "The reported fan wiring does not match this backup. Inspect the saved inputs."}
               </p>
             ))}
+          <NativeOutputSettings
+            key={owner + source.snapshot_sha256 + "/output-settings"}
+            source={source as SnapshotRestoreArchive}
+          />
           <NativeBackupCapabilities
             key={owner + source.snapshot_sha256}
             source={source as NativeArchiveSource}

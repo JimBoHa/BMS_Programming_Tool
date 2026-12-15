@@ -508,8 +508,11 @@ async def main():
    peer,_,_,service,target=await anext(fixture)
    observation_peer(peer,"",model="MS-VMA1630-0")
    mode=sys.argv[2]
-   files={"relay":sample,"variable-speed":lambda:speed_source(contact=1),"zone-state":zone_source,"follower":follower,"missing":sample}[mode]()
+   files={"relay":sample,"variable-speed":lambda:speed_source(contact=1),"zone-state":zone_source,"follower":follower,"missing":sample,"settings":sample}[mode]()
    peer.files=wired(files,missing=mode=="missing")
+   if mode=="settings":
+    from tests.test_native_output_inspection_api import saved_analog_demo
+    peer.files=saved_analog_demo(peer.files)
    source=await service.capture(**target,operation_id="fan-source")
    peer.files=wired(sample())
    other=await service.capture(**target,operation_id="different-fan-source")
@@ -714,6 +717,156 @@ for (const mismatch of ["fan contact", "repeated setting object"]) {
     },
   );
 }
+
+const outputRoute = "**/native-application/inspection/output-settings";
+const settingsLabel = "Compare saved output settings";
+const settingsTable = "Output assignments and restore settings";
+test("compare changed actuator endpoints without opening a field connection", async ({
+  page,
+  nativeScheduleWriteServer,
+}, info) => {
+  const { panel, toggle } = await inspectFan(
+    page,
+    nativeScheduleWriteServer.directory,
+    "settings",
+  );
+  await toggle.click();
+  const action = panel.getByText(settingsLabel, { exact: true });
+  await action.focus();
+  await expect(action).toBeFocused();
+  await page.keyboard.press("Enter");
+  const table = panel.getByRole("table", { name: settingsTable });
+  const valve = table.getByRole("row", { name: /HTG-O/ });
+  await expect(valve).toContainText("Changed");
+  await expect(valve).toContainText("AO 16");
+  await expect(valve.getByRole("cell").first()).toContainText("100 → 0");
+  await expect(valve.getByRole("cell").first()).toContainText("Decreasing");
+  await expect(valve.getByRole("cell").last()).toContainText("15 → 95");
+  await expect(valve.getByRole("cell").last()).toContainText("Increasing");
+  await expect(valve.getByRole("cell").last()).toContainText("Stroke 80 s");
+  await expect(table.getByRole("row", { name: /SF-C/ })).toContainText(
+    "BO OUT1",
+  );
+  await expect(panel.getByText(/Local backup · device,5136/)).toBeVisible();
+  for (const [width, height] of [
+    [1440, 1000],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await table.scrollIntoViewIfNeeded();
+    await expect
+      .poll(() =>
+        table.evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth + 1 &&
+            el.getBoundingClientRect().right <= window.innerWidth,
+        ),
+      )
+      .toBe(true);
+    await page.screenshot({
+      path: info.outputPath("outputs-" + width + ".png"),
+    });
+  }
+  await action.focus();
+  await page.keyboard.press("Enter");
+  await expect(table).toBeHidden();
+});
+for (const problem of ["stale", "range", "write", "changed", "rejected"]) {
+  test(
+    "ignore " + problem + " output evidence and allow a fresh inspection",
+    async ({ page, nativeScheduleWriteServer }) => {
+      const { panel } = await inspectFan(
+        page,
+        nativeScheduleWriteServer.directory,
+        "settings",
+      );
+      await page.route(
+        outputRoute,
+        async (route) => {
+          if (problem === "rejected") {
+            await route.fulfill({
+              status: 422,
+              json: { detail: "Unrecognized saved values." },
+            });
+            return;
+          }
+          const response = await route.fetch();
+          const data = await response.json();
+          const h = data.comparison.outputs.find(
+            (v: any) => v.saved.name === "HTG-O",
+          );
+          if (problem === "stale") data.target.address += "a";
+          if (problem === "range") h.saved.configured_direction = "decreasing";
+          if (problem === "changed") h.changed_fields = [];
+          if (problem === "write")
+            data.comparison.production_transfer_qualified = true;
+          await route.fulfill({ response, json: data });
+        },
+        { times: 1 },
+      );
+      await panel.getByText(settingsLabel, { exact: true }).click();
+      const compare = panel.getByRole("table", { name: settingsTable });
+      await expect(panel.getByRole("alert")).toContainText(
+        problem === "rejected"
+          ? "Unrecognized saved values"
+          : "does not match the selected backup",
+      );
+      await expect(compare).toHaveCount(0);
+      await panel.getByRole("button", { name: "Retry comparison" }).click();
+      await expect(compare).toContainText("15 → 95");
+      await expect(
+        panel.getByRole("button", { name: "Save reviewed program file" }),
+      ).toHaveCount(0);
+    },
+  );
+}
+
+test("discard output comparison when the retained archive changes", async ({
+  page,
+  nativeScheduleWriteServer,
+}) => {
+  const { panel, archive, other } = await inspectFan(
+    page,
+    nativeScheduleWriteServer.directory,
+    "settings",
+  );
+  let release!: () => void, started!: () => void;
+  const waiting = new Promise<void>((done) => (release = done));
+  const ready = new Promise<void>((done) => (started = done));
+  await page.route(
+    outputRoute,
+    async (route) => {
+      const response = await route.fetch();
+      started();
+      await waiting;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await panel.getByText(settingsLabel, { exact: true }).click();
+  await ready;
+  const response = page.waitForResponse(outputRoute);
+  await archive.selectOption(other);
+  release();
+  await response;
+  await expect(panel.getByRole("table", { name: settingsTable })).toHaveCount(
+    0,
+  );
+  await expect(panel.getByText(settingsLabel, { exact: true })).toHaveCount(0);
+  await panel
+    .getByRole("button", {
+      name: "Inspect retained native backup",
+      exact: true,
+    })
+    .click();
+  await panel.getByText(settingsLabel, { exact: true }).click();
+  await expect(
+    panel.getByRole("table", { name: settingsTable }),
+  ).not.toContainText("15 → 95");
+  await expect(panel.getByRole("table", { name: settingsTable })).toContainText(
+    "Direction unknown",
+  );
+});
 
 test("switching archives invalidates an outstanding fan review", async ({
   page,
