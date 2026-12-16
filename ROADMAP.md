@@ -14,7 +14,9 @@ Parallel fan history review now supports completed relay and proof cycles
 while temporary occupancy remains inactive with unchanged totals. The
 [six-counter review](docs/native-inline-monitor.md) still checks both
 occupancy fields, carries the measured fan totals into the valve drawing,
-and rejects stale measurements before a transfer.
+and rejects stale measurements before a transfer. If the saved occupancy
+timer resets to zero on restart, the [installed timer review](docs/native-application-transfer.md#temporary-occupancy-measured-before-a-parallel-transfer)
+can verify the original positive time against that same fan history.
 
 JCI-09 and JCI-10 now use an independent reply window for the start and
 end of a reviewed File 3 restore. The source qualification includes a

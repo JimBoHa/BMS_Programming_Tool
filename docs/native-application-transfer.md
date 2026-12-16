@@ -292,9 +292,14 @@ to an acknowledged inline installation or retained application restore.
 
 #### Temporary occupancy measured before a parallel transfer
 
-A grouped parallel installation may have carried a newer elapsed time than
-the original saved slot. Use this option only if the transfer receipt
-confirmed all six measured totals. Review two independent captures. Both
+Use the measured option only if the grouped parallel transfer receipt
+confirmed all six totals. The measured timer may have advanced beyond
+the original saved value. It may also match a positive original value
+when the occupancy change count stayed fixed and the fan command and
+proof completed matching cycles. Both fan runtimes must have increased
+in that case.
+
+Review two independent captures. Both
 must show that exact application and a zero saved occupancy timer. The
 running timer must still match the reviewed measurement. The other five
 saved totals must match the measured values.

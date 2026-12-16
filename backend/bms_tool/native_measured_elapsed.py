@@ -28,7 +28,10 @@ def measured(intent, evidence, obj, seconds):
     if (
         point["object"] != obj
         or point["live"]["seconds"] != seconds
-        or point["saved"]["seconds"] >= seconds
+        or type(seconds) is not int
+        or seconds <= 0
+        or point["saved"]["seconds"] > seconds
+        or (point["saved"]["seconds"] == seconds and not totals.fan_cycles_only(rows))
     ):
         raise ValueError("The verified temporary occupancy timer differs.")
     return proof
