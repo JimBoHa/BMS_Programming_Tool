@@ -199,6 +199,7 @@ async def check_receipt(
     centered=False,
     routed=False,
     recovery_id=None,
+    extra_reads=1,
 ):
     intent = result["intent"]
     original = peer.files.copy()
@@ -227,6 +228,7 @@ async def check_receipt(
         operation_id="read-grouped-evidence",
         method=method,
         recover_missing_file_reply=method == "controller-time",
+        max_extra_file_reads=extra_reads,
         centered_registers=centered,
         verify_timer_durations=check_timers,
         airflow_indication=routed,
@@ -392,7 +394,14 @@ async def check_receipt(
         starts = []
         ordinary = peer.do_AtomicReadFileRequest
 
+        early = {}
+
         async def ignore_closing_read(packet):
+            offset = int(packet.accessMethod.streamAccess.fileStartPosition)
+            if offset and len(starts) == 1 and (offset in early or len(early) < extra_reads - 1):
+                early.setdefault(offset, []).append(packet.apduInvokeID)
+                if len(early[offset]) == 1:
+                    return await lose_file_reply(peer, local, ordinary, packet)
             if packet.accessMethod.streamAccess.fileStartPosition == 0:
                 starts.append(packet.apduInvokeID)
                 if len(starts) == 2:
@@ -428,7 +437,18 @@ async def check_receipt(
         else:
             assert not duration_requests and "timer_durations" not in proof
         if method == "controller-time":
-            (event,) = proof["file_read_recovery"]
+            *opening, event = proof["file_read_recovery"]
+            assert len(opening) == len(early) == extra_reads - 1
+            if extra_reads > 1:
+                assert proof["max_extra_file_reads"] == extra_reads
+            else:
+                assert "max_extra_file_reads" not in proof
+            for checked in opening:
+                assert checked["verified"]
+                assert early[checked["offset"]] == [
+                    checked["original_invoke_id"],
+                    checked["additional_invoke_id"],
+                ]
             assert not peer.asap.serverTransactions
             assert len(starts) == 3 and event["verified"] and event["offset"] == 0
             assert starts[1:] == [event["original_invoke_id"], event["additional_invoke_id"]]

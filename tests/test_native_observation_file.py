@@ -168,3 +168,69 @@ async def test_second_file_comparison_cannot_spend_the_same_allowance_again(
             await monitor.compare_file(native, session, intent, 480, recovery)
     assert offsets.count(0) == 3 and len(recovery) == 1
     assert not native.storage.receipts()
+
+
+async def test_distinct_grouped_read_offsets_require_bounded_opt_in(native_link):
+    *_, target = native_link
+    opts = dict(**target, operation_id="read-group-budget", receipt_id="2" * 32)
+    for enabled in (True, False):
+        request = GroupedReadback(**opts, recover_missing_file_reply=enabled)
+        assert request.max_extra_file_reads == 1
+        assert "max_extra_file_reads" not in request.model_dump()
+    for value in [True, False, 0, -1, 4, "2", 1.5, None]:
+        with pytest.raises(ValueError):
+            GroupedReadback(**opts, recover_missing_file_reply=True, max_extra_file_reads=value)
+    for value in (2, 3):
+        with pytest.raises(ValueError, match="recover_missing_file_reply"):
+            GroupedReadback(**opts, max_extra_file_reads=value)
+        with pytest.raises(ValueError):
+            monitor.ObserveWindow(
+                **opts, recover_missing_file_reply=True, max_extra_file_reads=value
+            )
+        request = GroupedReadback(
+            **opts, recover_missing_file_reply=True, max_extra_file_reads=value
+        )
+        assert request.model_dump()["max_extra_file_reads"] == value
+
+
+@pytest.mark.parametrize("second", [0, 64, 128])
+async def test_grouped_comparisons_share_budget_and_cannot_retry_one_offset_twice(
+    native_link, monkeypatch, second
+):
+    peer, _, _, native, target = native_link
+    ordinary = peer.do_AtomicReadFileRequest
+    proof = {"native_payload_sha256": sha(MoiIdentity(peer.files[3]).data)}
+    events, offsets = [], []
+    opts = DeviceDetailsRequest(**target)
+    phase = 0
+
+    async def server(packet):
+        offset = int(packet.accessMethod.streamAccess.fileStartPosition)
+        pair = (phase, offset)
+        offsets.append(pair)
+        if offset == (0, second, 192)[phase] and offsets.count(pair) == 1:
+            return await lose_file_reply(peer, monkeypatch, ordinary, packet)
+        return await ordinary(packet)
+
+    monkeypatch.setattr(peer, "do_AtomicReadFileRequest", server)
+    async with native.path._path(opts) as session:
+        PropertyEvidence.pin(session, opts.router)
+
+        async def compare():
+            await monitor.compare_file(
+                native, session, proof, 128, events, grouped=True, recovery_limit=2
+            )
+
+        await compare()
+        phase = 1
+        if second:
+            await compare()
+            phase = 2
+        with pytest.raises((ValueError, TimeoutError)):
+            await compare()
+        assert not session["app"]._requests
+    assert [e["offset"] for e in events] == ([0, second] if second else [0])
+    assert all(
+        e["verified"] and e["original_invoke_id"] != e["additional_invoke_id"] for e in events
+    )
+    assert offsets.count((phase, 192 if second else 0)) == 1

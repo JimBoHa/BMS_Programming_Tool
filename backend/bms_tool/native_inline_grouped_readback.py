@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Literal
 
-from pydantic import ConfigDict, Field, StrictBool, field_validator
+from pydantic import ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from . import native_inline_activation as signals
 from . import native_inline_grouped as grouped
@@ -40,12 +40,21 @@ class GroupedReadback(DeviceDetailsRequest):
     )
     method: Literal["registers", "aligned", "controller-time"] = "registers"
     recover_missing_file_reply: StrictBool = False
+    max_extra_file_reads: int = Field(
+        default=1, strict=True, ge=1, le=3, exclude_if=lambda v: v == 1
+    )
     centered_registers: StrictBool = False
     late_samples: StrictBool = False
     airflow_indication: StrictBool = False
     verify_timer_durations: StrictBool = False
     include_network_inputs: StrictBool = False
     routed_valve_reads: StrictBool = False
+
+    @model_validator(mode="after")
+    def require_file_recovery(self):
+        if self.max_extra_file_reads > 1 and not self.recover_missing_file_reply:
+            raise ValueError("Additional grouped file reads require recover_missing_file_reply.")
+        return self
 
 
 def reviewed(native, options):
@@ -585,7 +594,13 @@ async def observe(native, options):
 
             recovery = [] if options.recover_missing_file_reply else None
             await observation.compare_file(
-                native, session, verified_file, limit, recovery, grouped=True
+                native,
+                session,
+                verified_file,
+                limit,
+                recovery,
+                grouped=True,
+                recovery_limit=options.max_extra_file_reads,
             )
             started = utc()
             if timers:
@@ -618,7 +633,13 @@ async def observe(native, options):
                 )
             native.phase("compare-grouped-after-sampling")
             await observation.compare_file(
-                native, session, verified_file, limit, recovery, grouped=True
+                native,
+                session,
+                verified_file,
+                limit,
+                recovery,
+                grouped=True,
+                recovery_limit=options.max_extra_file_reads,
             )
             native.phase("verify-grouped-after-sampling")
             with observation.identity_budget(session, intent, options.method, missed=lost):
@@ -670,6 +691,8 @@ async def observe(native, options):
             evidence["controller_time"] = timing
         if recovery is not None:
             evidence["file_read_recovery"] = recovery
+            if options.max_extra_file_reads > 1:
+                evidence["max_extra_file_reads"] = options.max_extra_file_reads
         if lost:
             evidence["missed_identity_reads"] = lost
         proof = {**evidence, "evidence_sha256": seal(evidence)}
