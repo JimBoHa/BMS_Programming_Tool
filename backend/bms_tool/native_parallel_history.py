@@ -36,9 +36,8 @@ def checked_history(capture, files, samples, binding):
         )
     ):
         raise ValueError("Expected two complete measured fan counter samples.")
-    rows, status = totals.compare(points, saved, samples)
-    evidence = totals.binding(capture, image, rows, status, samples)
-    if status != "live_ahead" or seal(evidence) != binding:
+    evidence = totals.compare_capture(capture, files, points, saved, image, samples)
+    if evidence["status"] != "live_ahead" or seal(evidence) != binding:
         raise ValueError("Fan activity or the selected backup changed. Inspect fan totals again.")
     return evidence
 

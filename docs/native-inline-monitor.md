@@ -1655,6 +1655,29 @@ The change alone cannot identify who or what adjusted the tuning.
 The new drawing uses the current saved settings. A further tuning change
 after review requires a new capture and review.
 
+### Saved tuning and fan cycles
+
+For a parallel application already running its observed calculation, review
+the current backup before connecting the valve. If the controller saved a
+new PRAC proportional band or integral time, compare the installation and
+current values in `retained_tuning.updated_prac_parameters`. Johnson Controls
+describes these [runtime tuning changes](https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/Metasys-System-PID-PRAC-Help-Guide/10.2/PID-Control-and-PRAC-Adaptive-Tuning/PID-Inputs-Outputs-and-Properties).
+This comparison cannot identify what caused a particular change.
+
+The verified observation must have the same application and parameter
+directory. A changed input, pressure offset, unrelated setting, invalid
+tuning field or decreasing counter stops the review. The connection keeps
+the current tuning. A later change requires another review. An explicit
+return to the original program still uses that original backup's settings.
+
+The fan totals review can also show `saved_during_fan_cycle`. Compare the
+initial application counts to the saved totals, then compare the saved
+totals to both live readings. On the fan-only comparison, each interval
+must show exactly one transition and positive elapsed time on both relay
+and proof. Both live samples must agree with the fan at rest. Review and
+confirm the measured history before applying. This comparison provides
+no evidence of physical airflow or valve travel.
+
 Inspect `intervening_fan_cycles` in the relevant sampling proof for the two
 point identifiers, transition counts and elapsed deltas. The inferred cycle
 count does not prove the fan started on time or that the valve closed.

@@ -183,8 +183,75 @@ def drawing_changes(observed, controlled, graph):
     )
 
 
+def _retained_tuning(storage, source, files):
+    """Compare the current settings to the verified non-actuating installation."""
+    from . import native_inline_sampling_proof as sampling
+
+    receipt = storage.receipt(source["id"])
+    intent, result = sampling.completed(
+        receipt, source["identity"], source["target"], grouped.KIND, grouped.PROFILE
+    )
+    if (
+        intent != source
+        or result.get("preservation", {}).get("controls_outputs") is not False
+        or result["preservation"].get("existing_control_connections_preserved") is not True
+        or result["preservation"].get("native_graph_verified") is not True
+        or not result.get("verification_capture_id")
+    ):
+        raise ValueError("Select the verified parallel observation for this station.")
+    capture, prior = sampling.checked_capture(
+        storage, result["verification_capture_id"], source["identity"], source["target"]
+    )
+    original = MoiIdentity(prior[3])
+    if sha(original.data) != intent["native_payload_sha256"]:
+        raise ValueError("The retained observation does not match the installed application.")
+    # Validate the verified starting point independently. The interval check
+    # reopens the same file and directory, requiring updated, finite PRAC values.
+    _, counters, _ = runtime_parameter_changes(
+        original, ParameterApplication(prior[3], prior[11], prior[12])
+    )
+    restore.qualify_restore_counters(prior, counters)
+    interval = sampling._tuning_interval(prior, prior, files)
+    previous, current = (restore.current_guard(f)[1] for f in (prior, files))
+    if len(previous) != len(current) or any(
+        {**old, "value": new["value"]} != new or new["value"] < old["value"]
+        for old, new in zip(previous, current, strict=True)
+    ):
+        raise ValueError("The verified fan counter history changed or decreased.")
+    # Exclude only the reviewed selectors from a full expanded record comparison.
+    # In particular, a pressure or occupancy change cannot ride along with tuning.
+    allowed = {(row["object"], row["property"]) for row in interval["updated_prac_parameters"]}
+    old_app, new_app = (restore.merged(f)[1] for f in (prior, files))
+    left, right = restore.records(old_app), restore.records(new_app)
+    for row in current:
+        if row["class"] in (239, 242):
+            obj = left[(row["class"] << 22) | row["instance"]]
+            allowed.add((old_app.reader.scalar(obj, 75), row["property"]))
+    if list(left) != list(right):
+        raise ValueError("The tuned observation record order changed.")
+    for key, row in left.items():
+        if row["sha256"] == right[key]["sha256"]:
+            continue
+        if row["properties"].keys() != right[key]["properties"].keys() or any(
+            (old_app.reader.scalar(row, 75), pid) not in allowed
+            and restore.value_bytes(old_app, row, pid)
+            != restore.value_bytes(new_app, right[key], pid)
+            for pid in row["properties"]
+        ):
+            raise ValueError("An unrelated parameter changed with the saved tuning.")
+    return {"capture_id": capture["id"], **interval}
+
+
 def connect(
-    files, observation, control, graph, *, parallel_proof=None, measured_pair=None, returned=None
+    files,
+    observation,
+    control,
+    graph,
+    *,
+    parallel_proof=None,
+    measured_pair=None,
+    returned=None,
+    verified_observation=None,
 ):
     """Use current saved values, never values copied back from the earlier drawing."""
     old, expected = MoiIdentity(observation), MoiIdentity(control)
@@ -197,10 +264,21 @@ def connect(
             raise ValueError("The current application differs from the verified return.")
     elif old.data != stored.data:
         raise ValueError("The running program differs from the reviewed observation.")
-    runtime = ParameterApplication(files[3], files[11], files[12])
-    _, counters, _ = runtime_parameter_changes(stored, runtime)
-    restore.qualify_restore_counters(files, counters)
-    _, current, _, _, qualification = restore.merged(files)
+    _, current, runtime, report, qualification = restore.merged(files)
+    tuning = {}
+    if (
+        parallel_proof is not None
+        and returned is None
+        and verified_observation is not None
+        and any(
+            p["class"] == 252 and p["property"] in (3414, 3415)
+            for p in report["changed_parameters"]
+        )
+    ):
+        tuning = {"retained_tuning": _retained_tuning(*verified_observation, files)}
+    else:
+        _, counters, _ = runtime_parameter_changes(stored, runtime)
+        restore.qualify_restore_counters(files, counters)
     if parallel_proof is not None:
         from .native_parallel_connection import drawing_changes as parallel_change
 
@@ -259,6 +337,7 @@ def connect(
         "original_record_count": len(live),
         "expanded_increase": len(reread.data) - len(current.data),
         "native_sha256": sha(reread.data),
+        **tuning,
         "parameter_qualification": qualification,
         "controls_outputs": True,
         "field_execution_verified": False,
@@ -406,7 +485,10 @@ def compile_valve(native, options, identity, files, *, history=None):
         parallel_proof=report["comparison"] if options.parallel_fan else None,
         measured_pair=measured_pair,
         returned=restored,
+        verified_observation=(native.storage, source),
     )
+    if "retained_tuning" in summary and not (options.fan_history_binding_sha256 or measured_pair):
+        raise ValueError("Compare the actual fan totals before carrying updated tuning.")
     identifiers = draft.compare_identifiers(observation, payload)
     if (
         identifiers["added"] != (0 if options.parallel_fan else 1)

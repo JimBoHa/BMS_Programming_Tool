@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+Parallel valve review can retain current adaptive tuning from the selected
+controller and account for a fan cycle whose two transitions straddle a
+saved counter update. [Review the installation and fan evidence](docs/native-inline-monitor.md#saved-tuning-and-fan-cycles)
+before connecting the valve.
+
 Parallel fan history review now supports completed relay and proof cycles
 while temporary occupancy remains inactive with unchanged totals. The
 [six-counter review](docs/native-inline-monitor.md) still checks both
