@@ -87,6 +87,23 @@ def idle_timer_only(rows):
     )
 
 
+def fan_cycles_only(rows):
+    """The relay and proof completed cycles while both occupancy totals stayed put."""
+    if rows.keys() != classes(True).keys():
+        return False
+    zone = rows[OCCUPANCY]
+    if zone["live"] != zone["saved"]:
+        return False
+    command, proof = (rows[k] for k in ("fan_command", "fan_status"))
+    count = command["live"]["changes"] - command["saved"]["changes"]
+    return (
+        count > 0
+        and count % 2 == 0
+        and proof["live"]["changes"] - proof["saved"]["changes"] == count
+        and all(r["live"]["seconds"] > r["saved"]["seconds"] for r in (command, proof))
+    )
+
+
 def compare(points, saved, samples):
     rows = {}
     for name, obj in points.items():
@@ -98,7 +115,7 @@ def compare(points, saved, samples):
         status = "unstable"
     elif samples[-1] == saved:
         status = "matched"
-    elif idle_timer_only(rows):
+    elif idle_timer_only(rows) or fan_cycles_only(rows):
         status = "live_ahead"
     elif (
         command["changes"] == proof["changes"] > 0

@@ -16,7 +16,9 @@ from .test_native_parallel_cycle_copy import advance
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("again, with_occupancy", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize(
+    "again, with_occupancy", [(False, False), (True, False), (False, True), (True, True)]
+)
 async def test_confirmed_valve_keeps_fan_measurements_and_returns(
     native_link, monkeypatch, again, with_occupancy
 ):
@@ -72,9 +74,16 @@ async def test_confirmed_valve_keeps_fan_measurements_and_returns(
             new = await totals.review(
                 service,
                 totals.FanTotalsReview(
-                    **target, **live, operation_id="new-cycle-before-connection"
+                    **target,
+                    **live,
+                    operation_id="new-cycle-before-connection",
+                    include_occupancy=with_occupancy,
                 ),
             )
+            if with_occupancy:
+                unchanged = new["points"][totals.OCCUPANCY]
+                assert unchanged["live"] == unchanged["saved"] == {"changes": 8, "seconds": 311}
+                assert new["status"] == "live_ahead"
             opts = opts.model_copy(
                 update={"fan_history_binding_sha256": new["copy_binding_sha256"]}
             )

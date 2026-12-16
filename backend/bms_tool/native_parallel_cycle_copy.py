@@ -26,6 +26,7 @@ def edits(app, points):
     if set(points) != set(expected):
         raise ValueError("Unexpected measured counter group.")
     timer_only = totals.idle_timer_only(points)
+    unchanged_occupancy = totals.fan_cycles_only(points)
     for name, cid in expected.items():
         row = points[name]
         instance = int(ObjectIdentifier(row["object"])[1])
@@ -44,7 +45,11 @@ def edits(app, points):
             original, replacement = unsigned(before), unsigned(after)
             if (
                 after < before
-                or (after == before and not timer_only)
+                or (
+                    after == before
+                    and not timer_only
+                    and not (unchanged_occupancy and name == totals.OCCUPANCY)
+                )
                 or app.reader.scalar(record, pid) != before
                 or value_bytes(app, record, pid) != original
             ):
