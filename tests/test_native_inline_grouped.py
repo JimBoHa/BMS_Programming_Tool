@@ -689,3 +689,24 @@ async def test_live_allocation_and_memory_limits(fault):
     )
     with pytest.raises(ValueError, match="allocator|memory budget"):
         await evaluate()
+
+
+async def test_grouped_observation_reports_recovery_across_both_file_comparisons(
+    native_link, monkeypatch
+):
+    from .test_native_inline_grouped_readback import check_receipt
+
+    peer, _, _, service, target = native_link
+    result, _, _ = await installed(
+        native_link, monkeypatch, method="controller-time", centered=True
+    )
+    await check_receipt(
+        peer,
+        service,
+        target,
+        monkeypatch,
+        result,
+        method="controller-time",
+        centered=True,
+        extra_reads=3,
+    )

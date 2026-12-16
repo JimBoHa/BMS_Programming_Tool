@@ -497,8 +497,17 @@ For a route that occasionally loses a File reply, both read-only observation
 endpoints accept `recover_missing_file_reply: true`. By default the first
 missing reply stops the check. When enabled, the service may repeat one
 unanswered File 3 request at the same offset and size with a fresh invoke
-ID. A grouped observation shares one allowance between its opening and
-closing file comparisons. An actual device rejection, a malformed response
+ID.
+
+For a grouped observation, set `max_extra_file_reads` to 2 or 3 together
+with `recover_missing_file_reply: true` to allow for separate missing
+replies on a slow route. The default is one extra read when enabled.
+Both file comparisons draw from the same allowance. Each offset is
+eligible only once, even if the reply is missing again during the second
+comparison. If a replacement read gets no reply, the observation stops.
+The report records the selected higher limit and the individual attempts.
+
+An actual device rejection, a malformed response
 or an unexpected matching packet stops verification. The complete program
 still has to match the verified transfer receipt.
 

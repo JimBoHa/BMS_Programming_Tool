@@ -212,7 +212,9 @@ obtain a second independent reading within one countdown second.
 
 Both [read-only inline observations](docs/native-inline-monitor.md#measuring-time-on-the-controller)
 can retry one missing File 3 reply when explicitly requested. The receipt
-records the extra read. The grouped checks share the same allowance.
+records the extra read. Grouped observations can opt into two or three
+extra reads at distinct offsets, shared across both comparisons. Every
+returned file must still match the installed program.
 
 The [inline sampling check](docs/native-inline-monitor.md#measuring-time-on-the-controller)
 now distinguishes station verification timeouts from gaps in the measurements.

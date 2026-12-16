@@ -34,9 +34,15 @@ class ObserveWindow(DeviceDetailsRequest):
     clock_settling: StrictBool = False
 
 
-async def compare_file(native, session, intent, limit, recovery, *, grouped=False):
+async def compare_file(
+    native, session, intent, limit, recovery, *, grouped=False, recovery_limit=1
+):
     """Compare File 3 to the accepted receipt with a single operation-wide allowance."""
     options = {} if recovery is None else {"recovery": recovery}
+    if recovery_limit != 1:
+        if not grouped or recovery is None:
+            raise ValueError("Multiple extra reads require a grouped observation with recovery.")
+        options["recovery_limit"] = recovery_limit
     stored = await native.files.read(session, 3, chunk=min(limit - 64, 384), **options)
     if sha(MoiIdentity(stored).data) != intent["native_payload_sha256"]:
         if grouped:
