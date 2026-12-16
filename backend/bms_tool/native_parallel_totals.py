@@ -6,11 +6,11 @@ from pydantic import Field, StrictBool
 from . import native_preflight_reads as preflight
 from .application_store import utc
 from .device_details import DeviceDetailsRequest
-from .moi_identity import seal, sha
+from .moi_identity import MoiIdentity, seal, sha
 from .native_inline_monitor import FIRMWARE, MODELS, single
 from .native_parallel_observation import fan_at_rest
 from .native_parallel_reheat import topology
-from .native_snapshot_restore import Hash, Identifier, current_guard, merged
+from .native_snapshot_restore import Hash, Identifier, current_guard, merged, records
 from .property_evidence import PropertyEvidence
 
 PROFILE = "native-parallel-fan-totals/1"
@@ -136,6 +136,50 @@ def compare(points, saved, samples):
     return rows, status
 
 
+def compare_capture(capture, files, points, saved, image, samples):
+    """A single saved transition alone cannot prove a complete fan cycle.
+
+    On an idle relay and contact the unmerged application can establish a
+    third reference. Each must advance exactly once on BOTH sides of the
+    retained sample and accumulate positive time over each interval.
+    """
+    rows, status = compare(points, saved, samples)
+    result = binding(capture, image, rows, status, samples)
+    if (
+        status != "diverged"
+        or rows.keys() != POINTS.keys()
+        or not all(r["delta"]["changes"] == 1 and r["delta"]["seconds"] > 0 for r in rows.values())
+    ):
+        return result
+    base = MoiIdentity(files[3])
+    if base.reader.errors or base.summary()["format_versions"] != {"acs": 62, "dmcs": 62}:
+        return result
+    index = records(base)
+    initial = {}
+    for name, cid in POINTS.items():
+        obj = points[name]
+        record = index.get((cid << 22) | int(ObjectIdentifier(obj)[1]))
+        if not record or base.reader.scalar(record, 75) != obj:
+            return result
+        start = {key: base.reader.scalar(record, pid) for key, pid in FIELDS.items()}
+        if (
+            any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in start.values())
+            or any(
+                (record["properties"][p].get("scalar") or {}).get("datatype") != "Unsigned"
+                for p in FIELDS.values()
+            )
+            or saved[name]["changes"] - start["changes"] != 1
+            or saved[name]["seconds"] <= start["seconds"]
+        ):
+            return result
+        initial[name] = start
+    return {
+        **result,
+        "status": "live_ahead",
+        "saved_during_fan_cycle": {"application_sha256": sha(base.data), "initial": initial},
+    }
+
+
 def inactive_owner(priorities):
     """An idle input may restart with all priority slots released."""
     from .native_inactive_priority import priority_state
@@ -233,13 +277,12 @@ async def review(native, options):
                 samples = await sample_pair(native, session, identity, points)
         if native.check_capture(options) != (capture, files):
             raise ValueError("The retained controller capture changed while reading fan totals.")
-        rows, status = compare(points, saved, samples)
         result = {
-            **binding(capture, image, rows, status, samples),
+            **compare_capture(capture, files, points, saved, image, samples),
             "observed_at": utc(),
             "missed_reads": missed,
         }
-        if status == "live_ahead":
+        if result["status"] == "live_ahead":
             # Time and individual read retries can differ on a second live observation.
             result["copy_binding_sha256"] = seal(
                 {k: v for k, v in result.items() if k not in ("observed_at", "missed_reads")}
