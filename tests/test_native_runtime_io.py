@@ -175,9 +175,16 @@ def test_unmatched_factory_versions_are_rejected(saved, firmware, message):
         )
 
 
-async def test_67_factory_bank_allows_local_review_and_refuses_field_review(io_link):
+@pytest.mark.parametrize("with_saved_sensor", [False, True])
+async def test_67_factory_bank_allows_local_review_and_refuses_field_review(
+    io_link, with_saved_sensor
+):
     peer, native, target, service = io_link
-    peer.files = source(acs=67, saved_versions=[(4128, 67), (4129, 65)])
+    peer.files = (
+        saved_sensor_files()
+        if with_saved_sensor
+        else source(acs=67, saved_versions=[(4128, 67), (4129, 65)])
+    )
     peer.metadata["firmware-revision"] = "11.0.2.8"
     capture = await native.capture(**target, operation_id="read-factory-io")
     original = copy.deepcopy(peer.files)
@@ -671,6 +678,60 @@ def test_network_sensor_maps_preserve_remote_ai_references_without_claiming_phys
     out, proof = compile_io(files, identity(), allocation())
     assert len(MoiIdentity(out).records) == 7
     assert proof["network_only_sa_devices"][0]["mapped_network_values"] == ["analog-value,777"]
+
+
+def saved_sensor_files(*, value=1, storage=1, pid=518, local_kind=2):
+    files = with_sa_mapping(
+        source(acs=67, saved_versions=[(4128, 67), (4129, 65)]), local_kind=local_kind
+    )
+    files[11] += struct.pack(
+        ">HIHBBHHH", 16, 910 << 22 | 999, pid, 0x6F, storage, 910, len(files[12]), 0
+    )
+    files[12] += bytes([value, header_crc(bytes([value])) ^ 255])
+    return files
+
+
+@pytest.mark.parametrize("value", [0, 1])
+@pytest.mark.parametrize("edit", [allocation(), movement()])
+def test_format_67_sensor_boolean_survives_local_io_review(value, edit):
+    files = saved_sensor_files(value=value)
+    original = dict(files)
+    output, proof = compile_io(files, {**identity(), "firmware-revision": "11.0.2.8"}, edit)
+    sensor = MoiIdentity(output).reader.records["8-1/307_2.910_999"]
+    assert sensor["properties"][518]["scalar"] == {"datatype": "Boolean", "value": bool(value)}
+    assert proof["network_only_sa_devices"][0]["mapped_network_values"] == ["analog-value,777"]
+    assert proof["parameter_type_qualification"]["qualified_fields"] == 1
+    assert files == original and not proof["controller_queries"] and not proof["controller_writes"]
+
+
+@pytest.mark.parametrize(
+    "options, error",
+    [
+        ({"storage": 16}, "qualified application datatype"),
+        ({"pid": 519}, "Unqualified omitted"),
+        ({"value": 2}, "Boolean"),
+        ({"local_kind": 0}, "SA map"),
+    ],
+)
+def test_format_67_saved_sensor_checks_remain_specific(options, error):
+    with pytest.raises(ValueError, match=error):
+        compile_io(
+            saved_sensor_files(**options),
+            {**identity(), "firmware-revision": "11.0.2.8"},
+            allocation(),
+        )
+
+
+@pytest.mark.parametrize("pid", [4128, 4129])
+def test_saved_format_change_cannot_qualify_sensor_boolean(pid):
+    from bms_tool.native_parameter_qualification import qualify_parameter_additions
+
+    files = saved_sensor_files()
+    output, proof = compile_io(files, {**identity(), "firmware-revision": "11.0.2.8"}, allocation())
+    merge = proof["saved_parameter_merge"]
+    merge["changed_parameters"].append({"class": 194, "instance": 5136, "property": pid})
+    with pytest.raises(ValueError, match="saved format change"):
+        qualify_parameter_additions(output, merge)
 
 
 @pytest.mark.parametrize("options", [{"local_kind": 0}, {"local_kind": 3}, {"duplicate": True}])

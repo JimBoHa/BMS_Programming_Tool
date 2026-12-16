@@ -25,6 +25,14 @@ to decode a saved slot does not grant field-transfer eligibility. Identity,
 point-name, Real/Boolean-default and wire-source transfers all enforce the same
 qualification boundary before compiling a proposed field change.
 
+On ACS/DMCS 67/65, a retained network sensor can omit property 518 from its
+class 910 record. The release declaration and an independent typed property
+read both identify a BACnet Boolean. Local I/O review preserves either state
+on the original record. A saved format change, a different datatype or an
+ambiguous sensor mapping still prevents review. A factory program with a saved
+Device number remains local to this editor. Reviewing a copy does not switch
+the active application, wire new logic or authorize a download.
+
 Tests use authored native records and checksummed slots: unknown properties,
 known properties with incorrect tags, unlisted Device classes, binary timestamps,
 version-scoped actuator fields and an owned UDP capture/review with zero restore

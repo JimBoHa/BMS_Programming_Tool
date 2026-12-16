@@ -117,6 +117,7 @@ def test_saved_analog_defaults_do_not_qualify_an_undeclared_data_model(versions,
     "versions,cid,pid,value,wrong",
     [
         ((66, 65), 910, 518, Boolean(True), Enumerated(1)),
+        ((67, 65), 910, 518, Boolean(False), Unsigned(0)),
         ((66, 65), 628, 1302, Boolean(False), Unsigned(0)),
         ((62, 62), 241, 652, Real(0), Unsigned(0)),
         ((62, 62), 526, 3113, Real(21), Unsigned(21)),
@@ -157,8 +158,12 @@ def test_saved_release_fields_use_explicit_application_datatypes(versions, cid, 
     )
     with pytest.raises(ValueError, match="qualified application datatype|actuator polarity"):
         qualify_parameter_additions(*single_saved_field(versions, cid, pid, wrong))
-    with pytest.raises(ValueError, match="Unqualified omitted"):
-        qualify_parameter_additions(*single_saved_field((67, 65), cid, pid, value))
+    # The SA Boolean has independent evidence for both 66/65 and 67/65.
+    # Check both adjacent unqualified formats and keep all other 67/65 exclusions.
+    unsupported = [(67, 66), (68, 65)] if (cid, pid) == (910, 518) else [(67, 65)]
+    for pair in unsupported:
+        with pytest.raises(ValueError, match="Unqualified omitted"):
+            qualify_parameter_additions(*single_saved_field(pair, cid, pid, value))
 
 
 @pytest.mark.parametrize("external,cid", [(3, 242), (4, 239), (5, 168)])
