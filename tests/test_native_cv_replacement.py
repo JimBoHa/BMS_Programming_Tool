@@ -1,0 +1,161 @@
+"""Whole-program review uses authored native records and has no network dependency."""
+
+import json
+import zipfile
+
+import pytest
+from bms_tool.application_store import PROFILE, encoded, evidence
+from bms_tool.moi_identity import MoiIdentity, sha
+from bms_tool.native_cv_replacement import main, prepare
+from bms_tool.native_inputs import archive
+from bms_tool.native_runtime_io import compile_io, effective_source
+
+from .test_native_runtime_io import allocation, identity, movement, source
+
+
+def fixture():
+    files = source(acs=67, saved_versions=[(4128, 67), (4129, 65)], compressed=True)
+    target = {**identity(), "firmware-revision": "11.0.2.8"}
+    assigned = effective_source(files, target)[0]
+    return files, target, assigned
+
+
+def remove(app, cid):
+    return archive(
+        app, [app.data[r["offset"] : r["end_offset"]] for r in app.records if r["class_id"] != cid]
+    )
+
+
+def test_replaces_a_program_missing_the_relay_and_adds_contact():
+    files, target, program = fixture()
+    files[3] = remove(MoiIdentity(files[3]), 239)
+    original = files.copy()
+    changed, report = prepare(files, target, program.source, edits=[movement(), allocation()])
+    assert files == original
+    assert report["original_records"] == 3
+    assert report["replacement_records"] == 5
+    assert report["terminals"]["OUT1"]["name"] == "SF-C"
+    assert report["terminals"]["IN2"]["name"] == "SF-S"
+    assert report["terminals"]["IN1"]["name"] == "DA-T"
+    assert {d["terminal"] for d in report["terminal_changes"]} == {"IN2", "OUT1"}
+    assert all(d["before"] is None for d in report["terminal_changes"])
+    assert not report["controller_writes"] and not report["activation_verified"]
+    assert report["fits_active_file3"] is None
+    assert MoiIdentity(changed).instance == program.instance
+    assert prepare(files, target, changed)[0] == changed
+    # This copy cannot be substituted for a fresh live I/O capture.
+    with pytest.raises(ValueError, match="format pair"):
+        compile_io({**files, 3: changed}, target, allocation())
+
+
+def test_saved_sensor_change_requires_rebuilding_even_if_identity_and_slots_match():
+    from .test_native_runtime_io import saved_sensor_files
+
+    _, target, _ = fixture()
+    old, current = saved_sensor_files(value=0), saved_sensor_files(value=1)
+    old_copy, _ = compile_io(old, target, movement())
+    with pytest.raises(ValueError, match="saved parameters"):
+        prepare(current, target, old_copy)
+    refreshed, _ = compile_io(current, target, movement())
+    assert prepare(current, target, refreshed)[0] == refreshed
+
+
+def test_allocation_preserves_the_original_final_drawing_record():
+    from bacpypes3.primitivedata import Unsigned
+    from bms_tool.native_inputs import encoded as atom
+    from bms_tool.native_inputs import native_record
+
+    files, target, a = fixture()
+    footer = native_record(127, 1, [(3383, atom(Unsigned(2))), (3384, atom(Unsigned(4)))])
+    program = archive(a, [*[a.data[r["offset"] : r["end_offset"]] for r in a.records[:-1]], footer])
+    out, _ = prepare(files, target, program, edits=[allocation(), movement()])
+    saved = MoiIdentity(out)
+    assert saved.records[-2]["class_id"] == 242
+    r = saved.records[-1]
+    assert saved.data[r["offset"] : r["end_offset"]] == footer
+
+
+def test_reopen_assigned_copy_with_matching_saved_versions_only():
+    files, target, a = fixture()
+    current = {**files, 3: a.source}
+    out, _ = prepare(current, target, a.source, edits=[movement()])
+    assert prepare(current, target, out)[0] == out
+    with pytest.raises(ValueError, match="format pair"):
+        compile_io(current, target, allocation())
+    with pytest.raises(ValueError, match="format versions"):
+        prepare({**source(acs=67), 3: a.source}, target, a.source)
+
+
+def test_review_uses_the_final_program_size_even_when_oversize():
+    files, target, a = fixture()
+    out, report = prepare(files, target, a.source, edits=[allocation()])
+    assert len(out) > len(a.source)
+    for delta in (0, -1, 1):
+        result, r = prepare(
+            files, target, a.source, edits=[allocation()], capacity_bytes=len(out) + delta
+        )
+        assert result == out and r["copy_sha256"] == report["copy_sha256"]
+        assert r["fits_active_file3"] is (delta >= 0)
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.2, 2**22])
+def test_capacity_is_never_inferred_from_another_file(limit):
+    f, t, a = fixture()
+    with pytest.raises(ValueError, match="capacity"):
+        prepare(f, t, a.source, capacity_bytes=limit)
+
+
+def test_identity_format_and_terminal_conflicts():
+    files, target, app = fixture()
+    for candidate in (files[3], source(root_id=5136, root_name=target["object-name"])[3]):
+        with pytest.raises(ValueError, match="exact Device"):
+            prepare(files, target, candidate)
+    with pytest.raises(ValueError):
+        prepare(files, {**target, "firmware-revision": "unknown"}, app.source)
+    with pytest.raises(ValueError):
+        prepare(files, target, app.source, edits=[allocation(), allocation()])
+    with pytest.raises(ValueError):
+        prepare(files, target, app.source, edits=[{**allocation(), "slot": 1}])
+    with pytest.raises(ValueError):
+        prepare(files, target, app.source, edits=[movement(), movement()])
+
+
+def test_cli_reopens_pinned_copy_and_never_overwrites(tmp_path, capsys):
+    files, target, app = fixture()
+    z = tmp_path / "archive.zip"
+    m = evidence(
+        dict(
+            profile=PROFILE,
+            id="a" * 32,
+            captured_at="2025-01-01T00:00:00Z",
+            target={"address": "synthetic"},
+            device=target["device"],
+            identity=target,
+            files={str(k): {"bytes": len(v), "sha256": sha(v)} for k, v in files.items()},
+        )
+    )
+    with zipfile.ZipFile(z, "x") as dest:
+        dest.writestr("manifest.json", encoded(m))
+        for k, v in files.items():
+            dest.writestr(f"file-{k}.bin", v)
+    src = tmp_path / "template.moi"
+    src.write_bytes(app.source)
+    out = tmp_path / "saved.moi"
+    edits = tmp_path / "edits.json"
+    edits.write_text(json.dumps([movement()]))
+    args = [str(z), str(src), "--edits", str(edits)]
+    main(args)
+    plan = json.loads(capsys.readouterr().out)
+    assert not out.exists() and plan["backup_sha256"] == sha(z.read_bytes())
+    save = [*args, "--save-copy", str(out), "--review-sha256", plan["review_sha256"]]
+    with pytest.raises(ValueError, match="reviewed"):
+        main([*save, "--file3-capacity", "9000"])
+    assert not out.exists()
+    main(save)
+    assert sha(out.read_bytes()) == plan["copy_sha256"]
+    with pytest.raises(FileExistsError):
+        main(save)
+    edits.write_text(json.dumps([allocation()]))
+    with pytest.raises(ValueError, match="reviewed"):
+        main(save)
+    assert sha(out.read_bytes()) == plan["copy_sha256"]

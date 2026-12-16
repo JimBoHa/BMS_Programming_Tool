@@ -103,10 +103,11 @@ def effective_source(files, identity, *, retained_copy=False, reassigned_io=Fals
         raise ValueError("Use an actual responding Device identity.")
     source = files[3]
     factory = original.instance != device[1]
-    retained = factory and (
-        (retained_copy and retained_cv_identity(summary, identity))
-        or (reassigned_io and reassigned_io_candidate(summary, identity))
-    )
+    retained = (
+        retained_copy
+        and (factory or versions == FACTORY_FORMAT)
+        and retained_cv_identity(summary, identity)
+    ) or (factory and reassigned_io and reassigned_io_candidate(summary, identity))
     if (versions["acs"], versions["dmcs"]) not in FORMATS and not (
         retained or (factory and factory_io_candidate(summary, identity))
     ):
@@ -291,8 +292,14 @@ def _network_only_sa(app, row):
     return {"declaration_sha256": sha(raw), "mapped_network_values": sorted(mapped)}
 
 
-def qualified_io_source(files, identity):
-    app, proof = effective_source(files, identity, reassigned_io=True)
+def qualified_io_source(files, identity, *, retained_copy=False):
+    app, proof = effective_source(files, identity, reassigned_io=True, retained_copy=retained_copy)
+    capacity, sa_proof = local_io_host(app, identity)
+    return app, proof, capacity, sa_proof
+
+
+def local_io_host(app, identity):
+    """Check the physical host independently of how its application was obtained."""
     capacity = model_capacity(identity["model-name"])
     if capacity is None or identity["model-name"] not in CV_MODELS:
         raise ValueError(
@@ -308,12 +315,16 @@ def qualified_io_source(files, identity):
             2577 in r["properties"] or app.reader.scalar(r, 3645) not in (None, 0)
         ):
             raise ValueError("A physical I/O device reference needs another host profile.")
-    return app, proof, capacity, sa_proof
+    return capacity, sa_proof
 
 
 def compile_io(files, identity, edit):
     edit = RuntimeIOEdit.model_validate(edit)
     app, proof, capacity, sa_proof = qualified_io_source(files, identity)
+    return _edit_copy(files, app, proof, capacity, sa_proof, edit)
+
+
+def _edit_copy(files, app, proof, capacity, sa_proof, edit):
     if edit.action in OUTPUT_ACTIONS:
         new, replaced, change = compile_output(app, edit)
     else:

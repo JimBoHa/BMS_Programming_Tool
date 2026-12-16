@@ -20,6 +20,10 @@ files intact. The factory source is explicitly labeled in the review. An existin
 factory preset needs a separately qualified transfer to an active custom
 application. Local recovery-image inspection does not issue a field restore token.
 
+For a different program with its own point inventory, use the
+[whole CV application review](native-cv-replacement.md). It compares the replacement
+against a backup and can save an edited native copy independently of field restore.
+
 1. Open a controller or a local CAF/graph. In **Program → Native backup defaults**,
    select and inspect a retained native backup. Expand **Restore a retained
    application** and **Inspect retained restore image**. The comparison identifies
