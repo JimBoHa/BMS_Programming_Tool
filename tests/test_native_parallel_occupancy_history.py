@@ -191,6 +191,41 @@ def test_partial_or_reset_occupancy_history_excluded(changes, seconds):
     assert totals.compare(points, saved, [live, live])[1] == "diverged"
 
 
+def test_completed_fan_cycles_leave_both_occupancy_fields_intact():
+    files, capture, _, _ = original()
+    points, saved, digest = totals.retained(files, capture["identity"], include_occupancy=True)
+    live = deepcopy(saved)
+    for k in totals.POINTS:
+        live[k]["changes"] += 2
+        live[k]["seconds"] += 19
+    pair = [live, deepcopy(live)]
+    rows, status = totals.compare(points, saved, pair)
+    assert status == "live_ahead"
+    assert totals.compare(points, saved, [saved, live])[1] == "unstable"
+    proof = totals.binding(capture, digest, rows, status, pair)
+    assert history.checked_history(capture, files, pair, seal(proof)) == proof
+    original_image, app, *_ = merged(files)
+    patch = paired.copies.edits(app, rows)
+    unchanged = {k for k, (before, after) in patch.items() if before == after}
+    assert unchanged == {(168 << 22 | 974, pid) for pid in (15, 33)}
+    assert len(patch) == 6
+    copied = MoiIdentity(paired.copies.carry(original_image, rows))
+    assert records(copied)[168 << 22 | 974]["sha256"] == records(app)[168 << 22 | 974]["sha256"]
+    for key in totals.POINTS:
+        for field in totals.FIELDS:
+            partial = deepcopy(live)
+            partial[key][field] = saved[key][field]
+            assert totals.compare(points, saved, [partial, partial])[1] == "diverged"
+            with pytest.raises(ValueError):
+                history.checked_history(capture, files, [partial, partial], seal(proof))
+    for key in totals.FIELDS:
+        changed = deepcopy(live)
+        changed[totals.OCCUPANCY][key] += 1
+        assert totals.compare(points, saved, [changed] * 2)[1] == "diverged"
+        with pytest.raises(ValueError):
+            history.checked_history(capture, files, [changed] * 2, seal(proof))
+
+
 def test_idle_timer_only_requires_five_matching_totals_and_two_equal_reads():
     files, capture, _, _ = original()
     files[12] = files[12][:-5] + slot(0)

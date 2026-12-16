@@ -1670,6 +1670,13 @@ released or only inactive Enumerated zero in slot 16. The priority state
 must stay the same throughout the sample pair.
 Both reads must agree. A partial cycle or a decrease requires investigation.
 
+If the fan cycles while temporary occupancy stays inactive, keep all six
+totals in the review. The relay and proof must show the same positive, even
+increase in state changes and both elapsed times must increase. Both occupancy
+totals must match the backup exactly. The copy carries the four new fan values
+and preserves both occupancy fields byte for byte. A further cycle invalidates
+the earlier comparison.
+
 The same selection also covers a backup with zero elapsed seconds on an
 inactive `ZN-TOCC` when both live readings show the same positive runtime.
 The saved and live occupancy change counts must match and be positive.
