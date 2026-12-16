@@ -38,6 +38,7 @@ RELEASE_FIELD_TYPES = {
         (530, 28): 7,
     },
     (66, 65): {(910, 518): 1, (628, 1302): 1},
+    (67, 65): {(910, 518): 1},  # SA device Boolean, independently typed on this release.
     (62, 62): {
         (241, 652): 4,
         (251, 84): "polarity",
@@ -60,14 +61,22 @@ def qualify_parameter_additions(application, parameter_merge):
     }
     if len(objects) != len(app.records):
         raise ValueError("Ambiguous native objects prevent omitted-field type qualification.")
+    versions = app.summary()["format_versions"]
+    version = (versions["acs"], versions["dmcs"])
+    format_changed = any(
+        row["class"] == app.root["class_id"]
+        and row["instance"] == app.instance
+        and row["property"] in (4128, 4129)
+        for row in parameter_merge["changed_parameters"]
+    )
     for field in added:
         cid, instance, pid = field["class"], field["instance"], field["property"]
         record = objects.get(cid << 22 | instance)
         if record is None:
             raise ValueError("An omitted saved field no longer has its original native object.")
         expected = ROOT_TYPES.get(pid) if record is app.root else MODULE_TYPES.get((cid, pid))
-        versions = app.summary()["format_versions"]
-        version = (versions["acs"], versions["dmcs"])
+        if version == (67, 65) and (cid, pid) == (910, 518) and format_changed:
+            raise ValueError("A saved format change cannot qualify an SA device Boolean.")
         expected = RELEASE_FIELD_TYPES.get(version, {}).get((cid, pid), expected)
         if version in ANALOG_DEFAULT_FORMATS:
             expected = ANALOG_DEFAULT_TYPES.get((cid, pid), expected)
@@ -76,6 +85,20 @@ def qualify_parameter_additions(application, parameter_merge):
             # field as an application-persistent UnsignedLong. Later schemas
             # remove it; do not generalize it to another data-model release.
             expected = 2
+        if (cid, pid) == (524, 3111) and version in {
+            (60, 60),
+            (62, 62),
+            (66, 65),
+            (67, 65),
+        }:
+            if versions["dmcs"] == 65 and format_changed:
+                raise ValueError("A saved format change cannot qualify Default Occupancy.")
+            # Default Occupancy uses the four-state effective-occupancy enumeration.
+            # The schedule and override inputs have separate enumerations.
+            value = app.reader.scalar(record, pid)
+            if type(value) is not int or value not in range(4):
+                raise ValueError("Saved Default Occupancy is outside its four-state enumeration.")
+            expected = 9  # BACnet application Enumerated
         if expected is None and pid in (15, 33):
             declared = app.reader.scalar(record, 75)
             if isinstance(declared, str) and int(ObjectIdentifier(declared)[0]) in (3, 4, 5):
