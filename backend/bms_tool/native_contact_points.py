@@ -13,7 +13,73 @@ CONTACT_ACTIONS = {"allocate-binary", "binary-input-terminal", "binary-input-pol
 POLARITIES = ("normal", "reverse")
 
 
-def contact_bindings(app, capacity):
+def reviewed_network_inputs(app):
+    """Resolve the CCT NetSensor AI profile for offline replacement review only."""
+    inputs = {}
+    owners = {}
+    for row in app.records:
+        ref = app.reader.scalar(row, 32527)
+        if isinstance(ref, str):
+            owners.setdefault(ref, []).append(row)
+
+    def verify(row, cid, instance, public):
+        for pid, dtype in ((32527, "CharacterString"), (75, "ObjectIdentifier")):
+            scalar_bytes(app, row, pid, dtype)
+        offset = row["offset"] + 6
+        if (
+            row["class_id"] != cid
+            or int.from_bytes(app.data[offset : offset + 4], "big") != cid << 22 | instance
+            or app.reader.scalar(row, 75) != public
+            or {519, 990, 991, 2577, 3645} & row["properties"].keys()
+        ):
+            raise ValueError("Ambiguous NetSensor input or SA device identity.")
+
+    def owner(ref, cid, instance):
+        matches = owners.get(ref, [])
+        if len(matches) != 1:
+            raise ValueError("NetSensor input needs one exact SA owner.")
+        verify(matches[0], cid, instance, f"{cid},{instance}")
+        return matches[0]
+
+    trunk = f"{app.ref}/307_2"
+    for row in app.records:
+        if row["class_id"] != 628:
+            continue
+        ref = app.reader.scalar(row, 32527)
+        match = re.fullmatch(
+            re.escape(trunk) + r"\.627_([1-9][0-9]{0,6})\.0_([1-9][0-9]{0,6})", str(ref)
+        )
+        if not match:
+            raise ValueError("NetSensor input has an unrecognized SA path.")
+        sensor_id, instance = map(int, match.groups())
+        if max(sensor_id, instance) > 4194302:
+            raise ValueError("Invalid NetSensor object instance.")
+        bus = owner(trunk, 307, 2)
+        sensor = owner(ref.rsplit(".", 1)[0], 627, sensor_id)
+        public = f"analog-input,{instance}"
+        verify(row, 628, instance, public)
+        scalar_bytes(app, bus, 2390, "CharacterString")
+        scalar_bytes(app, sensor, 2858, "Unsigned")
+        scalar_bytes(app, row, 31, "CharacterString")
+        address = app.reader.scalar(sensor, 2858)
+        if (
+            app.reader.scalar(bus, 2390) != "SA Bus"
+            or app.reader.scalar(row, 31) != "NetSensor"
+            or address != 199
+            or len(owners[ref]) != 1
+            or public in inputs
+        ):
+            raise ValueError("Unqualified NetSensor address, label or input.")
+        inputs[public] = {
+            "address": address,
+            "reference": ref,
+            "name": app.reader.scalar(row, 2390),
+        }
+    return inputs
+
+
+def contact_bindings(app, capacity, *, replacement_review=False):
+    network = reviewed_network_inputs(app) if replacement_review else {}
     occupied = {}
     integral_seen = False
     identities = set()
@@ -28,6 +94,8 @@ def contact_bindings(app, capacity):
             if obj in identities:
                 raise ValueError("Duplicate published identities prevent contact assignment.")
             identities.add(obj)
+        if cid == 628 and obj in network:
+            continue
         if cid not in (240, 242):
             if (
                 (isinstance(obj, str) and obj.split(",")[0] in ("analog-input", "binary-input"))
@@ -98,8 +166,8 @@ def contact_options(app, capacity):
     return {"contacts": contacts, "available_slots": free}
 
 
-def compile_contact(app, capacity, edit):
-    occupied = contact_bindings(app, capacity)
+def compile_contact(app, capacity, edit, *, replacement_review=False):
+    occupied = contact_bindings(app, capacity, replacement_review=replacement_review)
     obj = f"binary-input,{edit.object_instance}"
     label = f"UI IN{edit.slot}"
     if edit.action == "allocate-binary":

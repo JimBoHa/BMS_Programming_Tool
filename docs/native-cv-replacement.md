@@ -23,6 +23,34 @@ and the final physical inventory. It checks target identity, model, format,
 local host, terminal conflicts and saved-parameter replay. Rebuild a stale
 replacement from a fresh backup if replay would change its bytes.
 
+Read `point_changes` for additions, removals and changes to named analog,
+binary and multistate objects. It compares identifiers, names, units, native
+classes and references. Unnamed internal values are excluded when neither
+side has a name. A renamed or relocated point can affect supervisory links.
+The report cannot tell which links are actually configured on the supervisor.
+
+Compare `network_sensors` and `network_inputs` before relying on a room
+sensor. Offline review recognizes the class 628 NetSensor analog input only
+with an unambiguous SA Bus, class 627 parent at address 199, matching identifiers
+and no local terminal fields. This leaves universal terminals available for
+local contacts. Physical sensor compatibility still requires commissioning.
+
+### Resolve omitted settings
+
+Replay checks settings with a matching destination. Read `saved_parameters`
+for unchanged counts, changed owners or values, unmatched fields and selectors
+that resolve only in the replacement. Each unmatched field needs a disposition.
+An unchanged count does not establish that the new logic uses those settings.
+
+Use `--fill-omitted` during review and save to recover omitted fields.
+The tool checks the original saved selector, the application datatype, owner,
+terminal data and exact effective bytes. It lists each addition under
+`filled_parameters`. An explicit conflicting value, changed owner or unknown
+field type stops the operation. This option does not create objects, reassign
+old settings to a new point by name or modify the backup.
+
+### Edit terminals
+
 Use `--edits edits.json` to make ordered changes within the replacement. This
 example moves an existing binary output and adds a contact. Adapt it to the
 actual object identifiers and wiring. Allocating a contact alone creates no

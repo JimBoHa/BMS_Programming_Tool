@@ -324,11 +324,13 @@ def compile_io(files, identity, edit):
     return _edit_copy(files, app, proof, capacity, sa_proof, edit)
 
 
-def _edit_copy(files, app, proof, capacity, sa_proof, edit):
+def _edit_copy(files, app, proof, capacity, sa_proof, edit, *, replacement_review=False):
     if edit.action in OUTPUT_ACTIONS:
         new, replaced, change = compile_output(app, edit)
     else:
-        new, replaced, change = compile_contact(app, capacity, edit)
+        new, replaced, change = compile_contact(
+            app, capacity, edit, replacement_review=replacement_review
+        )
     oid, changes = change["object"], [change]
     records = [
         new if r is replaced else app.data[r["offset"] : r["end_offset"]] for r in app.records

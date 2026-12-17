@@ -151,6 +151,8 @@ def test_cli_reopens_pinned_copy_and_never_overwrites(tmp_path, capsys):
     with pytest.raises(ValueError, match="reviewed"):
         main([*save, "--file3-capacity", "9000"])
     assert not out.exists()
+    with pytest.raises(ValueError, match="reviewed"):
+        main([*save, "--fill-omitted"])
     main(save)
     assert sha(out.read_bytes()) == plan["copy_sha256"]
     with pytest.raises(FileExistsError):
@@ -159,3 +161,138 @@ def test_cli_reopens_pinned_copy_and_never_overwrites(tmp_path, capsys):
     with pytest.raises(ValueError, match="reviewed"):
         main(save)
     assert sha(out.read_bytes()) == plan["copy_sha256"]
+
+
+def network_input(a, *, label="NetSensor", sensor=7, bus=2, header=25, kind=0, extra=(), omit=None):
+    from bacpypes3.primitivedata import CharacterString, ObjectIdentifier, Unsigned
+    from bms_tool.native_inputs import encoded as atom
+    from bms_tool.native_inputs import native_record
+
+    def point(cid, instance, ref, oid, props):
+        fields = [(32527, CharacterString(ref)), (75, ObjectIdentifier(oid)), *props]
+        return native_record(cid, instance, [(k, atom(v)) for k, v in fields])
+
+    trunk = f"{a.ref}/307_{bus}"
+    parent = f"{trunk}.627_{sensor}"
+    items = {
+        307: point(307, bus, trunk, (307, bus), [(2390, CharacterString("SA Bus"))]),
+        627: point(627, 7, parent, (627, 7), [(2858, Unsigned(199))]),
+        628: point(
+            628,
+            header,
+            parent + ".0_25",
+            (kind, 25),
+            [
+                (2390, CharacterString("Room")),
+                (31, CharacterString(label)),
+                *((pid, Unsigned(1)) for pid in extra),
+            ],
+        ),
+    }
+    return archive(
+        a,
+        [
+            *[a.data[r["offset"] : r["end_offset"]] for r in a.records],
+            *[v for k, v in items.items() if k != omit],
+        ],
+    )
+
+
+def test_network_analog_input_is_not_an_occupied_local_terminal():
+    from bms_tool.native_contact_points import contact_bindings
+    from bms_tool.native_runtime_io import local_io_host
+
+    files, target, a = fixture()
+    proposal = network_input(a)
+    out, report = prepare(files, target, proposal, edits=[allocation()])
+    assert report["terminals"]["IN2"]["name"] == "SF-S"
+    assert set(report["network_inputs"]["after"]) == {"analog-input,25"}
+    assert report["network_inputs"]["after"]["analog-input,25"]["address"] == 199
+    assert report["network_inputs"]["before"] == {}
+    added = {p["object"]: p for p in report["point_changes"]}
+    assert added["analog-input,25"]["before"] is None
+    assert added["analog-input,25"]["after"]["name"] == "Room"
+    assert added["binary-input,3000002"]["after"]["name"] == "SF-S"
+    assert "analog-input,1019" not in added
+    assert prepare(files, target, out)[0] == out
+    app = MoiIdentity(proposal)
+    with pytest.raises(ValueError, match="unrecognized input"):
+        contact_bindings(app, local_io_host(app, target)[0])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"label": "UI IN2"},
+        {"header": 24},
+        {"kind": 3},
+        {"sensor": 8},
+        {"bus": 1},
+        {"omit": 307},
+        {"omit": 627},
+        {"extra": (519,)},
+        {"extra": (990,)},
+        {"extra": (2577,)},
+        {"extra": (3645,)},
+    ],
+)
+def test_malformed_network_input_never_frees_a_terminal(bad):
+    files, target, a = fixture()
+    with pytest.raises(ValueError):
+        prepare(files, target, network_input(a, **bad))
+
+
+def test_noop_replay_can_leave_saved_fields_without_a_destination():
+    from .test_native_runtime_io import saved_sensor_files
+
+    _, target, a = fixture()
+    files = saved_sensor_files()
+    _, report = prepare(files, target, a.source)
+    assert report["saved_parameter_replay_verified"]
+    coverage = report["saved_parameters"]
+    assert coverage["original_count"] == coverage["unchanged_count"] + 1
+    assert coverage["unmatched"][0]["class"] == 910
+    assert coverage["unmatched"][0]["property"] == 518
+    assert coverage["replacement_only"] == []
+    assert report["network_sensors"]["before"][0]["class"] == 910
+    assert report["network_sensors"]["after"] == []
+
+
+def input_saved_files():
+    import struct
+
+    from bms_tool.mstp import header_crc
+
+    files, target, draft = fixture()
+    files[11] += struct.pack(">HIHBBHHH", 16, 1019, 1302, 0x6F, 1, 240, len(files[12]), 0)
+    files[12] += bytes([1, header_crc(bytes([1])) ^ 255])
+    return files, target, draft
+
+
+def test_reviewed_completion_only_adds_omitted_backed_up_fields():
+    files, target, draft = input_saved_files()
+    before = dict(files)
+    with pytest.raises(ValueError, match="saved parameters"):
+        prepare(files, target, draft.source)
+    out, report = prepare(files, target, draft.source, fill_omitted=True)
+    assert files == before
+    assert report["filled_parameters"] == [{"class": 240, "instance": 1019, "property": 1302}]
+    assert report["saved_parameters"]["unmatched"] == []
+    assert report["saved_parameters"]["unchanged_count"] == 6
+    assert MoiIdentity(out).data == effective_source(files, target)[0].data
+    assert prepare(files, target, out, fill_omitted=True)[1]["filled_parameters"] == []
+    with pytest.raises(ValueError, match="reviewed|boolean"):
+        prepare(files, target, draft.source, fill_omitted="false")
+
+
+def test_fill_refuses_explicit_settings_or_reused_native_ids():
+    from .test_native_runtime_io import saved_sensor_files
+
+    files, target, _ = input_saved_files()
+    moved = source(acs=67, input_slot=2, saved_versions=[(4128, 67), (4129, 65)])
+    changed = effective_source(moved, target)[0]
+    with pytest.raises(ValueError, match="owner"):
+        prepare(files, target, changed.source, fill_omitted=True)
+    stale = effective_source(saved_sensor_files(value=0), target)[0]
+    with pytest.raises(ValueError, match="explicit"):
+        prepare(saved_sensor_files(value=1), target, stale.source, fill_omitted=True)
