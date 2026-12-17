@@ -236,6 +236,10 @@ class NativeCapture(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
 
 
+class CVBackgroundRead(NativeCapture):
+    inspection_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class NativePreview(InstancePreview):
     capture_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     new_name: str | None = Field(default=None, strict=True, max_length=128)
@@ -2446,6 +2450,28 @@ def native_application_router(service):
         service.plans.clear()
         return service.credentials.set(
             body.backup.get_secret_value(), body.restore.get_secret_value()
+        )
+
+    @router.post("/cv/background-inspection")
+    async def cv_background_inspection(body: NativeCapture):
+        from .native_cv_stage import inspect_cv
+
+        return await inspect_cv(service, body)
+
+    @router.post("/cv/background-copy")
+    async def cv_background_copy(body: CVBackgroundRead):
+        from .native_cv_stage import read_background
+
+        data = await read_background(service, body, body.inspection_sha256)
+        return Response(
+            data,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": 'attachment; filename="cv-background.moi"',
+                "Cache-Control": "no-store",
+                "X-BMS-Artifact-SHA256": sha(data),
+                "X-BMS-Inspection-SHA256": body.inspection_sha256,
+            },
         )
 
     @router.post("/capture")

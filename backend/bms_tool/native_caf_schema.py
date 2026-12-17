@@ -38,6 +38,7 @@ class Shape:
     kind: str
     fields: tuple = ()
     enum_set: str = ""
+    bit_width: int | None = None
 
 
 def shape(node, depth=0):
@@ -51,6 +52,18 @@ def shape(node, depth=0):
         if not 1 <= len(fields) <= 128:
             raise ValueError("Empty or excessive structure in the release catalog.")
         return Shape(kind, tuple(shape(field, depth + 1) for field in fields))
+    if kind == "bits":
+        bits = node.find("uniqueProp/bitsProp")
+        if bits is not None:
+            size = bits.get("size")
+            if size is not None and (
+                not size.isascii()
+                or not size.isdecimal()
+                or len(size) > 5
+                or not 1 <= int(size) <= 65535
+            ):
+                raise ValueError("Invalid bit string width in release declaration.")
+            return Shape(kind, enum_set=bits.get("set", ""), bit_width=int(size) if size else None)
     if kind == "enum":
         enum = node.find("uniqueProp/enumProp")
         return Shape(kind, enum_set=enum.get("set", "") if enum is not None else "")
@@ -58,13 +71,20 @@ def shape(node, depth=0):
 
 
 class ReleaseSchema:
-    def __init__(self, release, catalog):
+    def __init__(self, release, catalog, *, cv=False):
         mode = xml_source(release, MAX_RELEASE, "ReleaseMode")
-        if [mode.findtext(k) for k in ("AcsVersion", "DmcsVersion")] != ["62", "62"]:
-            raise ValueError("This native CAF conversion supports ACS/DMCS 62/62.")
         self.database = mode.findtext("DatabaseVersion", "")
-        if self.database.split(".")[:2] != ["10", "2"]:
-            raise ValueError("Native format 62/62 requires a Release Mode 10.2 catalog.")
+        pair = tuple(mode.findtext(k) for k in ("AcsVersion", "DmcsVersion"))
+        if cv:
+            releases = {("67", "65"): "10.7.1.13", ("66", "65"): "10.6.1.392"}
+            if pair not in releases or self.database != releases[pair]:
+                raise ValueError("Expected the matching CV 67/65 or 66/65 release.")
+            self.format_versions = {"acs": int(pair[0]), "dmcs": int(pair[1])}
+        else:
+            if pair != ("62", "62"):
+                raise ValueError("This native CAF conversion supports ACS/DMCS 62/62.")
+            if self.database.split(".")[:2] != ["10", "2"]:
+                raise ValueError("Native format 62/62 requires a Release Mode 10.2 catalog.")
         root = xml_source(catalog, MAX_CATALOG, "objectClasses")
         self.classes = {}
         self.properties = {}
