@@ -1,6 +1,7 @@
 """Assign a local CV template to the routed station described by a recorded inspection."""
 
 import re
+from xml.etree.ElementTree import SubElement
 
 from .caf import Q
 from .moi_identity import controller_name, seal
@@ -103,7 +104,13 @@ def assign(caf, schema, inspection):
     if device_name.text != application_name.text:
         raise ValueError("Template device and sequence names differ. Review them separately.")
     oid = _field(device, 75, "BACoid")
-    fc_network = _field(bus, 875, "unsignedShort")
+    # Converting a sensor in the editor can omit the default network.
+    # Only the dedicated FC profile assigns the network from the inspection.
+    if buses and bus.find(f"{Q}property[@id='875']") is None:
+        prop = SubElement(bus, Q + "property", id="875")
+        fc_network = SubElement(SubElement(prop, Q + "data"), Q + "unsignedShort")
+    else:
+        fc_network = _field(bus, 875, "unsignedShort")
     fc_station = _field(bus, 2858, "unsignedByte")
     prior = {
         "instance": oid.text,

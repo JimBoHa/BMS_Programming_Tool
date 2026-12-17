@@ -572,3 +572,34 @@ def test_ambiguous_factory_bus_roles_are_rejected(roles):
     _, caf, release, types = example(buses=True, roles=roles)
     with pytest.raises(ValueError, match="bus role"):
         compile_cv(caf, release, types, inspection=inspection())
+
+
+def test_blank_job_labels_are_not_executable_and_private_text_is_rejected():
+    _, caf, release, types = example()
+    src = CafArchive(caf)
+    empty = b'<jobInfo xmlns="" contractNumber="" historyEntry="" jobName="" operator="" />'
+    xml = src.xml.replace(b"</objects>", empty + b"</objects>")
+    assert compile_cv(src._copy_xml(xml), release, types)[0] == compile_cv(caf, release, types)[0]
+    for bad in (b'operator="x"', b'unrecognized=""'):
+        with pytest.raises(ValueError):
+            compile_cv(src._copy_xml(xml.replace(b'operator=""', bad)), release, types)
+
+
+def test_inspected_station_can_fill_only_an_omitted_dedicated_fc_network():
+    _, caf, release, types = example(buses=True)
+    src = CafArchive(caf)
+    field = b'<property id="875"><data><unsignedShort>400</unsignedShort></data></property>'
+    assert field in src.xml
+    sparse = src._copy_xml(src.xml.replace(field, b""))
+    data, report = compile_cv(sparse, release, types, inspection=inspection())
+    assert report["assignment"]["template"]["network"] is None
+    assert report["assignment"]["image_fc_network"] == 808
+    result = MoiIdentity(data)
+    fc, sa = [r for r in result.records if r["class_id"] in (307, 415)]
+    assert result.reader.scalar(fc, 875) == 808 and result.reader.scalar(sa, 875) == 700
+    _, factory, _, _ = example(buses=True, roles=(0, 1))
+    pair = CafArchive(factory)
+    with pytest.raises(ValueError, match="875"):
+        compile_cv(
+            pair._copy_xml(pair.xml.replace(field, b"")), release, types, inspection=inspection()
+        )

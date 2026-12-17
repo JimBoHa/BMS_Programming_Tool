@@ -84,8 +84,8 @@ def _build(caf, schema):
         if node.tag != Q + "object":
             if node.tag != "jobInfo" or len(caf.extra_entries) != 1:
                 raise ValueError("Unrecognized CAF metadata.")
-            check_node(node, group=True)
-            if len(node):
+            check_node(node, ("contractNumber", "historyEntry", "jobName", "operator"), group=True)
+            if len(node) or any(node.attrib.values()):
                 raise ValueError("Nonempty CAF job information.")
     if not 2 <= len(caf.objects) < MAX_RECORDS or caf.root[0].get("classid") != "194":
         raise ValueError("Expected a CV Device first and a bounded application.")

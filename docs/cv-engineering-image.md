@@ -21,7 +21,8 @@ declared width and group, including those nested in network sensor maps.
 Earlier exports without group labels remain readable. It also handles
 empty display sets on multistate relinquish defaults and occupancy defaults
 without changing the stored numeric value. An uploaded CAF can omit saved
-sensor settings. Compare the result with the original backup and retain
+sensor settings. Empty job labels are allowed. Populated or unknown job
+fields stop compilation. Compare the result with the original backup and retain
 both saved parameter files.
 
 ## Open a native base image
@@ -60,7 +61,9 @@ Choose at most one of these options during both review and save.
 - Use `--inspection inspection.json` to assign a template to a recorded
   routed target. This sets the Device instance, matching Device and sequence
   names and FC station in the local image. The dedicated FC class (415)
-  takes the inspected network. For a factory pair of class 307 ports, the
+  takes the inspected network even if a conversion omitted that field.
+  An omitted network appears as `null` in the original template receipt.
+  For a factory pair of class 307 ports, the
   compiler verifies both port roles and retains the local FC network.
   Compare `image_fc_network` with the routed `station.network` in the report.
   The compiler checks the assignment after reopening. The SA bus and
