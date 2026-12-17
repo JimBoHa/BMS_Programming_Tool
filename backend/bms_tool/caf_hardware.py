@@ -1,4 +1,4 @@
-"""Guarded offline relocation of existing local UI bindings in observed CAFs.
+"""Guarded offline relocation of existing local terminal bindings in observed CAFs.
 
 Only two existing scalar leaves change. This is an archive edit, not native
 compilation, a controller download, a cross-host relocation, or physical wiring.
@@ -18,7 +18,14 @@ from .models import StrictModel
 
 VMA_SOURCE = "https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/VMA1615/1626/1628/1630-VAV-Controllers-Installation-Guide/K/Technical-specifications"
 PCV_SOURCE = "https://docs.johnsoncontrols.com/bas/r/Facility-Explorer/en-US/FX-PCV1615/1626/1628/1630-Programmable-VAV-Box-Controllers-Installation-Instructions/H/Accessories/Technical-specifications"
+CV_MODEL = "M4-CVM03050-0"
+CV_SOURCE = "https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/M4-CV-Series-VAV-Box-Controllers-Installation-Guide/F/13.0/Wiring/Terminal-wiring-guidelines-functions-ratings-and-requirements/Input-and-Output-wiring-guidelines/I/O-terminal-blocks-ratings-and-requirements"
+CV_OUTPUTS = {
+    "239": ("4", "binary-output", {1: "BO OUT1", 2: "BO OUT2", 3: "BO OUT3"}),
+    "241": ("1", "analog-output", {4: "CO OUT1", 5: "CO OUT2"}),
+}
 MODELS = {
+    CV_MODEL: CV_SOURCE,
     "MS-VMA1630-0": VMA_SOURCE,
     "FX-PCV1630-0": PCV_SOURCE,
     "FX-PCV1615-0": PCV_SOURCE,
@@ -62,6 +69,86 @@ class CafHardwareBindings:
             raise ValueError(f"Hardware property {pid} has an unsupported scalar encoding.")
         return scalar["text"]
 
+    def _cv_outputs(self, root_ref):
+        """Keep physical output slots separate from both UIs and the label suffix."""
+        rows, occupied = [], set()
+        for ref, obj in self.caf.objects.items():
+            cid = obj.get("classid")
+            props = self._properties(obj)
+            ids = {int(pid) for pid in props}
+            if any(pid != str(int(pid)) and int(pid) in {31, 990, 991} for pid in props):
+                raise ValueError("Ambiguous CV terminal property number.")
+            if cid not in CV_OUTPUTS and cid != "251":
+                if ids & {990, 991} or any(
+                    re.fullmatch(r"(?:BO|CO|AO)\s*OUT\s*\d+", val.strip(), re.I)
+                    for pid, p in props.items()
+                    if int(pid) == 31
+                    for val in p.itertext()
+                ):
+                    raise ValueError("Unknown physical record may occupy a CV output.")
+                continue
+            if obj.get("classVersion") != "1.0" or ids & {3645, 2577, 519}:
+                raise ValueError("Unsupported CV output schema or remote host.")
+            oid = "1" if cid == "251" else CV_OUTPUTS[cid][0]
+            number = self._scalar(props, 75, "BACoid", {"id": oid})
+            if (
+                not re.fullmatch(r"0|[1-9][0-9]{0,6}", number)
+                or int(number) > 4194302
+                or obj.get("objectid") != number
+                or ref != f"{root_ref}/{oid}_{number}"
+                or self._scalar(props, 32527, "string") != ref
+            ):
+                raise ValueError("Inconsistent local CV output identity.")
+            slot = self._scalar(props, 990, "unsignedByte")
+            if cid == "251":
+                labels = props.get("31")
+                if (
+                    slot != "6"
+                    or self._scalar(props, 991, "unsignedByte") != "7"
+                    or labels is None
+                    or len(labels) not in {1, 2}
+                    or any(
+                        d.tag != Q + "data"
+                        or len(d) != 1
+                        or d[0].tag != Q + "string"
+                        or len(d[0])
+                        or d[0].text != "BO1-Int,BO2-Int"
+                        for d in labels
+                    )
+                    or occupied & {6, 7}
+                ):
+                    raise ValueError("Only the fixed internal damper pair is recognized.")
+                occupied.update((6, 7))
+                continue
+            _, kind, labels = CV_OUTPUTS[cid]
+            label = self._scalar(props, 31, "string")
+            if (
+                991 in ids
+                or slot not in {str(i) for i in labels}
+                or labels[int(slot)] != label
+                or int(slot) in occupied
+            ):
+                raise ValueError("Duplicate or incompatible physical CV output slot or label.")
+            occupied.add(int(slot))
+            rows.append(
+                dict(
+                    ref=ref,
+                    object=f"{kind},{number}",
+                    class_id=cid,
+                    slot=int(slot),
+                    device_type=label,
+                    name=(self.caf.scalar(props.get("2390")) or {}).get("text", ""),
+                    movable=True,
+                    internal=False,
+                    record_sha256=_hash(
+                        {"attributes": obj.attrib, "properties": self.caf.properties(ref)}
+                    ),
+                )
+            )
+        for row in rows:
+            row["candidates"] = sorted(CV_OUTPUTS[row["class_id"]][2].keys() - occupied)
+        return rows
+
     def summary(self):
         result = {
             "profile": "caf-local-ui-bindings/1",
@@ -91,7 +178,18 @@ class CafHardwareBindings:
             result["capacity_source"] = MODELS[model]
             release = self._scalar(root_props, 12, "string")
             result["release_mode"] = release
-            if release not in {"10.1", "10.2"}:
+            if model == CV_MODEL:
+                if (
+                    release != "10.6"
+                    or self._scalar(root_props, 4128, "unsignedByte") != "67"
+                    or self._scalar(root_props, 4129, "unsignedByte") != "65"
+                ):
+                    raise ValueError(
+                        "Expected the observed CV application version 10.6 and formats 67/65."
+                    )
+                result["outputs"] = self._cv_outputs(root_ref)
+                result["profile"] = "caf-cv-terminal-bindings/1"
+            elif release not in {"10.1", "10.2"}:
                 raise ValueError("Only observed CAF release modes 10.1 and 10.2 are supported.")
             device = self._scalar(root_props, 75, "BACoid", {"id": "8"})
             if (
@@ -200,19 +298,28 @@ class CafHardwareBindings:
         summary = self.summary()
         if not summary["supported"]:
             raise ValueError("; ".join(summary["errors"]))
-        sources = [p for p in summary["inputs"] if p["ref"] == request.ref]
+        outputs = summary.get("outputs", [])
+        sources = [p for p in [*summary["inputs"], *outputs] if p["ref"] == request.ref]
         if len(sources) != 1 or not sources[0]["movable"]:
-            raise ValueError(
-                "Choose an existing local UI; internal DPT and unknown inputs cannot move."
-            )
+            raise ValueError("Choose a movable local point. Internal hardware is fixed.")
         source = sources[0]
         if source["slot"] != request.old_slot:
             raise ValueError("Original terminal no longer matches the requested baseline.")
-        if request.destination_slot not in (1, 2, 3):
+        output = source in outputs
+        labels = (
+            CV_OUTPUTS[source["class_id"]][2]
+            if output
+            else {n: f"UI IN{n}" for n in summary["universal_slots"]}
+        )
+        slot_id = 990 if output else 519
+        if output and request.destination_slot not in labels:
+            raise ValueError("Choose a compatible physical output of the same type.")
+        if request.destination_slot not in labels:
             raise ValueError("Destination must be a documented universal input IN1, IN2 or IN3.")
         if (
             request.destination_slot != request.old_slot
-            and request.destination_slot not in summary["unassigned_slots"]
+            and request.destination_slot
+            not in source.get("candidates", summary["unassigned_slots"])
         ):
             raise ValueError("Destination already has an assigned input.")
         if request.destination_slot != request.old_slot:
@@ -220,10 +327,10 @@ class CafHardwareBindings:
             # possible (for example, a scalar could contain CDATA or comments).
             # Refuse that serialization during review, before offering export.
             props = self._properties(self.caf.objects[request.ref])
-            for pid in ("519", "31"):
+            for pid in (str(slot_id), "31"):
                 self.caf._scalar_span(props[pid][0][0])
         plan = {
-            "profile": "caf-local-ui-relocation/1",
+            "profile": "caf-cv-output-relocation/1" if output else "caf-local-ui-relocation/1",
             "source_sha256": self.caf.hash,
             "model": summary["model"],
             "capacity_source": summary["capacity_source"],
@@ -232,7 +339,7 @@ class CafHardwareBindings:
             "changes": [
                 {
                     "ref": request.ref,
-                    "property": 519,
+                    "property": slot_id,
                     "type": "unsignedByte",
                     "old": str(request.old_slot),
                     "value": str(request.destination_slot),
@@ -241,8 +348,8 @@ class CafHardwareBindings:
                     "ref": request.ref,
                     "property": 31,
                     "type": "string",
-                    "old": f"UI IN{request.old_slot}",
-                    "value": f"UI IN{request.destination_slot}",
+                    "old": labels[request.old_slot],
+                    "value": labels[request.destination_slot],
                 },
             ]
             if request.destination_slot != request.old_slot
@@ -250,7 +357,7 @@ class CafHardwareBindings:
             "preserved": [
                 "External object identifier",
                 "Object/item references",
-                "Input setup and signal curve",
+                "Output signal configuration" if output else "Input setup and signal curve",
                 "Application logic and connections",
                 "Unknown properties and XML bytes",
             ],
@@ -287,17 +394,19 @@ class CafHardwareBindings:
         actual = CafHardwareBindings(verified).summary()
         if not actual["supported"]:
             raise ValueError("Edited CAF hardware inventory failed readback.")
-        expected = copy.deepcopy(self.summary()["inputs"])
+        before = self.summary()
+        expected = copy.deepcopy([*before["inputs"], *before.get("outputs", [])])
         for point in expected:
             if point["ref"] == request.ref:
-                point.update(
-                    slot=request.destination_slot, device_type=f"UI IN{request.destination_slot}"
-                )
+                point.update(slot=request.destination_slot, device_type=plan["changes"][1]["value"])
 
         def bindings(rows):
-            return [{k: v for k, v in p.items() if k != "record_sha256"} for p in rows]
+            return [
+                {k: v for k, v in p.items() if k not in {"record_sha256", "candidates"}}
+                for p in rows
+            ]
 
-        if bindings(actual["inputs"]) != bindings(expected):
+        if bindings([*actual["inputs"], *actual.get("outputs", [])]) != bindings(expected):
             raise ValueError("Edited CAF changed unexpected hardware bindings.")
         plan["output_sha256"] = hashlib.sha256(data).hexdigest()
         return data, plan

@@ -46,6 +46,8 @@ from .caf_constant_api import constant_router
 from .caf_creation_drafts import CafCreationDrafts, creation_draft_router
 from .caf_enum_api import enum_constant_router
 from .caf_execution_order import execution_order_router
+from .caf_fan_interlock import FanProofExport, FanProofReview
+from .caf_fan_interlock import reviewed_copy as fan_proof_copy
 from .caf_float_multiplexer_api import float_multiplexer_router
 from .caf_graph import CafGraph
 from .caf_hardware import CafHardwareBindings, HardwareExportRequest, HardwareMoveRequest
@@ -1700,7 +1702,30 @@ def create_app(state_dir=None, *, operation_power=None):
         return Response(
             content,
             media_type="application/octet-stream",
-            headers={"Content-Disposition": 'attachment; filename="hardware-copy.caf"'},
+            headers={
+                "Content-Disposition": 'attachment; filename="hardware-copy.caf"',
+                "X-CAF-Source-SHA256": id,
+                "X-CAF-Output-SHA256": hashlib.sha256(content).hexdigest(),
+                "X-CAF-Plan-SHA256": plan["plan_sha256"],
+            },
+        )
+
+    @app.post("/api/caf/{id}/hardware/fan-proof/preview")
+    def caf_fan_proof_preview(id: str, body: FanProofReview):
+        return fan_proof_copy(get_caf(id), body)[1]
+
+    @app.post("/api/caf/{id}/hardware/fan-proof/export")
+    def caf_fan_proof_export(id: str, body: FanProofExport):
+        content, plan = fan_proof_copy(get_caf(id), body)
+        store.record("caf.fan-proof.export", plan)
+        return Response(
+            content,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": 'attachment; filename="fan-proof-copy.caf"',
+                "X-CAF-Source-SHA256": id,
+                "X-CAF-Output-SHA256": plan["result_sha256"],
+            },
         )
 
     @app.get("/api/caf/{id}/simulation")
