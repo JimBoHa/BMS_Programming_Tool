@@ -38,6 +38,7 @@ class Shape:
     kind: str
     fields: tuple = ()
     enum_set: str = ""
+    bit_width: int | None = None
 
 
 def shape(node, depth=0):
@@ -51,6 +52,18 @@ def shape(node, depth=0):
         if not 1 <= len(fields) <= 128:
             raise ValueError("Empty or excessive structure in the release catalog.")
         return Shape(kind, tuple(shape(field, depth + 1) for field in fields))
+    if kind == "bits":
+        bits = node.find("uniqueProp/bitsProp")
+        if bits is not None:
+            size = bits.get("size")
+            if size is not None and (
+                not size.isascii()
+                or not size.isdecimal()
+                or len(size) > 5
+                or not 1 <= int(size) <= 65535
+            ):
+                raise ValueError("Invalid bit string width in release declaration.")
+            return Shape(kind, enum_set=bits.get("set", ""), bit_width=int(size) if size else None)
     if kind == "enum":
         enum = node.find("uniqueProp/enumProp")
         return Shape(kind, enum_set=enum.get("set", "") if enum is not None else "")

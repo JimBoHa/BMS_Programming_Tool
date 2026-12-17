@@ -127,7 +127,12 @@ class NativeValue:
             unused, *octets = tag.tag_data
             if unused > 7 or (unused and (not octets or octets[-1] & ((1 << unused) - 1))):
                 raise ValueError("Invalid native bit string padding.")
-            element.text = "".join(f"{byte:08b}" for byte in octets)[: len(octets) * 8 - unused]
+            width = len(octets) * 8 - unused
+            if definition.bit_width is not None and definition.bit_width != width:
+                raise ValueError("Native bit string width differs from the release declaration.")
+            if definition.enum_set:
+                element.set("set", definition.enum_set)
+            element.text = "".join(f"{byte:08b}" for byte in octets)[:width]
         elif kind == "hexBinary" and tag.tag_number == 6:
             element.text = tag.tag_data.hex().upper()
         elif (

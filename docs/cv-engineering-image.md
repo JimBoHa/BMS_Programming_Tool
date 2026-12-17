@@ -16,6 +16,14 @@ version, property shape and value against the supplied catalog. It records
 both file hashes. Package authenticity and firmware compatibility require
 separate verification.
 
+For uploaded projects the compiler validates bit strings against their
+declared width and group, including those nested in network sensor maps.
+Earlier exports without group labels remain readable. It also handles
+empty display sets on multistate relinquish defaults and occupancy defaults
+without changing the stored numeric value. An uploaded CAF can omit saved
+sensor settings. Compare the result with the original backup and retain
+both saved parameter files.
+
 ## Open a native base image
 
 ```sh
@@ -51,8 +59,12 @@ Choose at most one of these options during both review and save.
   template with different objects uses a fresh layout.
 - Use `--inspection inspection.json` to assign a template to a recorded
   routed target. This sets the Device instance, matching Device and sequence
-  names, FC network and FC station in the local image. It checks those fields
-  after reopening. The SA bus and internal item references stay as authored.
+  names and FC station in the local image. The dedicated FC class (415)
+  takes the inspected network. For a factory pair of class 307 ports, the
+  compiler verifies both port roles and retains the local FC network.
+  Compare `image_fc_network` with the routed `station.network` in the report.
+  The compiler checks the assignment after reopening. The SA bus and
+  internal item references stay as authored.
   The input must have one FC bus and matching Device and sequence names.
   Review the actual terminal allocations and application settings separately.
 

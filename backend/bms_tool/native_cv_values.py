@@ -76,7 +76,10 @@ def _calendar(kind, text):
 
 
 def _atomic(node, kind, definition, depth):
-    check_node(node, {"enum": ("set",), "BACoid": ("id",), "attrref": ("id",)}.get(kind, ()))
+    check_node(
+        node,
+        {"enum": ("set",), "bits": ("set",), "BACoid": ("id",), "attrref": ("id",)}.get(kind, ()),
+    )
     value = node.text or ""
     if kind in ("string", "attrref", "objref"):
         raw = _bytes(7, b"\x04" + value.encode("utf-16-be"))
@@ -111,6 +114,12 @@ def _atomic(node, kind, definition, depth):
     if kind == "hexBinary" and re.fullmatch(r"(?:[0-9a-fA-F]{2})*", value):
         return _bytes(6, bytes.fromhex(value))
     if kind == "bits" and re.fullmatch("[01]*", value):
+        if node.get("set") is not None:
+            if not definition.enum_set or node.get("set") != definition.enum_set:
+                raise ValueError("Bit string set disagrees with the release declaration.")
+            uint(node.get("set"), 4294967295)
+        if definition.bit_width is not None and len(value) != definition.bit_width:
+            raise ValueError("Bit string width differs from the release declaration.")
         unused = (-len(value)) % 8
         bits = value + "0" * unused
         return _bytes(

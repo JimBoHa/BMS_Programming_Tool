@@ -21,6 +21,20 @@ def _shape(obj, cid, pid, value, schema):
     # Enumeration numbers are stored on the wire. For these blocks the editor
     # specializes the generic set with the block's own enumeration declaration.
     if definition.kind == "enum" and value.get("set") not in (None, definition.enum_set):
+        # An uploaded saved default can have a blank display set. Only
+        # accept the observed release fields, preserving the numeric value.
+        if value.get("set") == "" and (cid, pid, definition.enum_set) in (
+            (141, 104, "102"),
+            (524, 3111, "346"),
+        ):
+            if cid == 141:
+                count = obj.find(f"{Q}property[@id='74']/{Q}data/{Q}unsignedShort")
+                if count is None or not (states := uint(count.text, 65535)):
+                    raise ValueError("Missing state count for a blank multistate set.")
+                uint(value.text, states)
+            else:
+                uint(value.text, 3)
+            return replace(definition, enum_set="")
         if cid in (528, 529) and pid == 3113 and definition.enum_set == "647":
             declared = obj.find(f"{Q}property[@id='931']/{Q}data/{Q}enum")
             if declared is not None and declared.text == value.get("set"):

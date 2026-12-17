@@ -34,7 +34,7 @@ from .test_native_caf_compile import richer
 from .test_native_caf_export import ROOT
 
 
-def example(version=67, *, buses=False):
+def example(version=67, *, buses=False, roles=None):
     data = richer()
     db = "10.7.1.13" if version == 67 else "10.6.1.392"
     release = (
@@ -68,12 +68,21 @@ def example(version=67, *, buses=False):
         )
         tree = ET.fromstring(types)
         for cid, num, station, network in [(415, 1, 6, 400), (307, 2, 0, 700)]:
-            node = ET.SubElement(
-                tree, "objectClass", id=str(cid), classVersion="1.0", superClassid="8"
+            if roles is not None:
+                cid = 307
+            if tree.find(f"objectClass[@id='{cid}']") is None:
+                node = ET.SubElement(
+                    tree, "objectClass", id=str(cid), classVersion="1.0", superClassid="8"
+                )
+                fields = ET.SubElement(node, "propertyDefns")
+                ET.SubElement(fields, "property", id="875", type="unsignedShort")
+                ET.SubElement(fields, "property", id="2858", type="unsignedByte")
+                ET.SubElement(fields, "property", id="1180", type="unsignedByte")
+            role = (
+                []
+                if roles is None or roles[num - 1] is None
+                else [(1180, encoded(Unsigned(roles[num - 1])))]
             )
-            fields = ET.SubElement(node, "propertyDefns")
-            ET.SubElement(fields, "property", id="875", type="unsignedShort")
-            ET.SubElement(fields, "property", id="2858", type="unsignedByte")
             rows.append(
                 native_record(
                     cid,
@@ -83,6 +92,7 @@ def example(version=67, *, buses=False):
                         (75, encoded(ObjectIdentifier((cid, num)))),
                         (875, encoded(Unsigned(network))),
                         (2858, encoded(Unsigned(station))),
+                        *role,
                     ],
                 )
             )
@@ -457,3 +467,108 @@ def test_background_copy_api_pins_selection_and_is_private(tmp_path, monkeypatch
         assert response.headers["x-bms-artifact-sha256"] == sha(data)
         assert response.headers["x-bms-inspection-sha256"] == body["inspection_sha256"]
         assert client.get("/api/session").json()["field_network_open"] is False
+
+
+@pytest.mark.parametrize("size,code", [(3, "525"), (32, "508")])
+def test_cct_upload_preserves_declared_bit_group_and_width(size, code):
+    from bms_tool.native_caf_schema import shape
+
+    definition = shape(
+        ET.fromstring(
+            f'<property type="bits"><uniqueProp><bitsProp set="{code}" size="{size}"/></uniqueProp></property>'
+        )
+    )
+    bits = ET.Element(Q + "bits", set=code)
+    bits.text = "1" + "0" * (size - 1)
+    wire = encode_value(bits, definition)
+    decoded = decode_value(list(TagList.decode(PDUData(wire))), definition, cv=True)
+    assert decoded.attrib == {"set": code} and decoded.text == bits.text
+    # Older exports omitted the display set.
+    bits.attrib.clear()
+    assert encode_value(bits, definition) == wire
+    bits.set("set", "507")
+    with pytest.raises(ValueError, match="set"):
+        encode_value(bits, definition)
+    bits.set("set", code)
+    with pytest.raises(ValueError, match="set"):
+        encode_value(bits, Shape("bits"))
+    bits.text += "0"
+    with pytest.raises(ValueError, match="width"):
+        encode_value(bits, definition)
+    short = ET.Element(Q + "bits")
+    short.text = "00"
+    tags = list(TagList.decode(PDUData(encode_value(short, Shape("bits")))))
+    with pytest.raises(ValueError, match="width"):
+        decode_value(tags, definition, cv=True)
+
+
+def test_network_map_nested_bit_strings_obey_their_own_release_declaration():
+    from bms_tool.native_caf_schema import shape
+
+    field = shape(
+        ET.fromstring(
+            '<property type="array"><uniqueProp><arrayProp type="struct"><uniqueProp><structProp>'
+            '<structElementProp type="bits"><uniqueProp><bitsProp size="32" set="508"/></uniqueProp>'
+            "</structElementProp></structProp></uniqueProp></arrayProp></uniqueProp></property>"
+        )
+    )
+    data = ET.fromstring(
+        f'<array xmlns="{Q[1:-1]}"><struct><structElement><bits set="508">{"0" * 32}</bits></structElement></struct></array>'
+    )
+    raw = encode_value(data, field)
+    data[0][0][0].attrib.clear()
+    assert encode_value(data, field) == raw
+    data[0][0][0].set("set", "525")
+    with pytest.raises(ValueError, match="set"):
+        encode_value(data, field)
+
+
+@pytest.mark.parametrize("cid,pid,group,value", [(141, 104, "102", "0"), (524, 3111, "346", "1")])
+def test_blank_cct_saved_enum_uses_only_the_qualified_declaration(cid, pid, group, value):
+    from types import SimpleNamespace
+
+    from bms_tool.native_cv_compile import _property
+
+    obj = ET.fromstring(
+        f'<object xmlns="{Q[1:-1]}"><property id="{pid}"><data><enum set="">{value}</enum></data></property></object>'
+    )
+    if cid == 141:
+        prop = ET.SubElement(obj, Q + "property", id="74")
+        ET.SubElement(ET.SubElement(prop, Q + "data"), Q + "unsignedShort").text = "4"
+    schema = SimpleNamespace(property=lambda c, p: Shape("enum", enum_set=group))
+    expected = encoded(Enumerated(int(value)))
+    assert _property(obj, cid, pid, obj[0], schema) == expected
+    with pytest.raises(ValueError, match="Enum set"):
+        _property(obj, 1, pid, obj[0], schema)
+    obj[0][0][0].text = "5"
+    with pytest.raises(ValueError, match="out-of-range"):
+        _property(obj, cid, pid, obj[0], schema)
+    obj[0][0][0].text = value
+    for bad in ("999", " ", "0"):
+        obj[0][0][0].set("set", bad)
+        with pytest.raises(ValueError, match="Enum set"):
+            _property(obj, cid, pid, obj[0], schema)
+
+
+def test_assign_factory_bus_pair_preserves_local_network_and_sa_bus():
+    _, caf, release, types = example(buses=True, roles=(0, 1))
+    image, report = compile_cv(caf, release, types, inspection=inspection())
+    # Compare compiled images so both records use the same native string encoding.
+    original = MoiIdentity(compile_cv(caf, release, types)[0])
+    original_sa = next(r for r in original.records if original.reader.scalar(r, 75) == "307,2")
+    result = MoiIdentity(image)
+    fc, sa = [r for r in result.records if r["class_id"] == 307]
+    assert result.reader.scalar(fc, 2858) == 17
+    assert result.reader.scalar(fc, 875) == 400
+    assert sa["sha256"] == original_sa["sha256"]
+    assert report["assignment"]["station"]["network"] == 808
+    assert report["assignment"]["image_fc_network"] == 400
+    again, _ = export_caf(image, release, types, cv=True)
+    assert compile_cv(again, release, types, inspection=inspection())[0] == image
+
+
+@pytest.mark.parametrize("roles", [(0, 0), (1, 0), (0, 2), (None, 1), (0, None)])
+def test_ambiguous_factory_bus_roles_are_rejected(roles):
+    _, caf, release, types = example(buses=True, roles=roles)
+    with pytest.raises(ValueError, match="bus role"):
+        compile_cv(caf, release, types, inspection=inspection())
