@@ -1,0 +1,124 @@
+"""Assign a local CV template to the routed station described by a recorded inspection."""
+
+import re
+
+from .caf import Q
+from .moi_identity import controller_name, seal
+from .routed_discovery import _router
+
+
+def _target(inspection):
+    if not isinstance(inspection, dict):
+        raise ValueError("Expected a CV inspection.")
+    content = dict(inspection)
+    digest = content.pop("inspection_sha256", None)
+    if digest != seal(content) or content.get("profile") != "cv-background-inspection/1":
+        raise ValueError("Inspection changed or belongs to another profile.")
+    try:
+        identity = content["identity"]
+        target = content["target"]
+        _router(target["router"])
+        address = re.fullmatch(r"([1-9][0-9]{0,4}):([1-9][0-9]{0,2})", target["address"])
+        instance = re.fullmatch(r"device,([0-9]{1,7})", identity["device"])
+        if (
+            not address
+            or not instance
+            or int(instance[1]) > 4194302
+            or int(address[2]) > 127
+            or int(address[1]) > 65534
+            or int(address[1]) != target["dnet"]
+            or identity["model-name"] != "M4-CVM03050-0"
+            or identity["vendor-identifier"] != 5
+            or not identity["firmware-revision"]
+            or content["field_writes"] is not False
+        ):
+            raise ValueError("Expected an exact routed CV Device identity.")
+        sizes = content["files"]
+        for key in ("3", "13"):
+            cap, used = sizes[key]["capacity"], sizes[key]["size"]
+            if sizes[key]["type"] != ".moi" or type(sizes[key]["read_only"]) is not bool:
+                raise ValueError("Expected an MOI file with recorded access mode.")
+            if type(cap) is not int or type(used) is not int or not 0 <= used <= cap or not cap:
+                raise ValueError("Invalid CV file capacity.")
+        if (
+            content["background_status"] != 0
+            or content["system_status"] != 0
+            or not sizes["3"]["size"]
+        ):
+            raise ValueError("Expected normal status and an active image.")
+        return (
+            int(instance[1]),
+            controller_name(identity["object-name"]),
+            int(address[1]),
+            int(address[2]),
+        )
+    except (KeyError, TypeError, IndexError) as exc:
+        raise ValueError("Incomplete CV inspection.") from exc
+
+
+def _field(obj, pid, kind):
+    prop = obj.find(f"{Q}property[@id='{pid}']")
+    if prop is None or len(prop) != 1 or len(prop[0]) != 1 or prop[0][0].tag != Q + kind:
+        raise ValueError(f"Missing or ambiguous CV template field {pid}.")
+    return prop[0][0]
+
+
+def assign(caf, schema, inspection):
+    """Modify only in-memory fields. Item references and SA bus addresses stay local."""
+    instance, name, dnet, mac = _target(inspection)
+    if inspection.get("format_versions") != schema.format_versions:
+        raise ValueError("Inspection and release use different native formats.")
+    device = caf.root[0]
+    buses = [o for o in caf.objects.values() if o.get("classid") == "415"]
+    roots = [o for o in caf.objects.values() if o.get("classid") == "575"]
+    if len(buses) != 1 or len(roots) != 1:
+        raise ValueError("Expected one FC Bus and one root control sequence.")
+    bus = buses[0]
+    device_name = _field(device, 2390, "string")
+    application_name = _field(roots[0], 2390, "string")
+    if device_name.text != application_name.text:
+        raise ValueError("Template device and sequence names differ. Review them separately.")
+    oid = _field(device, 75, "BACoid")
+    fc_network = _field(bus, 875, "unsignedShort")
+    fc_station = _field(bus, 2858, "unsignedByte")
+    prior = {
+        "instance": oid.text,
+        "name": device_name.text,
+        "network": fc_network.text,
+        "mac": fc_station.text,
+    }
+    device.set("objectid", str(instance))
+    oid.text = str(instance)
+    application_name.text = device_name.text = name
+    fc_network.text = str(dnet)
+    fc_station.text = str(mac)
+    return {
+        "inspection_sha256": inspection["inspection_sha256"],
+        "template": prior,
+        "station": {"instance": instance, "name": name, "network": dnet, "mac": mac},
+        "firmware": inspection["identity"]["firmware-revision"],
+    }
+
+
+def verify_assignment(app, assignment, inspection):
+    station = assignment["station"]
+    bus = [r for r in app.records if r["class_id"] == 415]
+    root = [r for r in app.records if r["class_id"] == 575]
+    if (
+        len(bus) != 1
+        or len(root) != 1
+        or app.instance != station["instance"]
+        or app.summary()["name"] != station["name"]
+        or app.reader.scalar(root[0], 2390) != station["name"]
+        or app.reader.scalar(bus[0], 875) != station["network"]
+        or app.reader.scalar(bus[0], 2858) != station["mac"]
+    ):
+        raise ValueError("Reopened CV image no longer matches the selected station.")
+    sizes = inspection["files"]
+    return {
+        **assignment,
+        "background_file": sizes["13"],
+        "fits_reported_capacity": {
+            fid: len(app.source) <= sizes[fid]["capacity"] for fid in ("3", "13")
+        },
+    }

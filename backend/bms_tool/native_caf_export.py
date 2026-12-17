@@ -13,7 +13,7 @@ from .native_inputs import record_instance
 FOOTER_FIELDS = {3383, 3384, 3926, 3927, 6001}
 
 
-def engineering_records(app):
+def engineering_records(app, *, cv=False):
     """Join the separate root-drawing table to its exact Control Sequence owner."""
     metadata = app.reader.metadata_records
     footer_owner = None
@@ -28,7 +28,7 @@ def engineering_records(app):
         ]
         if (
             footer["class_id"] != 127
-            or footer["offset"] != app.records[-1]["offset"]
+            or (not cv and footer["offset"] != app.records[-1]["offset"])
             or len(owners) != 1
             or not {3383, 3384} <= footer["properties"].keys() <= FOOTER_FIELDS
             or footer["properties"].keys() & owners[0]["properties"].keys()
@@ -44,14 +44,26 @@ def engineering_records(app):
         yield rec, props
 
 
-def export_caf(application, release, catalog):
+def export_caf(application, release, catalog, *, cv=False):
     app = MoiIdentity(application)
-    if app.reader.errors or app.summary()["format_versions"] != {"acs": 62, "dmcs": 62}:
+    if cv:
+        schema = ReleaseSchema(release, catalog, cv=True)
+        if (
+            app.reader.errors
+            or app.summary()["format_versions"] != schema.format_versions
+            or app.root["class_id"] != 194
+            or app.summary()["model"] != "M4-CVM03050-0"
+        ):
+            raise ValueError(
+                "Expected a completely indexed CVM03050 application with matching ACS/DMCS."
+            )
+    elif app.reader.errors or app.summary()["format_versions"] != {"acs": 62, "dmcs": 62}:
         raise ValueError("A completely indexed native ACS/DMCS 62/62 application is required.")
-    schema = ReleaseSchema(release, catalog)
+    else:
+        schema = ReleaseSchema(release, catalog)
     root = Element("objects", xmlns=NS)
     count = 0
-    for rec, props in engineering_records(app):
+    for rec, props in engineering_records(app, cv=cv):
         cid = rec["class_id"]
         if cid not in schema.classes:
             raise ValueError(f"The supplied release has no native class {cid}.")
@@ -68,7 +80,7 @@ def export_caf(application, release, catalog):
             field = SubElement(obj, "property", id=str(pid))
             try:
                 SubElement(field, "data").append(
-                    decode_value(prop["tags"], schema.property(cid, pid))
+                    decode_value(prop["tags"], schema.property(cid, pid), cv=cv)
                 )
             except (ValueError, UnicodeError) as exc:
                 raise ValueError(f"Class {cid}, property {pid}: {exc}") from exc

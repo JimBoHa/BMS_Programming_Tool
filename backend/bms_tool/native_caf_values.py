@@ -37,7 +37,8 @@ INVALID_XML = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U00
 
 
 class NativeValue:
-    def __init__(self, tags):
+    def __init__(self, tags, *, cv=False):
+        self.cv = cv
         self.tags = tags
         self.at = 0
 
@@ -122,6 +123,11 @@ class NativeValue:
                 element.text = str(int(value))
             else:
                 element.text = repr(float(value))
+        elif self.cv and kind == "bits" and tag.tag_number == 8 and tag.tag_data:
+            unused, *octets = tag.tag_data
+            if unused > 7 or (unused and (not octets or octets[-1] & ((1 << unused) - 1))):
+                raise ValueError("Invalid native bit string padding.")
+            element.text = "".join(f"{byte:08b}" for byte in octets)[: len(octets) * 8 - unused]
         elif kind == "hexBinary" and tag.tag_number == 6:
             element.text = tag.tag_data.hex().upper()
         elif (
@@ -130,6 +136,11 @@ class NativeValue:
             and len(tag.tag_data) == 4
         ):
             parts = list(tag.tag_data)
+            if self.cv:
+                if kind == "date" and parts[0] != 255:
+                    parts[0] += 1900
+                element.text = ".".join("*" if part == 255 else str(part) for part in parts)
+                return
             if kind == "date":
                 if parts[0] == 255:
                     raise ValueError("Unqualified wildcard native date.")
@@ -139,8 +150,8 @@ class NativeValue:
             raise ValueError(f"Unsupported release value or mismatched native tag for {kind}.")
 
 
-def decode_value(tags, definition: Shape):
-    cursor = NativeValue(tags)
+def decode_value(tags, definition: Shape, *, cv=False):
+    cursor = NativeValue(tags, cv=cv)
     value = cursor.read(definition)
     if cursor.at != len(tags):
         raise ValueError("Release declaration did not consume the complete native value.")

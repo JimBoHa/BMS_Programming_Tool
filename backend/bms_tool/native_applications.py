@@ -2448,6 +2448,12 @@ def native_application_router(service):
             body.backup.get_secret_value(), body.restore.get_secret_value()
         )
 
+    @router.post("/cv/background-inspection")
+    async def cv_background_inspection(body: NativeCapture):
+        from .native_cv_stage import inspect_cv
+
+        return await inspect_cv(service, body)
+
     @router.post("/capture")
     async def capture(body: NativeCapture):
         return await service.capture(**body.model_dump())

@@ -58,13 +58,20 @@ def shape(node, depth=0):
 
 
 class ReleaseSchema:
-    def __init__(self, release, catalog):
+    def __init__(self, release, catalog, *, cv=False):
         mode = xml_source(release, MAX_RELEASE, "ReleaseMode")
-        if [mode.findtext(k) for k in ("AcsVersion", "DmcsVersion")] != ["62", "62"]:
-            raise ValueError("This native CAF conversion supports ACS/DMCS 62/62.")
         self.database = mode.findtext("DatabaseVersion", "")
-        if self.database.split(".")[:2] != ["10", "2"]:
-            raise ValueError("Native format 62/62 requires a Release Mode 10.2 catalog.")
+        pair = tuple(mode.findtext(k) for k in ("AcsVersion", "DmcsVersion"))
+        if cv:
+            releases = {("67", "65"): "10.7.1.13", ("66", "65"): "10.6.1.392"}
+            if pair not in releases or self.database != releases[pair]:
+                raise ValueError("Expected the matching CV 67/65 or 66/65 release.")
+            self.format_versions = {"acs": int(pair[0]), "dmcs": int(pair[1])}
+        else:
+            if pair != ("62", "62"):
+                raise ValueError("This native CAF conversion supports ACS/DMCS 62/62.")
+            if self.database.split(".")[:2] != ["10", "2"]:
+                raise ValueError("Native format 62/62 requires a Release Mode 10.2 catalog.")
         root = xml_source(catalog, MAX_CATALOG, "objectClasses")
         self.classes = {}
         self.properties = {}
