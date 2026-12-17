@@ -35,6 +35,16 @@ with an unambiguous SA Bus, class 627 parent at address 199, matching identifier
 and no local terminal fields. This leaves universal terminals available for
 local contacts. Physical sensor compatibility still requires commissioning.
 
+### Compare sensor signals
+
+Review `network_sensors` for both applications. For class 910, expand
+`mappings` to compare each remote object with its local point, description,
+range, units and relinquish default. An unchanged sensor address or object
+can still carry a different meaning, such as an adjustment versus an absolute
+setpoint. A missing field or unrecognized remote reference is reported as
+`null`. Confirm compatibility before using the new sequence. These are
+program declarations. They do not establish the live sensor configuration.
+
 ### Resolve omitted settings
 
 Replay checks settings with a matching destination. Read `saved_parameters`

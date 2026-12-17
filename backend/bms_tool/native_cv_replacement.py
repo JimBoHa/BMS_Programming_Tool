@@ -5,6 +5,9 @@ import json
 import os
 from pathlib import Path
 
+from bacpypes3.pdu import PDUData
+from bacpypes3.primitivedata import TagClass, TagList
+
 from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
 from .native_backup_import import MAX_ARCHIVE, MAX_FILE, read_archive
@@ -77,7 +80,53 @@ def _point_changes(current, proposed):
     ]
 
 
+def _sensor_channels(app, row, owners):
+    """Describe a previously validated SA map without guessing an unfamiliar source."""
+    if row["class_id"] != 910:
+        return None
+    raw = raw_property(app, row, 1248)
+    tags = list(TagList.decode(PDUData(raw[:-1])))
+    channels = []
+    depth = 0
+    for pos, tag in enumerate(tags):
+        if tag.tag_class == TagClass.closing:
+            depth -= 1
+        if tag.tag_class != TagClass.opening:
+            continue
+        depth += 1
+        if depth != 1:
+            continue
+        # local_io_host already required exactly one native owner per destination.
+        local = str(tags[pos + 1].app_to_object())
+        owner = owners[local]
+        remote = None
+        if pos + 3 < len(tags):
+            group, source = tags[pos + 2 : pos + 4]
+            if (
+                group.tag_class == TagClass.opening
+                and group.tag_number == 4
+                and source.tag_class == TagClass.application
+                and source.tag_number == 12
+                and len(source.tag_data) == 4
+            ):
+                remote = str(source.app_to_object())
+        channels.append(
+            {
+                "local": local,
+                "remote": remote,
+                "name": app.reader.scalar(owner, 2390),
+                "description": app.reader.scalar(owner, 28),
+                "minimum": app.reader.scalar(owner, 69),
+                "maximum": app.reader.scalar(owner, 65),
+                "units": app.reader.scalar(owner, 117),
+                "relinquish_default": app.reader.scalar(owner, 104),
+            }
+        )
+    return channels
+
+
 def _sensor_inventory(app):
+    owners = {app.reader.scalar(row, 75): row for row in app.records}
     return [
         {
             "class": row["class_id"],
@@ -85,6 +134,7 @@ def _sensor_inventory(app):
             "reference": app.reader.scalar(row, 32527),
             "name": app.reader.scalar(row, 2390),
             "address": app.reader.scalar(row, 2858),
+            "mappings": _sensor_channels(app, row, owners),
         }
         for row in app.records
         if row["class_id"] in (627, 910)

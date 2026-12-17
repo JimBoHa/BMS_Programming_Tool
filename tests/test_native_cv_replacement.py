@@ -318,3 +318,41 @@ def test_recover_missing_saved_sensor_flag_checks_completed_owner(value):
     moved = effective_source(with_sa_mapping(source_files, duplicate=True), target)[0]
     with pytest.raises(ValueError, match="owner"):
         prepare(files, target, moved.source, fill_omitted=True)
+
+
+def test_replacement_reports_each_sensor_channel_even_when_its_public_id_stays_the_same():
+    from bacpypes3.primitivedata import CharacterString, ObjectIdentifier, Real
+
+    from .test_controller_application import encoded as encode_value
+    from .test_controller_application import native_record
+    from .test_native_runtime_io import saved_sensor_files
+
+    files = saved_sensor_files()
+    target = {**identity(), "firmware-revision": "11.0.2.8"}
+    original = effective_source(files, target)[0]
+    rows = [original.data[r["offset"] : r["end_offset"]] for r in original.records]
+    owner = next(
+        i
+        for i, r in enumerate(original.records)
+        if original.reader.scalar(r, 75) == "analog-value,777"
+    )
+    rows[owner] = native_record(
+        527,
+        777,
+        [
+            (32527, encode_value(CharacterString("8-1/network-value"))),
+            (75, encode_value(ObjectIdentifier((2, 777)))),
+            (2390, encode_value(CharacterString("Room adjustment"))),
+            (69, encode_value(Real(-1.0))),
+            (65, encode_value(Real(1.0))),
+            (104, encode_value(Real(0.0))),
+        ],
+    )
+    proposed = archive(original, rows)
+    _, report = prepare(files, target, proposed)
+    old, new = [report["network_sensors"][phase][0]["mappings"][0] for phase in ("before", "after")]
+    assert old["local"] == new["local"] == "analog-value,777"
+    assert old["remote"] == new["remote"] == "analog-input,0"
+    assert old["minimum"] is None and old["maximum"] is None
+    assert (new["minimum"], new["maximum"], new["relinquish_default"]) == (-1.0, 1.0, 0.0)
+    assert new["name"] == "Room adjustment"
