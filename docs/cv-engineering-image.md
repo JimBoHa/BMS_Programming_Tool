@@ -71,6 +71,38 @@ Repeat the same command and options with `--review-sha256` set to the
 reported review digest and `--output` set to a new path. The output is
 created without overwriting an existing file.
 
+## Compare a second application
+
+Keep the reviewed native image private. Compare it against either a separately
+obtained native file or a CAF saved by another editor. Use the same release
+descriptor and catalog. Both inputs must resolve to complete applications.
+
+```sh
+python -m bms_tool compare-cv --expected candidate.moi --observed observed.moi \
+  --release release.xml --catalog classcache.xml
+
+python -m bms_tool compare-cv --expected candidate.moi --resaved-caf resaved.caf \
+  --release release.xml --catalog classcache.xml
+```
+
+The second form recompiles the editor's CAF locally. The receipt records which
+comparison ran. A resaved project tests compatibility with the editor only.
+It provides no evidence of the bytes sent during transfer or executed after
+restart.
+
+The command reports compressed and expanded byte equality separately. A
+successful comparison permits differences in compression and property order
+within each record. It requires identical frame headers, record order, entire
+encoded properties, drawings, graph connections and execution order. It never
+sorts arrays or the execution list. A mismatch returns a nonzero exit code.
+Check the report even when `difference_count` is zero. That count covers
+missing or added records and missing, added or modified property values.
+Frame or order changes alone can prevent a match. At most 100 differences
+are listed by numeric identifier, without the property values. A parse or
+validation failure exits with an error instead of a comparison.
+
+## Field qualification
+
 Capacity is a size comparison only. File 13 may hold a different retained
 application even with normal system status. Preserve it. Never infer that
 an empty file accepts a transfer. The command does not stage, activate or

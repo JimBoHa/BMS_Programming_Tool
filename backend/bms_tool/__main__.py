@@ -36,6 +36,12 @@ def main():
     cv.add_argument(
         "--inspection", type=Path, help="Assign a local template from a routed CV inspection"
     )
+    compare = sub.add_parser("compare-cv", help="Check a second CVM image or editor round trip")
+    for name in ("expected", "release", "catalog"):
+        compare.add_argument("--" + name, type=Path, required=True)
+    observed = compare.add_mutually_exclusive_group(required=True)
+    observed.add_argument("--observed", type=Path, help="Second local native application image")
+    observed.add_argument("--resaved-caf", type=Path, help="Local CAF saved by an editor")
     build = sub.add_parser(
         "caf-to-native", help="Review CAF edits against their original native application"
     )
@@ -76,6 +82,28 @@ def main():
 
             threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")).start()
         uvicorn.run(create_app(args.data), host="127.0.0.1", port=args.port, access_log=False)
+    elif args.command == "compare-cv":
+        from .application_store import read_private
+        from .caf import MAX_ARCHIVE
+        from .moi_application import MAX_SOURCE
+        from .native_caf_schema import MAX_CATALOG, MAX_RELEASE
+        from .native_cv_compare import compare_cv
+
+        try:
+            report = compare_cv(
+                read_private(args.expected, MAX_SOURCE),
+                read_private(args.release, MAX_RELEASE),
+                read_private(args.catalog, MAX_CATALOG),
+                observed=read_private(args.observed, MAX_SOURCE) if args.observed else None,
+                resaved_caf=read_private(args.resaved_caf, MAX_ARCHIVE)
+                if args.resaved_caf
+                else None,
+            )
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(report, indent=2))
+        if not report["match_except_compression_and_property_order"]:
+            parser.exit(1)
     elif args.command == "compile-cv":
         from .application_store import read_private
         from .caf import MAX_ARCHIVE
