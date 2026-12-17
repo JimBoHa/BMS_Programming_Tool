@@ -17,7 +17,7 @@ from tests.test_caf_hardware import fixture
 MAIN = "8-1/575_1"
 
 
-def example():
+def example(order=range(5)):
     blocks = [
         (592, 656, 85, 529, None),
         (556, 790, 8000, 529, "3_20"),
@@ -65,7 +65,7 @@ def example():
     fields = (
         prop(3671, "<string>10.7.1.13</string>")
         + prop(3375, f"<array>{members}</array>")
-        + prop(3117, "<array>" + "".join(shorts(*range(5))) + "</array>")
+        + prop(3117, "<array>" + "".join(shorts(*order)) + "</array>")
         + prop(3118, "<array>" + "".join(record(*shorts(*w)) for w in wires) + "</array>")
         + prop(
             3383,
@@ -242,3 +242,18 @@ def test_each_request_and_proof_combination_in_the_exported_graph(request_on, pr
         else:
             assert block.get("classid") == "562"
             ports[i, 85] = inputs[7001] if inputs[961] else inputs[7000]
+
+
+def test_insert_proof_and_request_in_their_own_execution_passes():
+    # Sensor, demand, request, relay and valve. The lower request index
+    # starts a new scan through the unscheduled control blocks.
+    order = [1, 2, 0, 3, 4]
+    source = fixture(example(order))
+    result, _ = prepare(source.original)
+    graph = CafGraph(CafArchive(result)).diagram(MAIN)
+    execution = graph["execution_order"]
+    assert [v for v in execution if v < 5] == order
+    assert execution == [1, 2, 6, 0, 5, 7, 8, 3, 4]
+    for wire in graph["connections"]:
+        driver, _, consumer, _ = wire["raw"]
+        assert execution.index(driver) < execution.index(consumer)

@@ -81,7 +81,11 @@ and reopen each exported copy before making another edit.
 The edit recognizes the observed 10.7.1.13 application standard and
 checks the standard function identities, port types, units, defaults,
 execution order, physical references and existing drivers. It inserts two
-equality tests and two selectors ahead of the heating output. The parallel
+equality tests and two selectors ahead of the heating output. Where the
+diagram groups inputs, control logic and outputs, each new block follows
+its drivers in the corresponding logic pass. Interleaved diagrams keep
+the four blocks together before the valve. The copy retains every original
+block's relative order and checks the new wires after reopening. The parallel
 fan control still drives the relay independently. When the program asks for
 the fan and the current switch reads On, the selectors pass through the
 existing heating percentage. Otherwise the final command is zero. A stuck or

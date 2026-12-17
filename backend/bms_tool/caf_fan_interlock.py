@@ -217,6 +217,37 @@ def _blocks(root, number):
     return "".join(objects), "".join(members), "".join(layout)
 
 
+def _insertions(blocks, order, request, proof, demand, valve):
+    """Schedule only the four new primitives. Never sort existing feedback paths."""
+    n = len(blocks)
+    at = order.index(valve)
+    # The editor groups last values and inputs before ascending scans
+    # of ready logic, then outputs. A drop in index starts the next scan.
+    start = 0
+    while start < at and blocks[order[start]]["class_id"] in {"538", "556", "526", "528", "530"}:
+        start += 1
+    end = at
+    while end > start and blocks[order[end - 1]]["class_id"] in {"555", "527", "529", "531"}:
+        end -= 1
+    if any(order.index(i) >= end for i in (request, proof, demand)) or order.index(proof) >= start:
+        # An interleaved diagram has no separate input and output phases.
+        return {at: list(range(n, n + 4))}
+
+    def ready_after(driver):
+        pos = max(start, order.index(driver))
+        while pos + 1 < end and order[pos] < order[pos + 1]:
+            pos += 1
+        return pos + 1
+
+    command = ready_after(request)
+    status = ready_after(proof)
+    limit = max(command, ready_after(demand))
+    slots = {}
+    for offset, pos in enumerate((command, status, limit, max(status, limit))):
+        slots.setdefault(pos, []).append(n + offset)
+    return slots
+
+
 def prepare(source: bytes):
     a = CafArchive(source)
     copier = CafConstantCopies(a)
@@ -292,11 +323,15 @@ def prepare(source: bytes):
     append("3383", "listof", layout)
     append("3118", "array", "".join(_struct(*[("unsignedShort", x) for x in row]) for row in wires))
     append("3384", "listof", _struct(("boolean", "false"), ("string", "")) * len(wires))
-    at = order.index(valve)
-    ins = copier._outer(_collection(props, "3117", "array")[at])[0]
-    edits.append(
-        (ins, ins, "".join(f"<unsignedShort>{i}</unsignedShort>" for i in range(n, n + 4)).encode())
-    )
+    slots = _insertions(b, order, request, proof, demand, valve)
+    sequence = _collection(props, "3117", "array")
+    expected_order = order.copy()
+    for at, indices in sorted(slots.items(), reverse=True):
+        ins = copier._outer(sequence[at])[0]
+        expected_order[at:at] = indices
+        edits.append(
+            (ins, ins, "".join(f"<unsignedShort>{i}</unsignedShort>" for i in indices).encode())
+        )
     old = _collection(props, "3118", "array")[wire["index"]]
     edits.extend([copier._leaf(old[0][0], str(n + 3)), copier._leaf(old[1][0], "85")])
     end = max(
@@ -311,7 +346,11 @@ def prepare(source: bytes):
     if (
         len(after.objects) != len(a.objects) + 20
         or len(actual["blocks"]) != n + 4
-        or actual["execution_order"] != order[:at] + list(range(n, n + 4)) + order[at:]
+        or actual["execution_order"] != expected_order
+        or any(
+            expected_order.index(src) >= expected_order.index(dst)
+            for src, _, dst, _ in [*wires, expected[wire["index"]]]
+        )
         or [c["raw"] for c in actual["connections"]] != expected + wires
         or _points(after, actual) != ((proof, p), (fan, f), (valve, v))
     ):
