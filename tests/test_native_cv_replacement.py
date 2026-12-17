@@ -296,3 +296,25 @@ def test_fill_refuses_explicit_settings_or_reused_native_ids():
     stale = effective_source(saved_sensor_files(value=0), target)[0]
     with pytest.raises(ValueError, match="explicit"):
         prepare(saved_sensor_files(value=1), target, stale.source, fill_omitted=True)
+
+
+@pytest.mark.parametrize("value", [0, 1])
+def test_recover_missing_saved_sensor_flag_checks_completed_owner(value):
+    from .test_native_runtime_io import saved_sensor_files, with_sa_mapping
+
+    files = saved_sensor_files(value=value)
+    target = {**identity(), "firmware-revision": "11.0.2.8"}
+    original = effective_source(files, target)[0]
+    source_files = source(acs=67, saved_versions=[(4128, 67), (4129, 65)])
+    draft = effective_source(with_sa_mapping(source_files), target)[0]
+    assert 518 not in draft.reader.records["8-1/307_2.910_999"]["properties"]
+    with pytest.raises(ValueError, match="saved parameters"):
+        prepare(files, target, draft.source)
+    out, report = prepare(files, target, draft.source, fill_omitted=True)
+    assert report["filled_parameters"] == [{"class": 910, "instance": 999, "property": 518}]
+    assert report["saved_parameters"]["unmatched"] == []
+    assert MoiIdentity(out).data == original.data
+    assert prepare(files, target, out, fill_omitted=True)[1]["filled_parameters"] == []
+    moved = effective_source(with_sa_mapping(source_files, duplicate=True), target)[0]
+    with pytest.raises(ValueError, match="owner"):
+        prepare(files, target, moved.source, fill_omitted=True)

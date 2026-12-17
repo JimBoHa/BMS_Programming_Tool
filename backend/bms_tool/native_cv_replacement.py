@@ -179,10 +179,13 @@ def _complete_missing(candidate, current, files, identity):
             scalar_bytes(current, before, prop, kind)
             scalar_bytes(draft, after, prop, kind)
         # Reject reuse of the selector by a different name, reference, unit,
-        # physical terminal or network mapping. Do not map by label alone.
+        # physical terminal or network mapping. The sensor setup Boolean
+        # can itself be the omitted field. Check it on the completed
+        # object below, and require every other binding on the draft.
         if any(
             raw_property(current, before, p) != raw_property(draft, after, p)
             for p in (75, 32527, 2390, 31, 117, 518, 519, 990, 991, 1248, 2577, 2858, 3645)
+            if (cid, pid, p) != (910, 518, 518)
         ):
             raise ValueError("The saved field owner or its terminal configuration changed.")
         if pid in after["properties"] or raw_property(current, before, pid) != raw_property(

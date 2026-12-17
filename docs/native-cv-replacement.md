@@ -49,6 +49,11 @@ terminal data and exact effective bytes. It lists each addition under
 field type stops the operation. This option does not create objects, reassign
 old settings to a new point by name or modify the backup.
 
+An uploaded project may omit the saved Boolean on a class 910 network sensor.
+Recovery checks the original address, mapping and owner on the proposed
+sensor. It verifies the recovered Boolean against the original effective
+value and requires a second saved-parameter replay to leave the copy unchanged.
+
 ### Edit terminals
 
 Use `--edits edits.json` to make ordered changes within the replacement. This
