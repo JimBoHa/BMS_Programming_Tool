@@ -65,6 +65,13 @@ the project and reopening edited copies in CCT. Output moves update properties
 occupancy is checked independently from the inputs. Keep the original file
 and reopen each exported copy before making another edit.
 
+A class 910 sensor on the SA bus can coexist with local terminal edits
+when every local destination in its mapping resolves to a distinct
+analog, binary or multistate value under that sensor. The editor preserves
+the sensor and its remote references. A missing or conflicting destination,
+a physical input in that map, or an unsupported module stops the edit.
+This check does not verify communication with the installed sensor.
+
 ## Add fan proof to proportional reheat
 
 1. Open a complete **parallel fan** CAF template with local fan status, fan

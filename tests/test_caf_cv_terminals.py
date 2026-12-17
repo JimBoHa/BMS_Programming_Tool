@@ -137,3 +137,58 @@ def test_cv_resaved_damper_label_is_accepted_but_conflicting_values_are_not():
     assert CafArchive(edited).xml.count(label) == 1
     conflict = fixture(cv_xml().replace(label, b"<data><string>BO OUT3</string></data>", 1))
     assert not CafHardwareBindings(conflict).summary()["supported"]
+
+
+def mapped_sensor():
+    def node(ref, cid, oid, n, content):
+        return f"""<object classid="{cid}" classVersion="1.0" ref="{ref}" objectid="{n}">
+        <property id="32527"><data><string>{ref}</string></data></property>
+        <property id="75"><data><BACoid id="{oid}">{n}</BACoid></data></property>
+        {content}</object>"""
+
+    bus = node(
+        "8-1/307_2",
+        307,
+        307,
+        2,
+        '<property id="1180"><data><unsignedByte>1</unsignedByte></data></property>',
+    )
+    prefix = "8-1/307_2.910_80"
+    sensor = node(
+        prefix,
+        910,
+        910,
+        80,
+        '<property id="2858"><data><unsignedByte>199</unsignedByte></data></property>'
+        '<property id="1248"><data><array><struct>'
+        '<structElement><BACoid id="2">789</BACoid></structElement>'
+        '<structElement><struct><structElement><BACoid id="0">0</BACoid></structElement></struct></structElement>'
+        "</struct></array></data></property>",
+    )
+    return bus + sensor + node(prefix + ".2_789", 165, 2, 789, "")
+
+
+def test_cv_terminal_moves_leave_network_sensor_values_alone():
+    sensor = mapped_sensor()
+    src = fixture(cv_xml(sensor))
+    assert CafHardwareBindings(src).summary()["supported"]
+    for ref, old, new in (("8-1/3_20", 2, 3), ("8-1/1_50", 4, 5)):
+        moved, _ = edit(src, ref, old, new)
+        assert sensor.encode() in CafArchive(moved).xml
+
+
+@pytest.mark.parametrize(
+    "old, bad",
+    [
+        ('<BACoid id="2">789', '<BACoid id="3">20'),
+        ('<BACoid id="2">789', '<BACoid id="2">790'),
+        ("<unsignedByte>1</unsignedByte>", "<unsignedByte>0</unsignedByte>"),
+        ('<property id="2858">', '<property id="519">'),
+        ('classid="165"', 'classid="240"'),
+        ('classid="910"', 'classid="0910"'),
+    ],
+)
+def test_nested_sa_map_cannot_claim_a_local_terminal_or_unknown_owner(old, bad):
+    sensor = mapped_sensor().replace(old, bad, 1)
+    assert sensor != mapped_sensor()
+    assert not CafHardwareBindings(fixture(cv_xml(sensor))).summary()["supported"]

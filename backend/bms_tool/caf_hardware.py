@@ -69,6 +69,77 @@ class CafHardwareBindings:
             raise ValueError(f"Hardware property {pid} has an unsupported scalar encoding.")
         return scalar["text"]
 
+    def _network_values_only(self, root_ref, ref, sensor):
+        """Recognize a CV SA map whose local destinations are all value objects."""
+        bus_ref = f"{root_ref}/307_2"
+        bus = self.caf.objects.get(bus_ref)
+        if (
+            bus is None
+            or bus.get("classid") != "307"
+            or sensor.get("classVersion") != "1.0"
+            or self._scalar(self._properties(bus), 1180, "unsignedByte") != "1"
+        ):
+            return False
+        props = self._properties(sensor)
+        num = self._scalar(props, 75, "BACoid", {"id": "910"})
+        address = self._scalar(props, 2858, "unsignedByte")
+        if (
+            not re.fullmatch(r"[0-9]{1,7}", num)
+            or int(num) > 4194302
+            or sensor.get("objectid") != num
+            or ref != f"{bus_ref}.910_{num}"
+            or self._scalar(props, 32527, "string") != ref
+            or not re.fullmatch(r"[0-9]{1,3}", address)
+            or not 1 <= int(address) <= 254
+        ):
+            return False
+        destinations = set()
+        for key, child in self.caf.objects.items():
+            if not key.startswith(ref + "."):
+                continue
+            kind = {"165": "2", "168": "5", "141": "19"}.get(child.get("classid"))
+            if kind is None or child.get("classVersion") != "1.0":
+                return False
+            fields = self._properties(child)
+            instance = self._scalar(fields, 75, "BACoid", {"id": kind})
+            if (
+                not re.fullmatch(r"[0-9]{1,7}", instance)
+                or int(instance) > 4194302
+                or child.get("objectid") != instance
+                or not key.endswith(f".{kind}_{instance}")
+                or self._scalar(fields, 32527, "string") != key
+                or (kind, instance) in destinations
+            ):
+                return False
+            destinations.add((kind, instance))
+        mapping = props.get("1248")
+        if (
+            not destinations
+            or mapping is None
+            or len(mapping) != 1
+            or mapping[0].tag != Q + "data"
+            or len(mapping[0]) != 1
+            or mapping[0][0].tag != Q + "array"
+        ):
+            return False
+        for row in mapping[0][0]:
+            # The nested remote reference may be an AI. Only the first
+            # element identifies the local destination.
+            if (
+                row.tag != Q + "struct"
+                or len(row) < 2
+                or row[0].tag != Q + "structElement"
+                or len(row[0]) != 1
+                or row[0][0].tag != Q + "BACoid"
+            ):
+                return False
+            oid = row[0][0]
+            key = (oid.get("id"), oid.text)
+            if key not in destinations:
+                return False
+            destinations.remove(key)
+        return not destinations
+
     def _cv_outputs(self, root_ref):
         """Keep physical output slots separate from both UIs and the label suffix."""
         rows, occupied = [], set()
@@ -203,7 +274,12 @@ class CafHardwareBindings:
             result["device"] = f"device,{device}"
             if any(
                 re.fullmatch(r"0*(?:598|910|243|671|673)", o.get("classid", ""))
-                for o in self.caf.objects.values()
+                and not (
+                    model == CV_MODEL
+                    and o.get("classid") == "910"
+                    and self._network_values_only(root_ref, ref, o)
+                )
+                for ref, o in self.caf.objects.items()
             ):
                 raise ValueError(
                     "SA/IOM and other hardware classes are outside this local UI edit profile."
