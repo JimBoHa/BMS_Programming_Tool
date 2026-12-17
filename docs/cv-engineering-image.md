@@ -65,6 +65,23 @@ twice on the pinned route. It does not enter backup mode or change a file.
 A saved inspection is historical evidence. Its digest detects changes to the
 inputs and provides no authentication or guarantee of freshness.
 
+## Preserve an existing background image
+
+With a fresh inspection, POST the same selection, a new operation ID and
+the returned `inspection_sha256` to
+`/api/bacnet/controller/native-application/cv/background-copy`. Use the
+authenticated session and save the response to a new private file. Check its
+SHA-256 against `X-BMS-Artifact-SHA256` and the selection digest against
+`X-BMS-Inspection-SHA256`.
+
+This read is limited to a nonempty, read-only File 13 with normal system and
+idle background status. It repeats the metadata and identity checks after
+each of two matching stream reads. It never enters backup or restore mode.
+An empty slot has nothing to preserve. An existing image may predate the
+current Device assignment or control program. Use `compare-cv` to inspect it
+separately. Keep the active application and saved settings backup even when
+the background copy is available.
+
 ## Save the reviewed copy
 
 Repeat the same command and options with `--review-sha256` set to the

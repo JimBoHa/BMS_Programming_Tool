@@ -341,3 +341,119 @@ def test_refuse_unsuitable_inspection(problem):
     info["inspection_sha256"] = seal(info)
     with pytest.raises(ValueError):
         compile_cv(caf, release, types, inspection=info)
+
+
+@pytest.mark.parametrize("problem", ["", "moved", "stale", "empty", "busy", "short", "different"])
+async def test_preserve_existing_background_without_restore(native_link, monkeypatch, problem):
+    from bacpypes3.apdu import AtomicReadFileACK
+    from bacpypes3.basetypes import (
+        AtomicReadFileACKAccessMethodChoice,
+        AtomicReadFileACKAccessMethodStreamAccess,
+    )
+    from bms_tool.native_cv_stage import read_background
+
+    peer, _, _, service, target = native_link
+    peer.metadata["model-name"] = "M4-CVM03050-0"
+    old = peer.do_ReadPropertyRequest
+    raw = example()[0]
+    size = 0 if problem == "empty" else len(raw)
+    positions = []
+
+    async def properties(request):
+        pid = int(request.propertyIdentifier)
+        fid = int(request.objectIdentifier[1])
+        values = {
+            43: CharacterString(".moi"),
+            99: Boolean(True),
+            42: Unsigned(123 if fid == 3 else size),
+            3380: Unsigned(65536),
+            4128: Unsigned(67),
+            4129: Unsigned(65),
+            50354: Enumerated(int(problem == "busy" or (problem == "moved" and bool(positions)))),
+            847: Enumerated(6),
+        }
+        if pid not in values:
+            return await old(request)
+        await peer.response(
+            ReadPropertyACK(
+                context=request,
+                objectIdentifier=request.objectIdentifier,
+                propertyIdentifier=request.propertyIdentifier,
+                propertyValue=Any(values[pid]),
+            )
+        )
+
+    async def read(request):
+        assert int(request.fileIdentifier[1]) == 13
+        access = request.accessMethod.streamAccess
+        start = int(access.fileStartPosition)
+        positions.append(start)
+        data = raw[:-1] if problem == "short" else raw
+        if problem == "different" and positions.count(0) > 1:
+            data = b"!" + data[1:]
+        chunk = data[start : start + int(access.requestedOctetCount)]
+        await peer.response(
+            AtomicReadFileACK(
+                context=request,
+                endOfFile=start + len(chunk) == len(data),
+                accessMethod=AtomicReadFileACKAccessMethodChoice(
+                    streamAccess=AtomicReadFileACKAccessMethodStreamAccess(
+                        fileStartPosition=start, fileData=chunk
+                    )
+                ),
+            )
+        )
+
+    monkeypatch.setattr(peer, "do_ReadPropertyRequest", properties)
+    monkeypatch.setattr(peer, "do_AtomicReadFileRequest", read)
+    options = NativeCapture(**target, operation_id="inspect-existing")
+    inspection = await inspect_cv(service, options)
+    digest = "0" * 64 if problem == "stale" else inspection["inspection_sha256"]
+    options = NativeCapture(**target, operation_id="preserve-existing")
+    if problem:
+        with pytest.raises(ValueError, match="background|inspection"):
+            await read_background(service, options, digest)
+    else:
+        assert await read_background(service, options, digest) == raw
+        assert positions.count(0) == 2
+    if problem in {"empty", "busy", "stale"}:
+        assert not positions
+    if problem == "moved":
+        assert positions.count(0) == 1
+    assert not peer.events
+    assert 13 not in service.files.writable_files
+
+
+def test_background_copy_api_pins_selection_and_is_private(tmp_path, monkeypatch):
+    from bms_tool.app import create_app
+    from bms_tool.moi_identity import sha
+    from fastapi.testclient import TestClient
+
+    data = b"authored archive"
+    calls = []
+
+    async def copy(service, body, digest):
+        calls.append((body.device, digest))
+        return data
+
+    monkeypatch.setattr("bms_tool.native_cv_stage.read_background", copy)
+    url = "/api/bacnet/controller/native-application/cv/background-copy"
+    body = {
+        "operation_id": "save-background",
+        "address": "127.0.0.1:47808",
+        "device": "device,5136",
+        "inspection_sha256": "c" * 64,
+    }
+    with TestClient(create_app(tmp_path)) as client:
+        headers = {"X-Studio-Token": client.get("/api/session").json()["token"]}
+        assert client.post(url, json=body).status_code == 403
+        for bad in ({"inspection_sha256": ""}, {"file_id": 3}):
+            assert client.post(url, json={**body, **bad}, headers=headers).status_code == 422
+        assert not calls
+        response = client.post(url, json=body, headers=headers)
+        assert response.status_code == 200 and response.content == data
+        assert calls == [(body["device"], body["inspection_sha256"])]
+        assert "no-store" in response.headers["cache-control"]
+        assert response.headers["x-bms-artifact-sha256"] == sha(data)
+        assert response.headers["x-bms-inspection-sha256"] == body["inspection_sha256"]
+        assert client.get("/api/session").json()["field_network_open"] is False
