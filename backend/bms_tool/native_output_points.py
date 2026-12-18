@@ -37,7 +37,23 @@ def signal(slot, mode):
     return ("internally powered" if slot <= 3 else "externally powered") + " 24 VAC triac"
 
 
-def bindings(app):
+def _review_incremental_pair(app, row):
+    """Reserve both triacs of a local, percentage-based incremental actuator."""
+    scalar_bytes(app, row, 117, "Enumerated")
+    scalar_bytes(app, row, 661, "Enumerated")
+    scalar_bytes(app, row, 3478, "Real")
+    stroke = app.reader.scalar(row, 3478)
+    if (
+        app.reader.scalar(row, 117) != 98
+        or app.reader.scalar(row, 661) != 5
+        or not isinstance(stroke, float)
+        or not math.isfinite(stroke)
+        or stroke <= 0
+    ):
+        raise ValueError("Expected an incremental percentage output with positive travel time.")
+
+
+def bindings(app, *, replacement_review=False):
     """Reserve every local or integral output. Ambiguous records cannot establish spare I/O."""
     occupied = {}
     for row in app.records:
@@ -86,9 +102,14 @@ def bindings(app):
         if alias not in (None, slot):
             raise ValueError("Output terminal assignments disagree.")
         if cid == 251:
-            if (slot, second, dtype) != (6, 7, "BO1-Int,BO2-Int"):
+            pair = slot, second, dtype
+            if pair == (6, 7, "BO1-Int,BO2-Int"):
+                slots = [6, 7]
+            elif replacement_review and pair == (2, 3, "BO OUT2,BO OUT3"):
+                _review_incremental_pair(app, row)
+                slots = [2, 3]
+            else:
                 raise ValueError("An unqualified paired output could occupy either terminal.")
-            slots = [6, 7]
         else:
             if slot not in (1, 2, 3, 4, 5) or dtype != label(slot) or second not in (None, 0):
                 raise ValueError("An ambiguous external output prevents allocation.")
