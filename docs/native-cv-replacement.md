@@ -35,6 +35,16 @@ with an unambiguous SA Bus, class 627 parent at address 199, matching identifier
 and no local terminal fields. This leaves universal terminals available for
 local contacts. Physical sensor compatibility still requires commissioning.
 
+### Review paired outputs
+
+Whole-program review identifies an external class 251 incremental output on
+OUT2 and OUT3 by both terminal numbers, the matching hardware label, percent
+units, output mode and a positive finite travel time. Both slots show the
+same analog output. A conflict on either slot stops review. The integrated
+damper can still occupy its own pair. This inventory check does not enable
+editing or transferring the pair. Check the actuator common, both directions,
+stroke time and mechanical closure independently before commissioning.
+
 ### Compare sensor signals
 
 Review `network_sensors` for both applications. For class 910, expand

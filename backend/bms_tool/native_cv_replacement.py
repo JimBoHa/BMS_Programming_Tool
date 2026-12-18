@@ -32,7 +32,7 @@ def _terminals(app, capacity):
     result = {}
     for prefix, by_slot in (
         ("IN", contact_bindings(app, capacity, replacement_review=True)),
-        ("OUT", bindings(app)),
+        ("OUT", bindings(app, replacement_review=True)),
     ):
         for slot, row in sorted(by_slot.items()):
             result[f"{prefix}{slot}"] = {
