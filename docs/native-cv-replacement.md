@@ -45,6 +45,30 @@ setpoint. A missing field or unrecognized remote reference is reported as
 `null`. Confirm compatibility before using the new sequence. These are
 program declarations. They do not establish the live sensor configuration.
 
+### Keep the existing SA sensor registration
+
+A replacement may point to the right sensor address but declare a different
+registration. If the same physical sensor stays in service, review a local
+copy with its existing registration.
+
+```sh
+PYTHONPATH=backend python -m bms_tool.native_cv_replacement backup.zip assigned.moi --retain-sensor-profile
+```
+
+This option requires one class 910 sensor in each application, the same
+bus and address, and a recognized registration layout. Each replacement
+channel must match a captured remote declaration including its metadata
+and local object type. The replacement keeps its own local IDs and graph.
+Only property 4872 on the replacement sensor is copied from the backup.
+An incompatible mapping stops this operation. Ordinary review is unchanged.
+
+Inspect `retained_sensor_profile` for the two hashes, the affected object,
+and the retained and omitted channel counts. Check the meanings of the local
+values and any omitted functions separately. Repeat the same options when
+saving the reviewed copy. After a separately authorized transfer, check
+sensor identity, online status and reliable point values at the controller.
+The offline result alone cannot establish communication.
+
 ### Resolve omitted settings
 
 Replay checks settings with a matching destination. Read `saved_parameters`

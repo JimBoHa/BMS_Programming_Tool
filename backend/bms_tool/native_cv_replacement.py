@@ -12,6 +12,7 @@ from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
 from .native_backup_import import MAX_ARCHIVE, MAX_FILE, read_archive
 from .native_contact_points import contact_bindings, reviewed_network_inputs
+from .native_cv_sensor_profile import retain
 from .native_inputs import archive, raw_property
 from .native_io_records import scalar_bytes
 from .native_output_points import bindings
@@ -276,7 +277,16 @@ def _drawing_last(previous, output):
     return result
 
 
-def prepare(files, identity, program, *, edits=(), capacity_bytes=None, fill_omitted=False):
+def prepare(
+    files,
+    identity,
+    program,
+    *,
+    edits=(),
+    capacity_bytes=None,
+    fill_omitted=False,
+    retain_sensor_profile=False,
+):
     """Build a local copy. The reported size limit applies only to the active File 3."""
     if type(program) is not bytes or not 0 < len(program) <= MAX_FILE:
         raise ValueError("Use a complete native application within the File 3 size bound.")
@@ -297,6 +307,14 @@ def prepare(files, identity, program, *, edits=(), capacity_bytes=None, fill_omi
         _complete_missing(program, current, files, identity) if fill_omitted else (program, [])
     )
     a, hw, sensors, proposed = _check(output, current, files, identity)
+    if type(retain_sensor_profile) is not bool:
+        raise ValueError("Use a boolean for sensor profile retention.")
+    retained = None
+    if retain_sensor_profile:
+        output, retained = retain(current, a)
+        if len(output) > MAX_FILE:
+            raise ValueError("Sensor profile exceeds the File 3 size bound.")
+        a, hw, sensors, proposed = _check(output, current, files, identity)
     changes = []
     for request in edits:
         edit = RuntimeIOEdit.model_validate(request)
@@ -339,6 +357,11 @@ def prepare(files, identity, program, *, edits=(), capacity_bytes=None, fill_omi
         "activation_verified": False,
         "logic_verified": False,
     }
+    if retained is not None:
+        same, verification = retain(current, a)
+        if same != output or verification["changed"]:
+            raise ValueError("The final copy failed sensor profile verification.")
+        report["retained_sensor_profile"] = retained
     return output, report
 
 
@@ -361,6 +384,11 @@ def main(argv=None):
         action="store_true",
         help="Include matching omitted settings from the original backup in the reviewed copy.",
     )
+    parser.add_argument(
+        "--retain-sensor-profile",
+        action="store_true",
+        help="Retain the original class 910 registration for a compatible SA mapping in this copy.",
+    )
     parser.add_argument("--save-copy", type=Path)
     parser.add_argument("--review-sha256")
     args = parser.parse_args(argv)
@@ -378,6 +406,7 @@ def main(argv=None):
         edits=edits,
         capacity_bytes=args.file3_capacity,
         fill_omitted=args.fill_omitted,
+        retain_sensor_profile=args.retain_sensor_profile,
     )
     report["backup_sha256"] = sha(raw)
     report["requested_edits"] = edits
