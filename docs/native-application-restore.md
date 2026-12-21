@@ -149,3 +149,14 @@ New native identity allocation, arbitrary logic generation, cross-controller or
 release migration, firmware/resources/packages, whole-controller backup and
 physical/runtime/CCT acceptance remain separate. Both broader JCI-09 and JCI-10
 roadmap items remain partial.
+
+## Direct CV image representation
+
+For the [direct CV profile](native-runtime-io.md#direct-applications-on-firmware-12),
+an exported recovery copy contains the effective application. A reviewed
+transfer may instead use the exact original File 3 if replay of the recorded
+saved fields reproduces the effective image. Review binds both hashes and
+checks the required saved fields against the current capture. Apply repeats
+that check. Verification reads the fields independently from the new capture
+and rejects any omitted or changed value. An application restore does not
+downgrade controller or sensor firmware.

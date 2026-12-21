@@ -14,7 +14,12 @@ from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
 from .native_backup_records import BackupInspectionSource, NativeBackupRecords
 from .native_parameter_qualification import qualify_parameter_additions
-from .native_runtime_io import effective_source, retained_cv_identity
+from .native_runtime_io import (
+    direct_io_image,
+    effective_source,
+    matching_direct_source,
+    retained_cv_identity,
+)
 
 PROFILE = "native-retained-application-restore/1"
 SOURCE_PROFILE = "native-retained-application-restore-source/1"
@@ -432,6 +437,19 @@ def require_restore_source(report):
         raise ValueError(FACTORY_SOURCE_SCOPE)
 
 
+def require_saved_fields(after, expected, fields):
+    """Compare against the actual readback, without filling gaps from history."""
+    actual = merged(after)[1]
+    actual_rows, expected_rows = records(actual), records(expected)
+    for field in fields:
+        key = field["class"] << 22 | field["instance"]
+        pid = field["property"]
+        if key not in actual_rows or value_bytes(actual, actual_rows[key], pid) != value_bytes(
+            expected, expected_rows[key], pid
+        ):
+            raise ValueError("The original direct CV saved field did not return.")
+
+
 def compile_restore(storage, desired_request, current_request, fresh_files):
     """Reconstruct desired bytes and independently guard the reviewed current state."""
     output, desired = source(storage, desired_request)
@@ -459,7 +477,21 @@ def compile_restore(storage, desired_request, current_request, fresh_files):
     ):
         raise ValueError("The reviewed current application already matches this retained image.")
     reviewed_guard, prewrite_guard = fresh_current(reviewed_files, fresh_files)
+    wire = {}
+    effective = MoiIdentity(output)
+    if matching_direct_source(effective.summary(), desired["identity"]):
+        # A retained export is still the full effective application. For transfer,
+        # use original bytes only where the independently saved fields match.
+        _, retained = storage.load(desired_request["restore_capture_id"])
+        projected, fields = direct_io_image(retained, effective)
+        if fields:
+            if MoiIdentity(projected).data != MoiIdentity(retained[3]).data:
+                raise ValueError("Direct CV restoration requires the original native image.")
+            require_saved_fields(fresh_files, effective, fields)
+            output = retained[3]
+            wire["original_direct_image"] = True
     report = {
+        **wire,
         "profile": COMPILATION_PROFILE,
         "scope": SCOPE,
         "restore_source_evidence_sha256": desired["evidence_sha256"],
@@ -480,7 +512,22 @@ def _validate_evidence(body):
     desired = body["restore_source"]
     recorded_source(desired)
     c = body["compilation"]
+    direct = isinstance(c, dict) and c.get("original_direct_image") is True
+    source_image = desired["compilation"]
+    expected_hash = source_image["compiled_sha256"]
+    native_hash = source_image["compiled_native_sha256"]
+    if direct:
+        from .native_runtime_io import DIRECT_FORMAT, direct_cv_application
+
+        if (
+            not direct_cv_application(desired["identity"])
+            or source_image["format_versions"] != DIRECT_FORMAT
+        ):
+            raise ValueError("Unknown direct restore source.")
+        expected_hash = source_image["files"]["3"]["sha256"]
+        native_hash = source_image["archive_native_sha256"]
     if not isinstance(c, dict) or set(c) != {
+        *(["original_direct_image"] if direct else []),
         "profile",
         "scope",
         "restore_source_evidence_sha256",
@@ -550,8 +597,8 @@ def _validate_evidence(body):
         or c.get("compilation_sha256")
         != seal({k: v for k, v in c.items() if k != "compilation_sha256"})
         or c["restore_source_evidence_sha256"] != desired["evidence_sha256"]
-        or c["compiled_sha256"] != desired["compilation"]["compiled_sha256"]
-        or c["compiled_native_sha256"] != desired["compilation"]["compiled_native_sha256"]
+        or c["compiled_sha256"] != expected_hash
+        or c["compiled_native_sha256"] != native_hash
         or body.get("payload_sha256") != c["compiled_sha256"]
         or body.get("native_payload_sha256", c["compiled_native_sha256"])
         != c["compiled_native_sha256"]
@@ -654,8 +701,13 @@ def verify_restore(storage, intent, after):
     observed = MoiIdentity(after[3])
     if expected.data != observed.data:
         raise ValueError("The readback application differs from the exact retained restore image.")
+    if intent["compilation"].get("original_direct_image"):
+        _, original = storage.load(intent["restore_source"]["request"]["restore_capture_id"])
+        observed = merged(original)[1]
+        _, fields = direct_io_image(original, observed)
+        require_saved_fields(after, observed, fields)
     current, counters, calculated = runtime_parameter_changes(
-        observed, ParameterApplication(after[3], after[11], after[12])
+        observed, ParameterApplication(observed.source, after[11], after[12])
     )
     qualify_restore_counters(after, counters)
     return {

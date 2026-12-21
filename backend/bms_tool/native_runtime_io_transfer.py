@@ -37,7 +37,9 @@ from .native_runtime_io import (
     PROFILE,
     RuntimeIOEdit,
     compile_io,
+    direct_cv_application,
     factory_io_candidate,
+    matching_direct_source,
     qualified_io_source,
     reassigned_io_candidate,
     retained_cv_identity,
@@ -61,15 +63,19 @@ def supports_custom_bank_review(identity):
     )
 
 
-def matched_custom_capture(capture):
+def matched_active_capture(capture):
     # A local replacement with a materialized Device ID is not a capture.
-    return (
-        capture.get("source_identity_matches") is True
-        and capture["identity"].get("firmware-revision") == "11.0.2.8"
+    return capture.get("source_identity_matches") is True and (
+        capture["identity"].get("firmware-revision") == "11.0.2.8"
+        or direct_cv_application(capture["identity"])
     )
 
 
 def source_allows_bank_review(identity, proof):
+    if direct_cv_application(identity):
+        return not uses_saved_device_number(proof) and matching_direct_source(
+            proof["original_identity"], identity
+        )
     if uses_saved_device_number(proof) or not supports_custom_bank_review(identity):
         return False
     return identity.get("firmware-revision") == "10.0.0.2125" or retained_cv_identity(
@@ -143,13 +149,28 @@ class RuntimeIOOperations:
             files,
             capture["identity"],
             request.edit,
-            matched_capture=matched_custom_capture(capture),
+            matched_capture=matched_active_capture(capture),
         )
         return capture, files, output, compilation
 
     async def bank_guard(self, session, request, identity):
-        """This field profile edits an already active, operational custom bank."""
+        """Bind to one active application without switching banks."""
         native = self.native
+        if direct_cv_application(identity):
+            # Never use a missing selector as a fallback for an earlier release.
+            # The device must positively identify its native format and root.
+            live = await published_fields(
+                native,
+                session,
+                request.device,
+                {32527: (CharacterString, "8-1"), 4128: (Unsigned, 68), 4129: (Unsigned, 65)},
+            )
+            present, _ = await native.input_presence(session, "multi-state-value,1000")
+            if present:
+                raise ValueError("Unexpected preset selector on a direct CV application.")
+            if int(await native.path._read(session, request.device, "system-status")) != 0:
+                raise ValueError("The direct CV application is not operational.")
+            return {"mode": "direct-application", "device": request.device, "live": live}
         if not supports_custom_bank_review(identity):
             raise ValueError("This live I/O profile requires separately qualified CV firmware.")
         root = str(await native.input_atomic(session, request.device, 32527, CharacterString))
@@ -281,7 +302,46 @@ class RuntimeIOOperations:
             }
             return {**body, "token": token, "review_sha256": digest, "expires_seconds": 120}
 
-    async def verify(self, session, request, intent):
+    async def recovered_allocation(self, session, request, intent, capture, after):
+        """Resolve a pending allocation only after independent exact original readback."""
+        from .native_snapshot_restore import merged
+
+        native = self.native
+        backup, original = native.storage.load(intent["backup_id"])
+        if (
+            request.edit.action not in {"allocate-binary", *ALLOCATION_ACTIONS}
+            or not capture.get("source_identity_matches")
+            or not backup.get("source_identity_matches")
+            or backup["identity"] != intent["identity"]
+            or backup["target"] != intent["target"]
+            or backup["device"] != request.device
+            or intent["compilation"]["original_file_sha256"]
+            != {str(k): sha(data) for k, data in original.items()}
+            or original[3] != after[3]
+        ):
+            raise ValueError("Readback differs from the reviewed edit and original application.")
+        before = merged(original)[1]
+        current = merged(after)[1]
+        if before.data != current.data:
+            raise ValueError("Original saved application settings are not recovered.")
+        obj = intent["compilation"]["object_id"]
+        present, _ = await native.input_presence(session, obj)
+        if present:
+            raise ValueError("The added point still exists after apparent recovery.")
+        await self.bank_guard(session, request, intent["identity"])
+        return {
+            "status": "recovered_original",
+            "operational": True,
+            "identity": intent["identity"],
+            "verification_capture_id": capture["id"],
+            "original_backup_id": backup["id"],
+            "original_application_sha256": sha(original[3]),
+            "original_effective_sha256": sha(before.data),
+            "proposed_change_verified": False,
+            "absent_object": obj,
+        }
+
+    async def verify(self, session, request, intent, *, check_original=False):
         native = self.native
         actual, _ = await native.identity(session, request.device)
         if actual != intent["identity"]:
@@ -291,9 +351,21 @@ class RuntimeIOOperations:
         await self.bank_guard(session, request, actual)
         capture, after, _ = await native.capture_session(request, session, identity=actual)
         if sha(MoiIdentity(after[3]).data) != intent["native_payload_sha256"]:
+            if check_original:
+                return await self.recovered_allocation(session, request, intent, capture, after)
             raise ValueError("Readback application differs from the exact reviewed native image.")
-        post = ParameterApplication(after[3], after[11], after[12])
-        current, counters, calculated = runtime_parameter_changes(MoiIdentity(after[3]), post)
+        observed = MoiIdentity(after[3])
+        if intent["compilation"].get("saved_only_fields"):
+            from .native_snapshot_restore import merged, require_saved_fields
+
+            _, original = native.storage.load(intent["backup_id"])
+            expected = merged({**original, 3: after[3]})[1]
+            if sha(expected.data) != intent["compilation"]["expected_effective_sha256"]:
+                raise ValueError("The direct CV effective image differs from the reviewed bytes.")
+            require_saved_fields(after, expected, intent["compilation"]["saved_only_fields"])
+            observed = expected
+        post = ParameterApplication(observed.source, after[11], after[12])
+        current, counters, calculated = runtime_parameter_changes(observed, post)
         edit, obj = request.edit, intent["compilation"]["object_id"]
         is_input = edit.action in CONTACT_ACTIONS
         change = intent["compilation"]["changes"][0]
@@ -444,7 +516,7 @@ class RuntimeIOOperations:
                             "Application or saved settings changed; capture and review again."
                         )
                     output, compilation = compile_io(
-                        files, actual, request.edit, matched_capture=matched_custom_capture(backup)
+                        files, actual, request.edit, matched_capture=matched_active_capture(backup)
                     )
                     if (
                         uses_saved_device_number(compilation)
@@ -467,6 +539,11 @@ class RuntimeIOOperations:
                         raise ValueError("The live contact changed during backup.")
                     if time.monotonic() >= plan["expires"]:
                         raise ValueError("The I/O review expired during final readback.")
+                    if direct_cv_application(actual):
+                        if await self.bank_guard(session, request, actual) != bank:
+                            raise ValueError("The direct application changed during backup.")
+                        if time.monotonic() >= plan["expires"]:
+                            raise ValueError("The I/O review expired during application readback.")
                     intent = native.storage.intent(
                         {
                             "id": secrets.token_hex(16),
@@ -564,7 +641,9 @@ class RuntimeIOOperations:
         async with native.operation(options.operation_id, "runtime-io-readback"):
             async with native.path._path(options) as session:
                 PropertyEvidence.pin(session, options.router)
-                result = await self.verify(session, request, intent)
+                result = await self.verify(
+                    session, request, intent, check_original=receipt["pending"]
+                )
                 native.storage.resolve(intent["id"], result)
         return native.storage.receipt(intent["id"])
 
@@ -620,7 +699,7 @@ def router(native):
     def catalog(body, contacts):
         capture, files = service.capture_source(body)
         app, proof, capacity, _ = qualified_io_source(
-            files, capture["identity"], retained_copy=matched_custom_capture(capture)
+            files, capture["identity"], retained_copy=matched_active_capture(capture)
         )
         instances = [
             ObjectIdentifier(obj)[1]
@@ -629,12 +708,24 @@ def router(native):
             and (obj := app.reader.scalar(r, 75)) is not None
         ]
         candidate = max(max(instances, default=0) + 1, app.reader.scalar(app.root, 787) or 1)
+        direct = direct_cv_application(capture["identity"])
+        if direct:
+            from .native_inputs import record_instance
+
+            reserved = {record_instance(app, row) for row in app.records}
+            for row in app.records:
+                identifier = app.reader.scalar(row, 75)
+                if isinstance(identifier, str) and identifier.rpartition(",")[2].isdigit():
+                    reserved.add(int(identifier.rpartition(",")[2]))
+            while candidate in reserved:
+                candidate += 1
         free_discrete = [] if contacts else discrete_terminals(app)
         return {
             "capture_id": capture["id"],
             "identity": capture["identity"],
             "target": capture["target"],
             "suggested_instance": candidate if candidate <= 4194302 else None,
+            "direct_application": direct,
             "local_review_only": not source_allows_bank_review(capture["identity"], proof),
             **(
                 contact_options(app, capacity)

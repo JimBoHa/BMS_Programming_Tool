@@ -36,7 +36,8 @@ never supplies a point inventory. Physical SA expansion or ambiguous host maps
 are rejected. Explicit network-only SA value maps are retained and checked for
 unique local owners. Their remote AI references are not local terminal bindings.
 
-Live review and apply require an active, operational **Custom Application** bank.
+On releases with a preset selector, live review and apply require an active,
+operational **Custom Application** bank.
 The original 10.0.0.2125 profile remains available. On the M4-CVM03050-0 the
 editor also recognizes 10.0.2.11 (ACS 66, DMCS 65) and 11.0.2.8 (ACS 67, DMCS 65).
 For the latter, the tool checks a matching capture and both saved format fields
@@ -47,6 +48,36 @@ source remains offline-only in this profile. Switching banks can expose an older
 custom application with a different identity; this API never switches banks or
 resizes File 3. Additional firmware, model and factory-to-custom workflows need
 separate qualification. No claim of universal controller support is made.
+
+## Direct applications on firmware 12
+
+This experimental path applies to the M4-CVM03050-0 on 12.0.2.11 with ACS 68
+and DMCS 65. It requires a complete matched capture, the original Device
+identity, saved versions and an operational controller. Review checks the
+live root and typed versions. Only an explicit unknown-object reply confirms
+the missing preset selector. Timeouts and other errors stop the change.
+
+One dry-contact allocation passed transfer, controller restart, published
+terminal checks and full application readback. An earlier attempt required
+recovery. Keep the native points before the control sequence and the drawing
+at the end. Preserve the original representation of a saved-only SA setup
+flag and empty sequence text when replay reconstructs every effective byte.
+The field trial changed several details together, so it cannot isolate one
+cause of the earlier failure.
+
+**Check the design file separately.** CCT opened the uploaded application
+and its logic, but Point Assignment showed the new standalone input as
+unused. Reserve the terminal in the commissioning record. An edit or later
+download from that project could omit the point or reuse its terminal.
+The runtime editor does not regenerate the CCT drawing or project database.
+Analog voltage and resistance edits on this release are local copies only.
+Live output moves, electrical behavior and power recovery require their own
+verification.
+
+For an uncertain allocation, use **Read back** after recovery. The
+`recovered_original` result requires the original application, effective
+settings, active identity and absence of the proposed point. It closes the
+pending operation while keeping the failed edit in history.
 
 ## Review and transfer
 

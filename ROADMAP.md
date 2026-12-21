@@ -2734,5 +2734,9 @@ checks. The [replacement review](docs/native-cv-replacement.md) remains local.
 A firmware 12.0.2.11 backup also passed local reconstruction and repeat
 replay of the saved SA device Boolean on ACS 68 and DMCS 65. Software tests
 cover retained application recovery, changed settings and uncertain outcomes.
-Physical power-cycle behavior, firmware installation by BMS Tool and the
-firmware 12 application lifecycle remain separate qualification work.
+The experimental [direct application path](docs/native-runtime-io.md#direct-applications-on-firmware-12)
+passed a single dry-contact allocation, restart and live readback after an
+earlier unsuccessful transfer. CCT opened the existing logic but omitted
+the standalone input from Point Assignment. Graphical round-trip support,
+physical power recovery, additional I/O and firmware installation by
+BMS Tool remain separate qualification work.

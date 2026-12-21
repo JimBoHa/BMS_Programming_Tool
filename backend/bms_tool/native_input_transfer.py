@@ -10,6 +10,7 @@ from bacpypes3.object import (
     AnalogOutputObject,
     BinaryInputObject,
     BinaryOutputObject,
+    MultiStateValueObject,
 )
 from bacpypes3.pdu import PDUData
 from bacpypes3.primitivedata import Boolean, Enumerated, ObjectIdentifier, Real, TagList, Unsigned
@@ -76,7 +77,7 @@ class NativeInputOperations:
         source = InputLocalSource(**arguments)
         capture, files = self.input_local_capture(source.model_dump())
         return {
-            **NativeInputCompiler(files).source(),
+            **NativeInputCompiler(files, local_identity=capture["identity"]).source(),
             "capture_id": capture["id"],
             "snapshot_sha256": capture["evidence_sha256"],
             "target": capture["target"],
@@ -121,9 +122,11 @@ class NativeInputOperations:
         ):
             raise ValueError("Encoded analog archive and captured controller identity disagree.")
         return {
-            **compiler.source(), "capture_id": capture["id"],
+            **compiler.source(),
+            "capture_id": capture["id"],
             "snapshot_sha256": capture["evidence_sha256"],
-            "target": capture["target"], "identity": capture["identity"],
+            "target": capture["target"],
+            "identity": capture["identity"],
         }
 
     def input_allocation_origin(self, edit, capture):
@@ -162,7 +165,9 @@ class NativeInputOperations:
             request.model_dump(include={"capture_id", "snapshot_sha256"})
         )
         origin = self.input_allocation_origin(request.edit, capture)
-        output, compilation = compile_input(files, request.edit, allocation_origin=origin)
+        output, compilation = NativeInputCompiler(
+            files, local_identity=capture["identity"]
+        ).compile(request.edit, allocation_origin=origin)
         body = {
             "profile": input_operation_profile(request.edit),
             "scope": "Local native input copy; no controller query, plan or transfer authority.",
@@ -208,6 +213,7 @@ class NativeInputOperations:
             1: AnalogOutputObject,
             3: BinaryInputObject,
             4: BinaryOutputObject,
+            19: MultiStateValueObject,
         }
         value, row = await PropertyEvidence(self.path).read(
             session,

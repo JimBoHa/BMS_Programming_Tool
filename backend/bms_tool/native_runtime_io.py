@@ -20,7 +20,7 @@ from .models import StrictModel
 from .moi_identity import MoiIdentity, controller_name, seal, sha
 from .moi_parameters import ParameterApplication
 from .native_contact_points import CONTACT_ACTIONS, compile_contact
-from .native_inputs import archive
+from .native_inputs import archive, check_direct_allocation, record_instance
 from .native_output_points import (
     ALLOCATION_ACTIONS,
     OUTPUT_ACTIONS,
@@ -33,6 +33,30 @@ from .native_parameter_qualification import qualify_parameter_additions
 PROFILE = "native-saved-effective-local-io/1"
 FORMATS = {(66, 65)}
 FACTORY_FORMAT = {"acs": 67, "dmcs": 65}
+DIRECT_FORMAT = {"acs": 68, "dmcs": 65}
+
+
+def direct_cv_application(identity):
+    """This release loads its application without the older preset selector."""
+    return (
+        identity.get("firmware-revision") == "12.0.2.11"
+        and identity.get("model-name") == "M4-CVM03050-0"
+        and identity.get("vendor-identifier") == 5
+    )
+
+
+def matching_direct_source(summary, identity):
+    return (
+        direct_cv_application(identity)
+        and summary.get("format_versions") == DIRECT_FORMAT
+        and summary.get("model") == identity["model-name"]
+        and summary.get("root_class") == 194
+        and summary.get("root_ref") == "8-1"
+        and summary.get("name") == identity.get("object-name")
+        and identity.get("device") == f"device,{summary.get('instance')}"
+    )
+
+
 # Firmware, application release and ACS/DMCS are separate version spaces.
 # A matching pair permits offline review only. Never infer bank support from it.
 RETAINED_CV_VERSIONS = {
@@ -109,11 +133,21 @@ def effective_source(files, identity, *, retained_copy=False, reassigned_io=Fals
         raise ValueError("Use an actual responding Device identity.")
     source = files[3]
     factory = original.instance != device[1]
+    if direct_cv_application(identity) and not (
+        retained_copy and matching_direct_source(summary, identity)
+    ):
+        raise ValueError(
+            "Direct CV I/O requires a matched capture with the original identity and format."
+        )
     retained = (
-        retained_copy
-        and (factory or versions == FACTORY_FORMAT)
-        and retained_cv_identity(summary, identity)
-    ) or (factory and reassigned_io and reassigned_io_candidate(summary, identity))
+        matching_direct_source(summary, identity)
+        or (
+            retained_copy
+            and (factory or versions == FACTORY_FORMAT)
+            and retained_cv_identity(summary, identity)
+        )
+        or (factory and reassigned_io and reassigned_io_candidate(summary, identity))
+    )
     if (versions["acs"], versions["dmcs"]) not in FORMATS and not (
         retained or (factory and factory_io_candidate(summary, identity))
     ):
@@ -324,12 +358,68 @@ def local_io_host(app, identity):
     return capacity, sa_proof
 
 
+def direct_io_image(files, effective):
+    """Retain the original representation of the SA setup and empty text.
+
+    Only a saved-only true Setup on a typed SA device, or identical empty
+    text with another encoding, may use the original record. Replaying the
+    source slots against the edited image must reconstruct every byte.
+    """
+    original = MoiIdentity(files[3])
+    source = {
+        (r["class_id"], record_instance(original, r)): r
+        for r in original.records
+        if r["class_id"] in (575, 910)
+    }
+    rows, restored = [], []
+    for row in effective.records:
+        raw = effective.data[row["offset"] : row["end_offset"]]
+        cid = row["class_id"]
+        if cid in (575, 910):
+            instance = record_instance(effective, row)
+            old = source[(cid, instance)]
+            pid = 518 if cid == 910 else 2305
+            if (
+                cid == 910
+                and pid not in old["properties"]
+                and effective.reader.scalar(row, pid) is True
+            ) or (
+                cid == 575
+                and original.reader.scalar(old, pid) == effective.reader.scalar(row, pid) == ""
+            ):
+                previous = original.data[old["offset"] : old["end_offset"]]
+                if previous != raw:
+                    raw = previous
+                    restored.append({"class": cid, "instance": instance, "property": pid})
+        rows.append(raw)
+    if not restored:
+        return effective.source, []
+    output = archive(effective, rows)
+    replay, merge = ParameterApplication(output, files[11], files[12]).compile()
+    qualify_parameter_additions(replay, merge)
+    if MoiIdentity(replay).data != effective.data or sorted(
+        (v["class"], v["instance"], v["property"]) for v in merge["changed_parameters"]
+    ) != sorted((v["class"], v["instance"], v["property"]) for v in restored):
+        raise ValueError("The direct CV image would omit a saved configuration change.")
+    return output, restored
+
+
 def compile_io(files, identity, edit, *, matched_capture=False):
     edit = RuntimeIOEdit.model_validate(edit)
     app, proof, capacity, sa_proof = qualified_io_source(
         files, identity, retained_copy=matched_capture
     )
-    return _edit_copy(files, app, proof, capacity, sa_proof, edit)
+    output, report = _edit_copy(files, app, proof, capacity, sa_proof, edit)
+    if direct_cv_application(identity):
+        effective = MoiIdentity(output)
+        output, saved_only = direct_io_image(files, effective)
+        report.update(
+            saved_only_fields=saved_only,
+            expected_effective_sha256=sha(effective.data),
+            output_sha256=sha(output),
+            native_output_sha256=sha(MoiIdentity(output).data),
+        )
+    return output, report
 
 
 def _edit_copy(files, app, proof, capacity, sa_proof, edit, *, replacement_review=False):
@@ -343,14 +433,33 @@ def _edit_copy(files, app, proof, capacity, sa_proof, edit, *, replacement_revie
     records = [
         new if r is replaced else app.data[r["offset"] : r["end_offset"]] for r in app.records
     ]
+    inserted = None
     if replaced is None:
-        records.append(new)
+        # Preserve the final root drawing table. On direct CV applications the
+        # physical points also precede the root control sequence.
+        inserted = len(records)
+        last = app.records[-1]
+        if last["class_id"] == 127 and {3383, 3384} <= last["properties"].keys():
+            inserted -= 1
+        if app.summary()["format_versions"] == DIRECT_FORMAT:
+            check_direct_allocation(app, edit.object_instance)
+            sequences = [j for j, row in enumerate(app.records) if row["class_id"] == 575]
+            if len(sequences) > 1:
+                raise ValueError("The direct CV application has an ambiguous root sequence.")
+            if sequences:
+                inserted = min(inserted, sequences[0])
+        records.insert(inserted, new)
     output = archive(app, records)
     checked = MoiIdentity(output)
     expected_count = len(app.records) + (replaced is None)
     if len(checked.records) != expected_count or checked.instance != app.instance:
         raise ValueError("Compiled I/O copy changed unrelated membership or Device identity.")
-    for before, after in zip(app.records, checked.records[: len(app.records)], strict=True):
+    unchanged = list(checked.records)
+    if inserted is not None:
+        added = unchanged.pop(inserted)
+        if checked.reader.scalar(added, 75) != oid:
+            raise ValueError("The inserted point has the wrong identity.")
+    for before, after in zip(app.records, unchanged, strict=True):
         if before is replaced:
             continue
         if (

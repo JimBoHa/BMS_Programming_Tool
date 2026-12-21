@@ -12,7 +12,7 @@ from .moi_identity import MoiIdentity, seal, sha
 from .moi_parameters import ParameterApplication
 from .native_backup_import import MAX_ARCHIVE, MAX_FILE, read_archive
 from .native_contact_points import contact_bindings, reviewed_network_inputs
-from .native_inputs import archive, raw_property
+from .native_inputs import raw_property
 from .native_io_records import scalar_bytes
 from .native_output_points import bindings
 from .native_parameter_qualification import qualify_parameter_additions
@@ -257,25 +257,6 @@ def _check(candidate, original, files, identity):
     return a, capacity, sensors, _terminals(a, capacity)
 
 
-def _drawing_last(previous, output):
-    # Added points must precede the optional final root layout record.
-    last = previous.records[-1]
-    if last["class_id"] != 127 or not {3383, 3384} <= last["properties"].keys():
-        return output
-    current = MoiIdentity(output)
-    if len(current.records) == len(previous.records):
-        return output
-    prefix = current.records[:-2]
-    layout, new = current.records[-2:]
-    if layout["sha256"] != last["sha256"]:
-        raise ValueError("Unexpected drawing change during terminal allocation.")
-    ordered = [*prefix, new, layout]
-    result = archive(current, [current.data[r["offset"] : r["end_offset"]] for r in ordered])
-    if [r["sha256"] for r in MoiIdentity(result).records] != [r["sha256"] for r in ordered]:
-        raise ValueError("Reordering the drawing changed a native record.")
-    return result
-
-
 def prepare(files, identity, program, *, edits=(), capacity_bytes=None, fill_omitted=False):
     """Build a local copy. The reported size limit applies only to the active File 3."""
     if type(program) is not bytes or not 0 < len(program) <= MAX_FILE:
@@ -300,8 +281,7 @@ def prepare(files, identity, program, *, edits=(), capacity_bytes=None, fill_omi
     changes = []
     for request in edits:
         edit = RuntimeIOEdit.model_validate(request)
-        result, report = _edit_copy(files, a, {}, hw, sensors, edit, replacement_review=True)
-        output = _drawing_last(a, result)
+        output, report = _edit_copy(files, a, {}, hw, sensors, edit, replacement_review=True)
         if len(output) > MAX_FILE:
             raise ValueError("Edited application exceeds the File 3 size bound.")
         a, hw, sensors, proposed = _check(output, current, files, identity)

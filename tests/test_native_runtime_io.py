@@ -446,7 +446,13 @@ async def io_link(native_link, monkeypatch):
         oid, pid = request.objectIdentifier, int(request.propertyIdentifier)
         if int(oid[0]) == 8 and pid == 32527:
             value = Any(CharacterString("8-1"))
+        elif int(oid[0]) == 8 and pid in (4128, 4129) and hasattr(self, "live_format"):
+            value = Any(Unsigned(self.live_format[pid - 4128]))
         elif oid == ObjectIdentifier("multi-state-value,1000"):
+            if getattr(self, "selector_absent", False):
+                if self.io_fault == "selector-property":
+                    raise ExecutionError(errorClass="property", errorCode="unknown-property")
+                raise ExecutionError(errorClass="object", errorCode="unknown-object")
             if pid == 77:
                 value = Any(CharacterString("8-1/Preloaded App Loader.App Selector"))
             elif pid == 85:
@@ -548,13 +554,23 @@ def confirm(plan, **changes):
 
 def install_active_firmware(peer, firmware):
     peer.metadata["firmware-revision"] = firmware
-    if firmware == "11.0.2.8":
+    if firmware == "12.0.2.11":
+        peer.live_format = (68, 65)
+        peer.selector_absent = True
+        peer.files = source(
+            compressed=True,
+            acs=68,
+            root_id=peer.instance,
+            root_name=peer.metadata["object-name"],
+            saved_versions=[(4128, 68), (4129, 65)],
+        )
+    elif firmware == "11.0.2.8":
         files = source(acs=67, saved_versions=[(4128, 67), (4129, 65)])
         assigned, _ = effective_source(files, {**identity(), "firmware-revision": firmware})
         peer.files = {**files, 3: assigned.source}
 
 
-@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8"])
+@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8", "12.0.2.11"])
 @pytest.mark.parametrize("edit", [allocation(), movement()])
 async def test_owned_udp_transfer_saved_identity_and_independent_io_publication(
     io_link, edit, firmware
@@ -579,7 +595,7 @@ async def test_non_object_error_does_not_prove_absence(io_link, fault):
     assert not any(e[0] == "write" or e == ("state", "start-restore") for e in peer.events)
 
 
-@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8"])
+@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8", "12.0.2.11"])
 async def test_saved_setting_change_rejects_stale_review_before_restore(io_link, firmware):
     install_active_firmware(io_link[0], firmware)
     peer, _, _, service = io_link
@@ -590,7 +606,7 @@ async def test_saved_setting_change_rejects_stale_review_before_restore(io_link,
     assert not any(e[0] == "write" or e == ("state", "start-restore") for e in peer.events)
 
 
-@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8"])
+@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8", "12.0.2.11"])
 async def test_wrong_publication_retains_uncertainty_readback_never_replays(io_link, firmware):
     install_active_firmware(io_link[0], firmware)
     peer, native, target, service = io_link
@@ -690,6 +706,7 @@ def with_sa_mapping(files, *, local_kind=2, duplicate=False):
         [
             (32527, encoded(CharacterString("8-1/307_2.910_999"))),
             (75, encoded(ObjectIdentifier((910, 999)))),
+            (2858, encoded(Unsigned(202))),
             (1248, packed),
         ],
     )
@@ -859,7 +876,7 @@ def test_new_input_description_is_caller_supplied_and_not_equipment_specific():
     assert app.reader.scalar(app.records[-1], 28) == ""
 
 
-@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8"])
+@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8", "12.0.2.11"])
 async def test_reopen_persisted_application_then_restore_original(io_link, tmp_path, firmware):
     from .test_native_snapshot_restore import apply_request, saved_request
 
@@ -915,3 +932,197 @@ async def test_firmware_eleven_cannot_use_earlier_acs_for_live_review(io_link):
     with pytest.raises(ValueError, match="separately qualified CV firmware"):
         await review(io_link)
     assert not any(e[0] == "write" or e == ("state", "start-restore") for e in peer.events)
+
+
+@pytest.mark.parametrize("fault", ["acs", "dmcs", "selector-appeared", "selector-property"])
+async def test_cv12_modified_runtime_cannot_start_restore(io_link, fault):
+    peer, _, _, service = io_link
+    install_active_firmware(peer, "12.0.2.11")
+    _, plan = await review(io_link)
+    assert plan["application_bank"]["mode"] == "direct-application"
+    if fault == "acs":
+        peer.live_format = (67, 65)
+    elif fault == "dmcs":
+        peer.live_format = (68, 66)
+    elif fault == "selector-appeared":
+        peer.selector_absent = False
+    else:
+        peer.io_fault = fault
+    result = await service.apply(confirm(plan))
+    assert result["result"]["status"] == "not_sent"
+    assert not any(e[0] == "write" or e == ("state", "start-restore") for e in peer.events)
+
+
+@pytest.mark.parametrize(
+    "case", ["factory", "reassigned", "format", "model", "missing", "unmatched"]
+)
+def test_cv12_requires_matching_captured_application(case):
+    responding = {**identity(), "firmware-revision": "12.0.2.11"}
+    if case == "model":
+        responding["model-name"] = "M4-CVM03050-0P"
+    acs = 67 if case == "format" else 68
+    files = source(
+        root_id={"factory": 1, "reassigned": 5137}.get(case, 5136),
+        root_name=responding["object-name"],
+        acs=acs,
+        saved_versions=[] if case == "missing" else [(4128, acs), (4129, 65)],
+    )
+    with pytest.raises(ValueError, match="format|qualified|identity"):
+        compile_io(files, responding, allocation(), matched_capture=case != "unmatched")
+
+
+@pytest.mark.parametrize("fault", ["", "changed-application", "unproven-absence", "wrong-setting"])
+async def test_pending_allocation_requires_exact_original_after_recovery(io_link, fault):
+    peer, _, target, service = io_link
+    install_active_firmware(peer, "12.0.2.11")
+    before = dict(peer.files)
+    _, plan = await review(io_link)
+    peer.io_fault = "wrong-publication"
+    receipt = await service.apply(confirm(plan))
+    assert receipt["pending"] and receipt["result"]["status"] == "unknown"
+    writes = peer.events.count(("state", "start-restore"))
+    peer.files = dict(before)
+    peer.io_fault = "property-error" if fault == "unproven-absence" else ""
+    if fault == "changed-application":
+        peer.files[3] = before[3] + b"x"
+    if fault == "wrong-setting":
+        peer.files[11] = before[11].replace(b"Authored controller", b"Different equipment")
+        assert peer.files[11] != before[11]
+    query = IOReadback(
+        **target, operation_id="read-original-allocation", receipt_id=receipt["intent"]["id"]
+    )
+    if fault:
+        with pytest.raises(ValueError):
+            await service.readback(query)
+        assert service.native.storage.receipt(query.receipt_id)["pending"]
+    else:
+        result = await service.readback(query)
+        assert not result["pending"]
+        assert result["result"]["status"] == "unknown"
+        assert result["latest_readback"]["status"] == "recovered_original"
+        assert not result["latest_readback"]["proposed_change_verified"]
+    assert peer.events.count(("state", "start-restore")) == writes
+
+
+@pytest.mark.parametrize("acs", [66, 68])
+def test_runtime_allocation_preserves_native_layout_and_sequence(acs):
+    from bms_tool.native_inputs import archive
+
+    files = source(
+        root_id=5136,
+        root_name="Authored controller",
+        acs=acs,
+        saved_versions=[(4128, acs), (4129, 65)],
+    )
+    original = MoiIdentity(files[3])
+    control = native_record(575, 1, [(75, encoded(ObjectIdentifier((575, 1))))])
+    layout = native_record(127, 1, [(3383, encoded(Unsigned(2))), (3384, encoded(Unsigned(4)))])
+    files[3] = archive(
+        original,
+        [
+            *[original.data[r["offset"] : r["end_offset"]] for r in original.records[:-1]],
+            control,
+            layout,
+        ],
+    )
+    device = {**identity(), "firmware-revision": "12.0.2.11" if acs == 68 else "10.0.2.11"}
+    output, _ = compile_io(files, device, allocation(), matched_capture=True)
+    checked = MoiIdentity(output)
+    last = checked.records[-1]
+    assert checked.data[last["offset"] : last["end_offset"]] == layout
+    assert [r["class_id"] for r in checked.records[-3:]] == (
+        [242, 575, 127] if acs == 68 else [575, 242, 127]
+    )
+
+
+def direct_sensor(peer):
+    install_active_firmware(peer, "12.0.2.11")
+    files = with_sa_mapping(peer.files)
+    files[11] += struct.pack(">HIHBBHHH", 16, 910 << 22 | 999, 518, 0x6F, 1, 910, len(files[12]), 0)
+    files[12] += bytes([1, header_crc(bytes([1])) ^ 255])
+    peer.files = files
+
+
+async def test_direct_saved_only_sensor_and_exact_original_restore(io_link):
+    from .test_native_snapshot_restore import apply_request, saved_request
+
+    peer, native, target, service = io_link
+    direct_sensor(peer)
+    original = dict(peer.files)
+    request, plan = await review(io_link)
+    before, _ = native.storage.load(request.capture_id)
+    assert plan["compilation"]["saved_only_fields"] == [
+        {"class": 910, "instance": 999, "property": 518}
+    ]
+    result = await service.apply(confirm(plan))
+    assert result["result"]["status"] == "verified", result["result"]
+    sensor = MoiIdentity(peer.files[3]).reader.records["8-1/307_2.910_999"]
+    assert 518 not in sensor["properties"]
+    restore = await native.preview_snapshot_restore(
+        **target, **saved_request(before), operation_id="direct-restore"
+    )
+    assert restore["compilation"]["original_direct_image"] is True
+    assert restore["payload_sha256"] == sha(original[3])
+    assert restore["restore_source"]["compilation"]["compiled_sha256"] != sha(original[3])
+    receipt = await native.apply_snapshot_restore(**apply_request(restore))
+    assert receipt["result"]["status"] == "verified", receipt["result"]
+    assert not receipt["pending"] and peer.files == original
+
+
+@pytest.mark.parametrize("fault", ["missing", "false"])
+async def test_direct_saved_only_field_must_return_from_controller(io_link, fault):
+    from bms_tool.native_snapshot_restore import merged, require_saved_fields
+
+    peer = io_link[0]
+    direct_sensor(peer)
+    expected = merged(peer.files)[1]
+    after = dict(peer.files)
+    if fault == "missing":
+        after[11] = after[11][:-16]
+        after[12] = after[12][:-2]
+    else:
+        after[12] = after[12][:-2] + bytes([0, header_crc(bytes([0])) ^ 255])
+    with pytest.raises(ValueError, match="saved field|missing"):
+        require_saved_fields(after, expected, [{"class": 910, "instance": 999, "property": 518}])
+
+
+async def test_direct_analog_modes_are_local_copies_only(io_link):
+    from bms_tool.native_inputs import NativeInputCompiler, compile_input
+
+    from .test_native_inputs import allocation as analog
+    from .test_native_inputs import config
+
+    peer = io_link[0]
+    direct_sensor(peer)
+    files = dict(peer.files)
+    actual = {**peer.metadata, "device": f"device,{peer.instance}"}
+    with pytest.raises(ValueError, match="qualified local input"):
+        compile_input(files, analog(3))
+    with pytest.raises(ValueError, match="exact direct"):
+        NativeInputCompiler(files, local_identity={**actual, "firmware-revision": "12.0.0.0"})
+    compiler = NativeInputCompiler(files, local_identity=actual)
+    assert "current" not in compiler.source()["hardware"]["modes"]
+    payload, _ = compiler.compile(analog(3))
+    for mode, setup in (("resistance", 0), ("voltage", 1)):
+        compiler = NativeInputCompiler({**files, 3: payload}, local_identity=actual)
+        (row,) = [r for r in compiler.source()["inputs"] if r["slot"] == 3]
+        payload, report = compiler.compile(
+            dict(
+                action="mode",
+                object_instance=3000010,
+                slot=3,
+                configuration_sha256=row["configuration_sha256"],
+                configuration=config(mode),
+            )
+        )
+        assert report["stored_configuration"]["setup"] == setup
+        assert 518 not in MoiIdentity(payload).reader.records["8-1/307_2.910_999"]["properties"]
+    assert peer.files == files and not peer.events
+
+
+async def test_direct_allocation_rejects_numeric_overlap_with_another_type(io_link):
+    peer = io_link[0]
+    install_active_firmware(peer, "12.0.2.11")
+    with pytest.raises(ValueError, match="unused numeric instance"):
+        await review(io_link, {**allocation(), "object_instance": 1019})
+    assert not any(event[0] == "write" for event in peer.events)
