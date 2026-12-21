@@ -10,7 +10,7 @@ async function withRuntimeController(
   page: Page,
   request: APIRequestContext,
   work: () => Promise<void>,
-  factory = false,
+  factory: boolean | "direct" = false,
 ) {
   const peer = spawn(
     "../.venv/bin/python",
@@ -23,13 +23,15 @@ from contextlib import aclosing
 from pathlib import Path
 from pytest import MonkeyPatch
 from tests.test_native_output_points import native_link, io_link, output_link
-from tests.test_native_runtime_io import source
+from tests.test_native_runtime_io import source, install_active_firmware
 async def main():
     with tempfile.TemporaryDirectory() as tmp, MonkeyPatch.context() as patch:
         async with aclosing(native_link.__wrapped__(Path(tmp), patch)) as native:
             async with aclosing(io_link.__wrapped__(await anext(native), patch)) as io:
                 peer, _, target, _ = await output_link.__wrapped__(await anext(io))
-                if sys.argv[1] == "factory":
+                if sys.argv[1] == "direct":
+                    install_active_firmware(peer, "12.0.2.11")
+                elif sys.argv[1] == "factory":
                     peer.files = source(acs=67, saved_versions=[(4128, 67), (4129, 65)])
                     peer.metadata["firmware-revision"] = "11.0.2.8"
                     peer.selector_value = 2
@@ -37,7 +39,7 @@ async def main():
                 await asyncio.to_thread(input)
 asyncio.run(main())
 `,
-      factory ? "factory" : "custom",
+      factory === "direct" ? "direct" : factory ? "factory" : "custom",
     ],
     {
       cwd: process.cwd(),
@@ -371,4 +373,46 @@ test("assign a dry contact, move it and invert its reported state", async ({
     });
     await finish("inactive");
   });
+});
+
+test("show firmware 12 project limitations on the selected terminal editor", async ({
+  page,
+  request,
+}, testInfo) => {
+  await withRuntimeController(
+    page,
+    request,
+    async () => {
+      await page
+        .getByRole("button", { name: "Configure native inputs", exact: true })
+        .click();
+      await page
+        .getByLabel("Input configuration task")
+        .selectOption("contacts");
+      const editor = page.getByRole("region", {
+        name: "Dry contact configuration",
+      });
+      await editor
+        .getByRole("button", { name: "Capture current application" })
+        .click();
+      const warning = editor
+        .getByRole("note")
+        .filter({ hasText: "Firmware 12 terminal assignments" });
+      await expect(warning).toContainText(
+        "A later CAF download could remove this change.",
+      );
+      await editor.screenshot({
+        path: testInfo.outputPath("direct-review.png"),
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(warning).toBeVisible();
+      await expect(
+        warning.evaluate((n) => n.scrollWidth <= n.clientWidth),
+      ).resolves.toBe(true);
+      await editor.screenshot({
+        path: testInfo.outputPath("direct-mobile.png"),
+      });
+    },
+    "direct",
+  );
 });

@@ -94,7 +94,9 @@ class InputConfiguration(StrictModel):
 
 
 class InputEdit(StrictModel):
-    action: Literal["allocate", "mode", "remove-allocated", "terminal", "binary-terminal", "encoded-terminal"]
+    action: Literal[
+        "allocate", "mode", "remove-allocated", "terminal", "binary-terminal", "encoded-terminal"
+    ]
     object_instance: int = Field(**UINT)
     slot: int = Field(ge=1, le=255, strict=True)
     configuration_sha256: str | None = Field(default=None, pattern=HASH)
@@ -269,6 +271,16 @@ def record_instance(app, record):
     return int.from_bytes(app.data[record["offset"] + 6 : record["offset"] + 10], "big") & 4194303
 
 
+def check_direct_allocation(app, instance):
+    """Keep the direct CV pilot's allocation distinct across object classes."""
+    for row in app.records:
+        oid = app.reader.scalar(row, 75)
+        if record_instance(app, row) == instance or (
+            isinstance(oid, str) and oid.endswith(f",{instance}")
+        ):
+            raise ValueError("Use an unused numeric instance for a new direct CV point.")
+
+
 def replace_properties(app, record, replacements):
     """Replace value leaves without reordering/re-encoding unrelated properties."""
     data = bytearray(app.data[record["offset"] : record["end_offset"]])
@@ -294,7 +306,7 @@ def replace_properties(app, record, replacements):
 
 
 class NativeInputCompiler:
-    def __init__(self, files):
+    def __init__(self, files, *, local_identity=None):
         if set(files) != {3, 11, 12}:
             raise ValueError("Input editing requires a complete native File 3/11/12 capture.")
         self.files = dict(files)
@@ -302,7 +314,17 @@ class NativeInputCompiler:
         self.qualification = qualify_parameter_additions(merged, self.parameters)
         self.app = app = MoiIdentity(merged)
         versions = app.summary()["format_versions"]
-        if (versions["acs"], versions["dmcs"]) not in FORMATS:
+        self.direct_copy = False
+        if local_identity is not None and versions == {"acs": 68, "dmcs": 65}:
+            from .native_runtime_io import matching_direct_source, qualified_io_source
+
+            if not matching_direct_source(app.summary(), local_identity):
+                raise ValueError("Use an exact direct CV capture for a local input copy.")
+            checked, _, _, _ = qualified_io_source(files, local_identity, retained_copy=True)
+            if checked.data != app.data:
+                raise ValueError("The saved input source differs from the matched capture.")
+            self.direct_copy = True
+        elif (versions["acs"], versions["dmcs"]) not in FORMATS:
             raise ValueError(
                 "This native application/data-model pair has no qualified local input profile."
             )
@@ -356,7 +378,9 @@ class NativeInputCompiler:
         app = self.app
         return {
             "profile": PROFILE,
-            "scope": SCOPE,
+            "scope": "Local analog allocation and mode copies only. No field transfer."
+            if self.direct_copy
+            else SCOPE,
             "hardware": self.hardware,
             "available_slots": [
                 s for s in self.hardware["capacity"]["universal_inputs"] if s not in self.occupied
@@ -395,6 +419,10 @@ class NativeInputCompiler:
 
     def compile(self, edit, *, allocation_origin=None):
         edit = InputEdit.model_validate(edit)
+        if self.direct_copy and edit.action == "allocate":
+            check_direct_allocation(self.app, edit.object_instance)
+        if self.direct_copy and edit.action not in ("allocate", "mode"):
+            raise ValueError("A direct analog copy allows only local allocation and mode changes.")
         if edit.action == "encoded-terminal":
             from .native_encoded_terminal_input import EncodedAnalogTerminalCompiler
 
@@ -491,7 +519,11 @@ class NativeInputCompiler:
         records, inserted = [], False
         for r in app.records:
             raw = app.data[r["offset"] : r["end_offset"]]
-            if edit.action == "allocate" and r["class_id"] == 127 and not inserted:
+            if (
+                edit.action == "allocate"
+                and r["class_id"] in ((575, 127) if self.direct_copy else (127,))
+                and not inserted
+            ):
                 records.append(new_record)
                 inserted = True
             if r is record and edit.action != "allocate":
@@ -502,6 +534,10 @@ class NativeInputCompiler:
         if edit.action == "allocate" and not inserted:
             records.append(new_record)
         output = archive(app, records)
+        if self.direct_copy:
+            from .native_runtime_io import direct_io_image
+
+            output, _ = direct_io_image(self.files, MoiIdentity(output))
         actual = MoiIdentity(output)
         if actual.summary()["name"] != app.summary()["name"] or actual.instance != app.instance:
             raise ValueError("Input editing changed Device identity.")
@@ -670,7 +706,9 @@ def verify_input_preservation(before, after, edit, *, allocation_origin=None):
 
     current, counters, calculated = runtime_parameter_changes(observed, ClassifiedPost())
     return {
-        "profile": input_operation_profile(edit) if edit.action in {"binary-terminal", "encoded-terminal"} else PROFILE,
+        "profile": input_operation_profile(edit)
+        if edit.action in {"binary-terminal", "encoded-terminal"}
+        else PROFILE,
         "identity_unchanged": True,
         "other_configuration_preserved": True,
         "selected_edit": report["input_edit"],

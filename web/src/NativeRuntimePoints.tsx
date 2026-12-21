@@ -33,6 +33,7 @@ type Draft = {
   outputs: Output[];
   contacts?: ContactCatalog;
   localReviewOnly?: boolean;
+  directApplication?: boolean;
   form: Form;
 };
 const drafts = new Map<string, Draft>();
@@ -287,6 +288,7 @@ export function NativeRuntimePoints({
           outputs,
           contacts,
           localReviewOnly: q.local_review_only === true,
+          directApplication: q.direct_application === true,
           form: {
             ...blank,
             object: first?.object || "",
@@ -347,6 +349,12 @@ export function NativeRuntimePoints({
               ? "Controller configuration and input readback verified. Contact state at readback was " +
                   (contactState === 1 ? "active." : "inactive.")
               : "Controller configuration and output readback verified. Refresh the point inventory to command a point.",
+          );
+          parent.current.onVerified();
+        } else if (result?.status === "recovered_original" && !r.pending) {
+          save(null);
+          setNotice(
+            "Original application and settings verified. The proposed point is absent. Capture the controller again to start a new edit.",
           );
           parent.current.onVerified();
         } else
@@ -485,6 +493,13 @@ export function NativeRuntimePoints({
             Saved application {draft.capture.capture_id.slice(0, 8)} ·{" "}
             {controller.name}
           </p>
+          {draft.directApplication && (
+            <p role="note">
+              <strong>Firmware 12 terminal assignments</strong> may appear
+              unused in CCT after upload. Check the live point list before
+              reusing a terminal. A later CAF download could remove this change.
+            </p>
+          )}
           {draft.localReviewOnly && (
             <p>This controller application supports local I/O review only.</p>
           )}
