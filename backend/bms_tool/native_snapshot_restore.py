@@ -437,13 +437,31 @@ def require_restore_source(report):
         raise ValueError(FACTORY_SOURCE_SCOPE)
 
 
+def direct_restore_fields(retained, effective):
+    """Preserve the exact File 3 only when independently saved fields can supply the rest."""
+    projected, fields = direct_io_image(retained, effective)
+    if not fields:
+        return []
+    original = MoiIdentity(retained[3])
+    if MoiIdentity(projected).data != original.data:
+        projected, fields = direct_io_image(retained, effective, restore_periods=True)
+        if MoiIdentity(projected).data != original.data:
+            raise ValueError("Direct CV restoration requires the original native image.")
+    return fields
+
+
 def require_saved_fields(after, expected, fields):
     """Compare against the actual readback, without filling gaps from history."""
-    actual = merged(after)[1]
+    _, actual, parameters, _, _ = merged(after)
     actual_rows, expected_rows = records(actual), records(expected)
+    # A materialized period in the currently running File 3 alone would
+    # disappear when restoring the original sentinel. Require its saved slot.
+    slots = {(p["class"], p["instance"], p["property"]) for p in parameters.parameters}
     for field in fields:
         key = field["class"] << 22 | field["instance"]
         pid = field["property"]
+        if (field["class"], pid) == (252, 3545) and (252, field["instance"], pid) not in slots:
+            raise ValueError("The direct CV saved hardware period is missing.")
         if key not in actual_rows or value_bytes(actual, actual_rows[key], pid) != value_bytes(
             expected, expected_rows[key], pid
         ):
@@ -483,10 +501,8 @@ def compile_restore(storage, desired_request, current_request, fresh_files):
         # A retained export is still the full effective application. For transfer,
         # use original bytes only where the independently saved fields match.
         _, retained = storage.load(desired_request["restore_capture_id"])
-        projected, fields = direct_io_image(retained, effective)
+        fields = direct_restore_fields(retained, effective)
         if fields:
-            if MoiIdentity(projected).data != MoiIdentity(retained[3]).data:
-                raise ValueError("Direct CV restoration requires the original native image.")
             require_saved_fields(fresh_files, effective, fields)
             output = retained[3]
             wire["original_direct_image"] = True
@@ -704,7 +720,7 @@ def verify_restore(storage, intent, after):
     if intent["compilation"].get("original_direct_image"):
         _, original = storage.load(intent["restore_source"]["request"]["restore_capture_id"])
         observed = merged(original)[1]
-        _, fields = direct_io_image(original, observed)
+        fields = direct_restore_fields(original, observed)
         require_saved_fields(after, observed, fields)
     current, counters, calculated = runtime_parameter_changes(
         observed, ParameterApplication(observed.source, after[11], after[12])

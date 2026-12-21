@@ -162,3 +162,13 @@ checks the required saved fields against the current capture. Apply repeats
 that check. Verification reads the fields independently from the new capture
 and rejects any omitted or changed value. An application restore does not
 downgrade controller or sensor firmware.
+
+A controller can retain a positive Hardware Period (class 252, property
+3545) in its saved settings while the original application contains a
+Real value of −1. When exact restoration also depends on a saved SA
+setup or empty sequence text, the tool keeps that original representation
+only if the saved period is present and matches at review, before transfer
+and during independent readback. A value embedded only in the edited
+application cannot substitute for the saved slot. Missing settings before
+transfer stop the write. Lost settings after transfer leave the result
+uncertain. This path does not tune a period or ignore timing changes.

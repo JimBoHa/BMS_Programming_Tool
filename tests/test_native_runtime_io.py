@@ -1126,3 +1126,139 @@ async def test_direct_allocation_rejects_numeric_overlap_with_another_type(io_li
     with pytest.raises(ValueError, match="unused numeric instance"):
         await review(io_link, {**allocation(), "object_instance": 1019})
     assert not any(event[0] == "write" for event in peer.events)
+
+
+def add_saved_hardware_period(files, instance, value, *, initial=-1.0, pid=3545):
+    from bacpypes3.primitivedata import Real
+    from bms_tool.native_inputs import archive
+
+    app = MoiIdentity(files[3])
+    module = native_record(
+        252,
+        instance,
+        [
+            (32527, encoded(CharacterString(f"8-1/252_{instance}"))),
+            (75, encoded(ObjectIdentifier((252, instance)))),
+            (pid, encoded(Real(initial))),
+        ],
+    )
+    files[3] = archive(
+        app, [*[app.data[r["offset"] : r["end_offset"]] for r in app.records], module]
+    )
+    files[11] += struct.pack(
+        ">HIHBBHHH", 16, 252 << 22 | instance, pid, 0x6F, 4, 252, len(files[12]), 0
+    )
+    payload = struct.pack(">f", value)
+    files[12] += payload + bytes([header_crc(payload) ^ 255])
+
+
+async def test_direct_saved_period_exact_rollback(io_link):
+    from .test_native_snapshot_restore import apply_request, saved_request
+
+    peer, native, target, service = io_link
+    direct_sensor(peer)
+    add_saved_hardware_period(peer.files, 480, 15.0)
+    add_saved_hardware_period(peer.files, 481, 45.0)
+    original = dict(peer.files)
+    request, plan = await review(io_link)
+    before, _ = native.storage.load(request.capture_id)
+    result = await service.apply(confirm(plan))
+    assert result["result"]["status"] == "verified"
+    restore = await native.preview_snapshot_restore(
+        **target, **saved_request(before), operation_id="period-restore"
+    )
+    assert restore["compilation"]["original_direct_image"] is True
+    assert restore["payload_sha256"] == sha(original[3])
+    receipt = await native.apply_snapshot_restore(**apply_request(restore))
+    assert receipt["result"]["status"] == "verified", receipt["result"]
+    assert not receipt["pending"] and peer.files == original
+
+
+@pytest.mark.parametrize("problem", ["missing", "different"])
+async def test_direct_saved_period_must_survive_without_materialized_value(io_link, problem):
+    from bms_tool.native_snapshot_restore import direct_restore_fields, merged, require_saved_fields
+
+    from .test_native_default_transfer import real_slot
+    from .test_native_snapshot_restore import saved_request
+
+    peer, native, target, service = io_link
+    direct_sensor(peer)
+    add_saved_hardware_period(peer.files, 480, 15.0)
+    original = dict(peer.files)
+    request, plan = await review(io_link)
+    before, _ = native.storage.load(request.capture_id)
+    receipt = await service.apply(confirm(plan))
+    assert receipt["result"]["status"] == "verified"
+    expected = merged(original)[1]
+    fields = direct_restore_fields(original, expected)
+    assert {"class": 252, "instance": 480, "property": 3545} in fields
+    after = dict(original)
+    for files in (peer.files, after):
+        if problem == "missing":
+            files[11] = files[11][:-16]
+            files[12] = files[12][:-5]
+        else:
+            real_slot(files, -5, struct.pack(">f", 30.0))
+    # The edited app still embeds the period, so checking the effective value alone is unsafe.
+    with pytest.raises(ValueError, match="saved hardware period|saved field"):
+        await native.preview_snapshot_restore(
+            **target, **saved_request(before), operation_id="lost-period"
+        )
+    with pytest.raises(ValueError, match="saved hardware period|saved field"):
+        require_saved_fields(after, expected, fields)
+    assert peer.events.count(("state", "start-restore")) == 1
+
+
+@pytest.mark.parametrize(
+    ("pid", "initial", "period"),
+    [(3545, 10.0, 15.0), (3545, -1.0, 0.0), (3545, -1.0, -5.0), (3414, -1.0, 15.0)],
+)
+async def test_direct_saved_period_exception_is_specific(io_link, pid, initial, period):
+    from bms_tool.native_snapshot_restore import direct_restore_fields, merged
+
+    peer = io_link[0]
+    direct_sensor(peer)
+    add_saved_hardware_period(peer.files, 480, period, initial=initial, pid=pid)
+    with pytest.raises(ValueError, match="requires the original native image"):
+        direct_restore_fields(peer.files, merged(peer.files)[1])
+
+
+@pytest.mark.parametrize("timing", ["before-apply", "after-restore"])
+async def test_direct_saved_period_lost_after_review(io_link, timing):
+    from .test_native_snapshot_restore import apply_request, saved_request
+
+    peer, native, target, service = io_link
+    direct_sensor(peer)
+    add_saved_hardware_period(peer.files, 480, 15.0)
+    request, plan = await review(io_link)
+    before, _ = native.storage.load(request.capture_id)
+    assert (await service.apply(confirm(plan)))["result"]["status"] == "verified"
+    restore = await native.preview_snapshot_restore(
+        **target, **saved_request(before), operation_id="review-period"
+    )
+
+    def drop_period():
+        peer.files[11] = peer.files[11][:-16]
+        peer.files[12] = peer.files[12][:-5]
+
+    if timing == "before-apply":
+        drop_period()
+    else:
+        original = peer.do_ReinitializeDeviceRequest
+
+        async def state(self, request):
+            if str(request.reinitializedStateOfDevice) == "end-restore":
+                drop_period()
+            await original(request)
+
+        peer.do_ReinitializeDeviceRequest = types.MethodType(state, peer)
+
+    receipt = await native.apply_snapshot_restore(**apply_request(restore))
+    writes = peer.events.count(("state", "start-restore"))
+    if timing == "before-apply":
+        assert receipt["result"]["status"] == "not_sent", receipt["result"]
+        assert receipt["intent"] is None and writes == 1
+    else:
+        assert receipt["result"]["status"] == "unknown" and receipt["pending"], receipt["result"]
+        assert "saved hardware period" in receipt["result"]["error"]
+        assert writes == 2

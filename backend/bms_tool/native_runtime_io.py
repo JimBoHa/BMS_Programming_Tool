@@ -20,7 +20,7 @@ from .models import StrictModel
 from .moi_identity import MoiIdentity, controller_name, seal, sha
 from .moi_parameters import ParameterApplication
 from .native_contact_points import CONTACT_ACTIONS, compile_contact
-from .native_inputs import archive, check_direct_allocation, record_instance
+from .native_inputs import archive, check_direct_allocation, raw_property, record_instance
 from .native_output_points import (
     ALLOCATION_ACTIONS,
     OUTPUT_ACTIONS,
@@ -358,34 +358,54 @@ def local_io_host(app, identity):
     return capacity, sa_proof
 
 
-def direct_io_image(files, effective):
+def _saved_hardware_period(original, old, effective, row):
+    before = original.reader.scalar(old, 3545)
+    after = effective.reader.scalar(row, 3545)
+    return (
+        (raw_property(original, old, 3545) or b"")[:1] == b"\x44"
+        and (raw_property(effective, row, 3545) or b"")[:1] == b"\x44"
+        and before == -1.0
+        and isinstance(after, float)
+        and math.isfinite(after)
+        and after > 0
+    )
+
+
+def direct_io_image(files, effective, *, restore_periods=False):
     """Retain the original representation of the SA setup and empty text.
 
     Only a saved-only true Setup on a typed SA device, or identical empty
     text with another encoding, may use the original record. Replaying the
     source slots against the edited image must reconstruct every byte.
+    Exact rollback can additionally retain a hardware period sentinel if
+    the saved positive Real is checked before transfer and on readback.
     """
     original = MoiIdentity(files[3])
+    classes = (575, 910, 252) if restore_periods else (575, 910)
     source = {
         (r["class_id"], record_instance(original, r)): r
         for r in original.records
-        if r["class_id"] in (575, 910)
+        if r["class_id"] in classes
     }
     rows, restored = [], []
     for row in effective.records:
         raw = effective.data[row["offset"] : row["end_offset"]]
         cid = row["class_id"]
-        if cid in (575, 910):
+        if cid in classes:
             instance = record_instance(effective, row)
             old = source[(cid, instance)]
-            pid = 518 if cid == 910 else 2305
+            pid = {910: 518, 575: 2305, 252: 3545}[cid]
             if (
-                cid == 910
-                and pid not in old["properties"]
-                and effective.reader.scalar(row, pid) is True
-            ) or (
-                cid == 575
-                and original.reader.scalar(old, pid) == effective.reader.scalar(row, pid) == ""
+                (
+                    cid == 910
+                    and pid not in old["properties"]
+                    and effective.reader.scalar(row, pid) is True
+                )
+                or (cid == 252 and _saved_hardware_period(original, old, effective, row))
+                or (
+                    cid == 575
+                    and original.reader.scalar(old, pid) == effective.reader.scalar(row, pid) == ""
+                )
             ):
                 previous = original.data[old["offset"] : old["end_offset"]]
                 if previous != raw:
