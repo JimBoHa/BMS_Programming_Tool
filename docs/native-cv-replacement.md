@@ -5,8 +5,9 @@ points and control logic that are missing from the installed application. Start
 with an exported BMS Tool controller backup and an assigned native MOI application
 for that same device. A CAF project needs a separate compilation step.
 
-This command supports the retained M4-CVM03050-0 profiles for firmware 10.0.0.2125
-(ACS 66, DMCS 65) and 11.0.2.8 (ACS 67, DMCS 65). It runs offline from the backend
+This command supports the retained M4-CVM03050-0 profiles for firmware
+10.0.0.2125 and 10.0.2.11 (ACS 66, DMCS 65) and 11.0.2.8 (ACS 67, DMCS 65).
+It runs offline from the backend
 environment. Keep all inputs and reports in private storage.
 
 ## Review the program and optional terminal edits

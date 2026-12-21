@@ -226,6 +226,11 @@ def _source(storage, request):
             "snapshot_sha256": options.restore_snapshot_sha256,
         }
     )
+    return reconstruct_source(snapshot, files, options)
+
+
+def reconstruct_source(snapshot, files, options):
+    """Reconstruct a checked snapshot without importing it or making a live plan."""
     identity = snapshot["identity"]
     original = MoiIdentity(files[3])
     original_summary = original.summary()

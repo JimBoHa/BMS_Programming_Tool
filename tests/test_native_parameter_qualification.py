@@ -78,7 +78,7 @@ def test_saved_analog_input_defaults_require_their_actual_application_types(pid,
             qualify_parameter_additions(bytes(data), report)
 
 
-def single_saved_field(versions, cid, pid, value):
+def single_saved_field(versions, cid, pid, value, *, extra=()):
     root = native_record(
         194,
         5136,
@@ -92,7 +92,9 @@ def single_saved_field(versions, cid, pid, value):
         ],
     )
     ai = native_record(
-        cid, 101, [(32527, encoded(CharacterString("controller/input"))), (pid, encoded(value))]
+        cid,
+        101,
+        [(32527, encoded(CharacterString("controller/input"))), (pid, encoded(value)), *extra],
     )
     application = struct.pack("<6sHHI", b"\x02\x00MOI\x00", 194, 1, 2)
     application += b"".join(struct.pack("<H", len(r) + 2) + r for r in (root, ai))
@@ -225,3 +227,86 @@ async def test_capture_and_preview_both_block_an_unqualified_field_before_any_re
         )
     assert not any(e[0] == "write" or (e[0] == "state" and "restore" in e[1]) for e in peer.events)
     assert not service.storage.receipts()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "wrong-format",
+        "format-change",
+        "domain",
+        "unsigned",
+        "range",
+        "labels",
+        "states",
+        "count",
+        "wrong-object",
+        "missing-state-text",
+        "domain-type",
+        "duplicate-count",
+    ],
+)
+def test_saved_occupancy_msv_needs_declared_domain_and_typed_native_value(fault):
+    labels = ["Occupied", "Unoccupied", "Bypass", "Standby"]
+    if fault == "labels":
+        labels.reverse()
+    if fault == "states":
+        labels.pop()
+    props = [
+        (75, encoded(ObjectIdentifier((19, 100 if fault == "wrong-object" else 101)))),
+        (
+            931,
+            encoded(
+                Unsigned(345)
+                if fault == "domain-type"
+                else Enumerated(102 if fault == "domain" else 345)
+            ),
+        ),
+    ]
+    if fault != "missing-state-text":
+        props.append((110, b"".join(encoded(CharacterString(s)) for s in labels)))
+    if fault == "count":
+        props.append((74, encoded(Unsigned(3))))
+    value = Unsigned(1) if fault == "unsigned" else Enumerated(4 if fault == "range" else 1)
+    image, report = single_saved_field(
+        (66 if fault == "wrong-format" else 67, 65), 141, 104, value, extra=props
+    )
+    if fault == "format-change":
+        report["changed_parameters"].append({"class": 194, "instance": 5136, "property": 4128})
+    if fault == "duplicate-count":
+        image, report = single_saved_field(
+            (67, 65),
+            141,
+            104,
+            Enumerated(1),
+            extra=[*props, (74, encoded(Unsigned(4)) + encoded(Unsigned(4)))],
+        )
+    if fault:
+        with pytest.raises(
+            ValueError, match="omitted application property|four-state native occupancy"
+        ):
+            qualify_parameter_additions(image, report)
+    else:
+        assert qualify_parameter_additions(image, report)["qualified_fields"] == 1
+
+
+@pytest.mark.parametrize("fault", ["", "type", "id", "format", "format-change"])
+def test_saved_expansion_setting_is_tied_to_the_original_object(fault):
+    image, report = single_saved_field(
+        (66 if fault == "format" else 67, 65),
+        598,
+        3590,
+        Enumerated(4) if fault == "type" else Unsigned(1234),
+        extra=[(75, encoded(ObjectIdentifier((598, 102 if fault == "id" else 101))))],
+    )
+    if fault == "format-change":
+        report["changed_parameters"].append({"class": 194, "instance": 5136, "property": 4129})
+    if fault:
+        with pytest.raises(
+            ValueError,
+            match="omitted application property|typed expansion object|qualified application datatype",
+        ):
+            qualify_parameter_additions(image, report)
+    else:
+        assert qualify_parameter_additions(image, report)["qualified_fields"] == 1

@@ -20,7 +20,13 @@ from .test_controller_application import encoded, native_record
 
 
 def parameters_source(
-    *, model="UNLISTED-MODEL", cid=470, modules=5, compressed=True, root_ref="controller"
+    *,
+    model="UNLISTED-MODEL",
+    cid=470,
+    modules=5,
+    compressed=True,
+    root_ref="controller",
+    versions=(62, 62),
 ):
     records = [
         native_record(
@@ -31,8 +37,8 @@ def parameters_source(
                 (75, encoded(ObjectIdentifier((8, 5136)))),
                 (2390, encoded(CharacterString("Authored controller"))),
                 (70, encoded(CharacterString(model))),
-                (4128, encoded(Unsigned(62))),
-                (4129, encoded(Unsigned(62))),
+                (4128, encoded(Unsigned(versions[0]))),
+                (4129, encoded(Unsigned(versions[1]))),
                 (900, encoded(Real(1.25))),
                 (901, encoded(Unsigned(1))),
                 (902, encoded(Integer(-1))),
@@ -60,8 +66,8 @@ def parameters_source(
     archive += b"".join(struct.pack("<H", len(r) + 2) + r for r in records)
     static, dynamic = bytearray(), bytearray()
     for pid, kind, payload in [
-        (4128, 16, b"\x3e"),
-        (4129, 16, b"\x3e"),
+        (4128, 16, bytes([versions[0]])),
+        (4129, 16, bytes([versions[1]])),
         (900, 4, struct.pack(">f", 3.5)),
         (901, 2, (70000).to_bytes(4, "big")),
         (902, 17, (-300).to_bytes(2, "big", signed=True)),

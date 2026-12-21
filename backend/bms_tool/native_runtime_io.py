@@ -33,7 +33,13 @@ from .native_parameter_qualification import qualify_parameter_additions
 PROFILE = "native-saved-effective-local-io/1"
 FORMATS = {(66, 65)}
 FACTORY_FORMAT = {"acs": 67, "dmcs": 65}
-RETAINED_CV_VERSIONS = {"10.0.0.2125": (66, 65), "11.0.2.8": (67, 65)}
+# Firmware, application release and ACS/DMCS are separate version spaces.
+# A matching pair permits offline review only. Never infer bank support from it.
+RETAINED_CV_VERSIONS = {
+    "10.0.0.2125": (66, 65),
+    "10.0.2.11": (66, 65),
+    "11.0.2.8": (67, 65),
+}
 CV_MODELS = {
     "M4-CVM03050-0",
     "M4-CVM03050-0P",
@@ -318,9 +324,11 @@ def local_io_host(app, identity):
     return capacity, sa_proof
 
 
-def compile_io(files, identity, edit):
+def compile_io(files, identity, edit, *, matched_capture=False):
     edit = RuntimeIOEdit.model_validate(edit)
-    app, proof, capacity, sa_proof = qualified_io_source(files, identity)
+    app, proof, capacity, sa_proof = qualified_io_source(
+        files, identity, retained_copy=matched_capture
+    )
     return _edit_copy(files, app, proof, capacity, sa_proof, edit)
 
 

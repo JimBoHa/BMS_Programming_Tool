@@ -7,10 +7,15 @@ recorded controller route and complete identity. It is a software-qualified
 application transfer profile, not a general logic compiler or whole-controller
 backup.
 
+## Check a backup before using it
+
+[Review the firmware and saved settings](native-firmware-review.md) to check
+a backup offline or compare two captures of the same device.
+
 ## Operator workflow
 
-On M4-CVM03050-0 firmware 10.0.0.2125 (ACS 66 / DMCS 65) and 11.0.2.8
-(ACS 67 / DMCS 65), File 3 can retain the factory Device 1 or a previous
+On M4-CVM03050-0 firmware 10.0.0.2125 and 10.0.2.11 (ACS 66 / DMCS 65)
+and 11.0.2.8 (ACS 67 / DMCS 65), File 3 can retain the factory Device 1 or a previous
 assignment. **Inspect retained restore image** verifies the assigned Device,
 model and both format versions in the original saved settings. A name present
 only in File 3 must match the independently captured station name. A root with
@@ -121,13 +126,15 @@ another edit/recovery family or authorize a replay.
 ## Reproducible software qualification and remaining scope
 
 `scripts/qualify_native_order.py` declares 522 backend cases per source/installed
-build, 538 browser/contract cases and six connection regressions per
-source/installed × Chromium/WebKit matrix: 3,220 executions. The preceding
+build, 540 browser/contract cases and six connection regressions per
+source/installed × Chromium/WebKit matrix. That totals 3,228 executions. The preceding
 417 backend, 480 browser/contract and six connection case identifiers remain.
-The added 105 backend and 58 browser/contract cases cover independent literal
+The added 105 backend and 60 browser/contract cases cover independent literal
 native images, raw/gzip sources, direct/authored routed UDP, large multi-block
 images, all three backup roles, current settings/counters, source drift, complete
-HTTP/receipt paths, ACK loss, restart and recorded provenance. Browser cases
+HTTP/receipt paths, ACK loss, restart and recorded provenance. Each browser
+run must include both ACS 66 and ACS 67 factory recovery exports and confirm
+that field review stays unavailable for these local copies. Browser cases
 exercise graph/CAF, desktop/compact, keyboard confirmations, offline exports,
 actual changed settings, malformed reviews, same-turn cancellation, late
 responses and immutable receipt downloads.

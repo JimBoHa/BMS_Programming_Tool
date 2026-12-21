@@ -124,7 +124,8 @@ export async function snapshotRestoreSource(
           v.identity?.["model-name"] === "M4-CVM03050-0" &&
           ((v.identity?.["firmware-revision"] === "11.0.2.8" &&
             v.compilation?.format_versions?.acs === 67) ||
-            (v.identity?.["firmware-revision"] === "10.0.0.2125" &&
+            ((v.identity?.["firmware-revision"] === "10.0.0.2125" ||
+              v.identity?.["firmware-revision"] === "10.0.2.11") &&
               v.compilation?.format_versions?.acs === 66)) &&
           v.compilation?.format_versions?.dmcs === 65)
       ) ||

@@ -50,8 +50,20 @@ BROWSER = [
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
 BACKEND_CASES = 522
-BROWSER_CASES = 538
+BROWSER_CASES = 540
 PREFILL_CASES = 6
+
+
+def verify_browser_cohort(groups):
+    assert [group["spec"] for group in groups] == BROWSER
+    assert sum(group["passed"] for group in groups) == BROWSER_CASES
+    snapshot = next(group for group in groups if group["spec"] == "native-snapshot-restore")
+    titles = {title for _, title in snapshot["case_ids"]}
+    for version in (66, 67):
+        assert (
+            "factory source exports the controller-specific image and keeps field review "
+            f"unavailable (ACS {version})"
+        ) in titles, f"Missing factory recovery test for ACS {version}"
 
 
 def git(*args):
@@ -437,7 +449,7 @@ def main():
         report["groups"].append(browser_group(output, env, args.mode, args.browser, number, name))
         assert git("rev-parse", "HEAD") == head and not git("status", "--porcelain")
         write(output / "qualification.json", report)
-    assert sum(group["passed"] for group in report["groups"]) == BROWSER_CASES
+    verify_browser_cohort(report["groups"])
     report["complete"] = True
     write(output / "qualification.json", report)
     print(json.dumps({k: v for k, v in report.items() if k not in ("groups", "backend")}))

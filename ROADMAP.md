@@ -2723,3 +2723,14 @@ Next, assess remaining controller-generated resources and package dependencies
 against actual native evidence before extending restoration or authoring scopes.
 The register now contains 211 criteria: 157 implemented, 46 partial and eight
 pending. See [retained application restoration](docs/native-application-restore.md).
+
+## JCI-01, JCI-09 and IO-02 progress on firmware and saved settings
+
+The [offline firmware review](docs/native-firmware-review.md) checks a native
+image or replays a full backup. Two captures can establish saved configuration
+continuity. The [CV I/O workflow](docs/native-runtime-io.md) now covers additional
+active custom applications with exact identity, firmware, format and selector
+checks. The [replacement review](docs/native-cv-replacement.md) remains local.
+Software tests cover retained application recovery, changed settings and
+uncertain outcomes. Physical restart behavior, firmware installation and the
+firmware 12 application lifecycle remain separate qualification work.

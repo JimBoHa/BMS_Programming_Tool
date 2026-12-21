@@ -56,7 +56,7 @@ export async function seedSnapshot(
   if (!factory) await peer.command("snapshot-current");
   return { original, target, headers };
 }
-export function snapshotFixture(routed = false, factory = false) {
+export function snapshotFixture(routed = false, factory?: 66 | 67) {
   return base.extend<{
     snapshot: {
       peer: Awaited<ReturnType<typeof nativeDefaultPeer>>;
@@ -67,12 +67,16 @@ export function snapshotFixture(routed = false, factory = false) {
       async ({ request }, use) => {
         const peer = await nativeDefaultPeer(
           "consume",
-          factory ? "factory-restore-source" : "application-restore",
+          factory === 66
+            ? "factory-restore-source-66"
+            : factory
+              ? "factory-restore-source"
+              : "application-restore",
         );
         try {
           await use({
             peer,
-            seeded: await seedSnapshot(request, peer, routed, factory),
+            seeded: await seedSnapshot(request, peer, routed, !!factory),
           });
         } finally {
           peer.close();

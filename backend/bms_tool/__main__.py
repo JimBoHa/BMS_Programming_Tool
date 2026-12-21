@@ -40,6 +40,11 @@ def main():
                 required=True,
             )
             p.add_argument("--output", type=Path, required=True)
+    firmware = sub.add_parser("firmware-review", help="Inspect native backups offline")
+    firmware.add_argument("file", type=Path)
+    mode = firmware.add_mutually_exclusive_group()
+    mode.add_argument("--after", type=Path, help="Later backup of the same target")
+    mode.add_argument("--image", action="store_true", help="Inspect a File3 image without a backup")
     args = parser.parse_args()
     if args.command == "serve":
         import uvicorn
@@ -52,6 +57,16 @@ def main():
 
             threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")).start()
         uvicorn.run(create_app(args.data), host="127.0.0.1", port=args.port, access_log=False)
+    elif args.command == "firmware-review":
+        from .native_firmware_review import review_paths
+
+        try:
+            result = review_paths(args.file, after=args.after, image=args.image)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))
+        if result.get("comparison", {}).get("settings_match") is False:
+            raise SystemExit(1)
     elif args.command == "caf":
         print(json.dumps(CafArchive(args.file.read_bytes()).summary(), indent=2))
     else:
