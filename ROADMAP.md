@@ -2731,6 +2731,8 @@ image or replays a full backup. Two captures can establish saved configuration
 continuity. The [CV I/O workflow](docs/native-runtime-io.md) now covers additional
 active custom applications with exact identity, firmware, format and selector
 checks. The [replacement review](docs/native-cv-replacement.md) remains local.
-Software tests cover retained application recovery, changed settings and
-uncertain outcomes. Physical restart behavior, firmware installation and the
+A firmware 12.0.2.11 backup also passed local reconstruction and repeat
+replay of the saved SA device Boolean on ACS 68 and DMCS 65. Software tests
+cover retained application recovery, changed settings and uncertain outcomes.
+Physical power-cycle behavior, firmware installation by BMS Tool and the
 firmware 12 application lifecycle remain separate qualification work.

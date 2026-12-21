@@ -160,8 +160,7 @@ def test_saved_release_fields_use_explicit_application_datatypes(versions, cid, 
     )
     with pytest.raises(ValueError, match="qualified application datatype|actuator polarity"):
         qualify_parameter_additions(*single_saved_field(versions, cid, pid, wrong))
-    # The SA Boolean has independent evidence for both 66/65 and 67/65.
-    # Check both adjacent unqualified formats and keep all other 67/65 exclusions.
+    # A bare flag without a typed device identity and address must still fail on 68/65.
     unsupported = [(67, 66), (68, 65)] if (cid, pid) == (910, 518) else [(67, 65)]
     for pair in unsupported:
         with pytest.raises(ValueError, match="Unqualified omitted"):
@@ -310,3 +309,59 @@ def test_saved_expansion_setting_is_tied_to_the_original_object(fault):
             qualify_parameter_additions(image, report)
     else:
         assert qualify_parameter_additions(image, report)["qualified_fields"] == 1
+
+
+@pytest.mark.parametrize(
+    "versions,oid,address,value,changed",
+    [
+        ((68, 65), 102, Unsigned(201), Boolean(True), False),
+        ((68, 65), 101, Enumerated(201), Boolean(True), False),
+        ((68, 65), 101, Unsigned(256), Boolean(True), False),
+        ((68, 65), 101, Unsigned(201), Unsigned(1), False),
+        ((68, 65), 101, Unsigned(201), Boolean(True), True),
+        ((68, 66), 101, Unsigned(201), Boolean(True), False),
+        ((69, 65), 101, Unsigned(201), Boolean(True), False),
+    ],
+)
+def test_acs68_sensor_requires_original_format_address_identity_and_type(
+    versions, oid, address, value, changed
+):
+    data, report = single_saved_field(
+        versions,
+        910,
+        518,
+        value,
+        extra=[(75, encoded(ObjectIdentifier((910, oid)))), (2858, encoded(address))],
+    )
+    if changed:
+        report["changed_parameters"].append({"class": 194, "instance": 5136, "property": 4128})
+    with pytest.raises(
+        ValueError, match="Unqualified omitted|SA device|qualified application datatype"
+    ):
+        qualify_parameter_additions(data, report)
+
+
+@pytest.mark.parametrize("prop", [75, 2858])
+def test_acs68_saved_slots_cannot_supply_the_sensor_identity(prop):
+    data, report = single_saved_field(
+        (68, 65),
+        910,
+        518,
+        Boolean(True),
+        extra=[(75, encoded(ObjectIdentifier((910, 101)))), (2858, encoded(Unsigned(202)))],
+    )
+    report["changed_parameters"].append({"class": 910, "instance": 101, "property": prop})
+    with pytest.raises(ValueError, match="original format"):
+        qualify_parameter_additions(data, report)
+
+
+def test_acs68_does_not_accept_text_in_place_of_a_device_identifier():
+    data, report = single_saved_field(
+        (68, 65),
+        910,
+        518,
+        Boolean(True),
+        extra=[(75, encoded(CharacterString("910,101"))), (2858, encoded(Unsigned(202)))],
+    )
+    with pytest.raises(ValueError, match="original format"):
+        qualify_parameter_additions(data, report)

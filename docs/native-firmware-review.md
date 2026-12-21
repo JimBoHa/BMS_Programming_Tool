@@ -41,6 +41,18 @@ value for the multi-state relinquish default. It checks the expansion object
 identity and Unsigned type for its saved property 3590. This preserves existing
 values and does not assign a new default or change expansion wiring.
 
+For ACS 68 and DMCS 65, a backup may store the SA device flag in the
+saved parameters even when the original application omits it. BMS Tool
+can replay property 518 as a Boolean for class 910 when the original
+device identity and Unsigned SA address match. It rejects a changed
+format, a substituted device or address, and a value with a different
+application type. The field type was checked against a separate BACnet
+ReadProperty response on firmware 12.0.2.11.
+
+Check any supervisory references separately after a firmware upgrade.
+The presence of a record in the application does not guarantee that
+the running controller exposes the same object through BACnet.
+
 The [Johnson Controls firmware bulletin](https://docs.johnsoncontrols.com/bas/api/khub/documents/lg43HaZZ9Qx8xeMW6xqYcA/content)
 describes changes to the preloaded application workflow in firmware 12.
 A version number alone cannot establish the active application or recovery

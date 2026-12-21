@@ -114,3 +114,40 @@ def test_bare_image_never_infers_firmware_or_replay(tmp_path):
     path.write_bytes(b"")
     with pytest.raises(ValueError, match="Empty"):
         review_paths(path, image=True)
+
+
+@pytest.mark.parametrize("value", [0, 1])
+async def test_acs68_sensor_backup_replays_without_programming(native_link, value):
+    from bacpypes3.primitivedata import CharacterString, ObjectIdentifier, Unsigned
+    from bms_tool.mstp import header_crc
+    from bms_tool.native_inputs import archive
+
+    from .test_controller_application import encoded, native_record
+
+    peer, *_ = native_link
+    data, static, dynamic = parameters_source(cid=194, versions=(68, 65))
+    app = MoiIdentity(data)
+    sensor = native_record(
+        910,
+        101,
+        [
+            (32527, encoded(CharacterString("controller/sensor"))),
+            (75, encoded(ObjectIdentifier((910, 101)))),
+            (2858, encoded(Unsigned(201))),
+        ],
+    )
+    rows = [app.data[r["offset"] : r["end_offset"]] for r in app.records]
+    slot = struct.pack(">HIHBBHHH", 16, 910 << 22 | 101, 518, 0x6F, 1, 910, len(dynamic), 0)
+    flag = bytes([value])
+    peer.files = {
+        3: archive(app, [*rows, sensor]),
+        11: static + slot,
+        12: dynamic + flag + bytes([header_crc(flag) ^ 255]),
+    }
+    original = dict(peer.files)
+    raw = await capture(native_link, "capture-saved-sensor")
+    report = review_archives(raw)
+    restored = merged(original)[1].reader.records["controller/sensor"]
+    assert restored["properties"][518]["scalar"] == {"datatype": "Boolean", "value": bool(value)}
+    assert report["saved_parameters_replayed"] and not report["field_transfer_enabled"]
+    assert peer.files == original and not any(event[0] == "write" for event in peer.events)
