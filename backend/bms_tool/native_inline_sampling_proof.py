@@ -57,7 +57,7 @@ def completed(receipt, identity, target, kind, profile):
     return intent, result
 
 
-def pair(native, target, identity, mode, trial, returned, shape):
+def pair(native, target, identity, mode, trial, returned, shape, *, combine_clock=False):
     intent, result = completed(trial, identity, target, monitor.KIND, monitor.PROFILE)
     undo, post = completed(returned, identity, target, "application-restore", restore.PROFILE)
     probe = intent["compilation"].get("window_probe", {})
@@ -86,7 +86,8 @@ def pair(native, target, identity, mode, trial, returned, shape):
     ):
         raise ValueError("Sampling and recovery must refer to this same effective application.")
     monitor.reconstruct(native, intent)
-    check = journal.latest(native.storage, intent, observation.selection(intent["compilation"]))
+    read = journal.paired_clock if combine_clock else journal.latest
+    check = read(native.storage, intent, observation.selection(intent["compilation"]))
     if not (
         datetime.fromisoformat(result["observed_at"])
         <= datetime.fromisoformat(check["started_at"])
@@ -250,7 +251,16 @@ def history(native, options, identity, files):
     shape = application_shape(restore.merged(files)[1])
     trials = {
         "original_shape": shape,
-        "clock": pair(native, target, identity, "clock-30", clock, clock_return, shape),
+        "clock": pair(
+            native,
+            target,
+            identity,
+            "clock-30",
+            clock,
+            clock_return,
+            shape,
+            combine_clock=options.combine_clock_observations,
+        ),
         "airflow": pair(native, target, identity, "airflow-30", flow, flow_return, shape),
     }
     if prior:

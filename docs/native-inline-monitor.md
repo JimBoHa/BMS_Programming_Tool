@@ -454,6 +454,29 @@ span up to five seconds across the observation. The tool excludes the
 sample that forces a realignment. This check observes a diagnostic clock.
 Use the separate airflow and valve checks to assess actual operation.
 
+#### Combining two clock observations
+
+If a slow bus prevents a single run from covering every second, set
+`"combine_clock_observations": true` in the grouped observation review.
+The service replays only its last two observations of the clock receipt.
+Both must be complete, inconclusive `clock-settling/1` runs of the same
+application on the same controller, route and restart. An intervening
+unfinished attempt blocks the review. Each result must still be within
+the 24-hour evidence window. The service never imports a client trace.
+
+Both runs must agree at the standard and settled sample times, with no
+early reading of a previous mean. Each must span at least a minute,
+check all 30 registers and supply at least 30 mean comparisons and 30
+register cross-checks. Together they must cover every settled clock
+position. A standard replay must observe an actual rollover, and a
+settled replay must observe two readings in one second. The tool never
+counts a transition across the gap between observations.
+
+The combined digest binds both original observations in time order.
+Neither original result changes. Omitting the option keeps the usual
+single-run requirement. Airflow and valve observations always need
+their own evidence.
+
 On both the diagnostic and grouped observation paths, controller-time
 mode allows four seconds for each standard identity or operating-state
 property at the beginning and end of the check. This applies to the

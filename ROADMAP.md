@@ -14,6 +14,11 @@ after the controller has had time to publish its result.
 allow five seconds for a routed reply when the controller's own timestamps
 confirm a short measurement. Pauses between polls still require evidence.
 
+The grouped review can [combine two clock observations](docs/native-inline-monitor.md#combining-two-clock-observations)
+from one restart when the bus misses different positions during each run.
+The service replays both original records. An incomplete attempt, changed
+application or disagreement prevents the review.
+
 The [grouped schedule and mode check](docs/native-inline-monitor.md#checking-the-schedule-and-mode-after-restart)
 reads the priorities selected during transfer on both the observation
 and connected valve programs. It distinguishes a missing command from its
