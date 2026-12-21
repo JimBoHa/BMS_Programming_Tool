@@ -126,13 +126,15 @@ another edit/recovery family or authorize a replay.
 ## Reproducible software qualification and remaining scope
 
 `scripts/qualify_native_order.py` declares 522 backend cases per source/installed
-build, 538 browser/contract cases and six connection regressions per
-source/installed × Chromium/WebKit matrix: 3,220 executions. The preceding
+build, 540 browser/contract cases and six connection regressions per
+source/installed × Chromium/WebKit matrix. That totals 3,228 executions. The preceding
 417 backend, 480 browser/contract and six connection case identifiers remain.
-The added 105 backend and 58 browser/contract cases cover independent literal
+The added 105 backend and 60 browser/contract cases cover independent literal
 native images, raw/gzip sources, direct/authored routed UDP, large multi-block
 images, all three backup roles, current settings/counters, source drift, complete
-HTTP/receipt paths, ACK loss, restart and recorded provenance. Browser cases
+HTTP/receipt paths, ACK loss, restart and recorded provenance. Each browser
+run must include both ACS 66 and ACS 67 factory recovery exports and confirm
+that field review stays unavailable for these local copies. Browser cases
 exercise graph/CAF, desktop/compact, keyboard confirmations, offline exports,
 actual changed settings, malformed reviews, same-turn cancellation, late
 responses and immutable receipt downloads.
