@@ -40,6 +40,7 @@ from .native_runtime_io import (
     factory_io_candidate,
     qualified_io_source,
     reassigned_io_candidate,
+    retained_cv_identity,
     uses_saved_device_number,
 )
 from .property_evidence import PropertyEvidence
@@ -48,6 +49,32 @@ from .property_evidence import PropertyEvidence
 class IOSource(NativeCapture):
     capture_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     snapshot_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def supports_custom_bank_review(identity):
+    """Capability to attempt the read-only selector check, never proof of an active bank."""
+    revision = identity.get("firmware-revision")
+    return revision == "10.0.0.2125" or (
+        revision in ("10.0.2.11", "11.0.2.8")
+        and identity.get("vendor-identifier") == 5
+        and identity.get("model-name") == "M4-CVM03050-0"
+    )
+
+
+def matched_custom_capture(capture):
+    # A local replacement with a materialized Device ID is not a capture.
+    return (
+        capture.get("source_identity_matches") is True
+        and capture["identity"].get("firmware-revision") == "11.0.2.8"
+    )
+
+
+def source_allows_bank_review(identity, proof):
+    if uses_saved_device_number(proof) or not supports_custom_bank_review(identity):
+        return False
+    return identity.get("firmware-revision") == "10.0.0.2125" or retained_cv_identity(
+        proof["original_identity"], identity
+    )
 
 
 class IOReview(IOSource):
@@ -112,13 +139,18 @@ class RuntimeIOOperations:
 
     def source(self, request):
         capture, files = self.capture_source(request)
-        output, compilation = compile_io(files, capture["identity"], request.edit)
+        output, compilation = compile_io(
+            files,
+            capture["identity"],
+            request.edit,
+            matched_capture=matched_custom_capture(capture),
+        )
         return capture, files, output, compilation
 
     async def bank_guard(self, session, request, identity):
         """This field profile edits an already active, operational custom bank."""
         native = self.native
-        if identity.get("firmware-revision") != "10.0.0.2125":
+        if not supports_custom_bank_review(identity):
             raise ValueError("This live I/O profile requires separately qualified CV firmware.")
         root = str(await native.input_atomic(session, request.device, 32527, CharacterString))
         selector = "multi-state-value,1000"
@@ -214,6 +246,8 @@ class RuntimeIOOperations:
                 raise ValueError(
                     "Copies reconstructed with a saved Device ID are offline only in this field profile."
                 )
+            if not source_allows_bank_review(capture["identity"], compilation):
+                raise ValueError("This live I/O profile requires separately qualified CV firmware.")
             if capture["connector_config"] != native.bacnet.config:
                 raise ValueError("Open the capture's exact original interface before field review.")
             async with native.path._path(request) as session:
@@ -409,7 +443,9 @@ class RuntimeIOOperations:
                         raise ValueError(
                             "Application or saved settings changed; capture and review again."
                         )
-                    output, compilation = compile_io(files, actual, request.edit)
+                    output, compilation = compile_io(
+                        files, actual, request.edit, matched_capture=matched_custom_capture(backup)
+                    )
                     if (
                         uses_saved_device_number(compilation)
                         or compilation["configuration_guard"]
@@ -583,7 +619,9 @@ def router(native):
 
     def catalog(body, contacts):
         capture, files = service.capture_source(body)
-        app, proof, capacity, _ = qualified_io_source(files, capture["identity"])
+        app, proof, capacity, _ = qualified_io_source(
+            files, capture["identity"], retained_copy=matched_custom_capture(capture)
+        )
         instances = [
             ObjectIdentifier(obj)[1]
             for r in app.records
@@ -597,10 +635,7 @@ def router(native):
             "identity": capture["identity"],
             "target": capture["target"],
             "suggested_instance": candidate if candidate <= 4194302 else None,
-            "local_review_only": (
-                uses_saved_device_number(proof)
-                or capture["identity"].get("firmware-revision") != "10.0.0.2125"
-            ),
+            "local_review_only": not source_allows_bank_review(capture["identity"], proof),
             **(
                 contact_options(app, capacity)
                 if contacts

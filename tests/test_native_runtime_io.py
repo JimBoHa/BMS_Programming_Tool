@@ -225,7 +225,13 @@ async def test_67_factory_bank_allows_local_review_and_refuses_field_review(
 
 @pytest.mark.parametrize(
     "firmware,acs,original_id",
-    [("10.0.0.2125", 66, 1), ("10.0.0.2125", 66, 6123), ("11.0.2.8", 67, 1)],
+    [
+        ("10.0.0.2125", 66, 1),
+        ("10.0.0.2125", 66, 6123),
+        ("10.0.2.11", 66, 1),
+        ("10.0.2.11", 66, 6123),
+        ("11.0.2.8", 67, 1),
+    ],
 )
 async def test_retained_saved_id_uses_unchanged_native_name_and_keeps_field_scope_closed(
     io_link, firmware, acs, original_id
@@ -279,7 +285,7 @@ def test_reassigned_retained_source_rejects_conflicting_identity(root_name, save
         )
 
 
-@pytest.mark.parametrize("acs,firmware", [(66, "10.0.0.2125"), (67, "11.0.2.8")])
+@pytest.mark.parametrize("acs,firmware", [(66, "10.0.0.2125"), (66, "10.0.2.11"), (67, "11.0.2.8")])
 async def test_reopen_output_and_contact_editors_after_device_id_assignment(io_link, acs, firmware):
     import httpx
     from bms_tool.native_runtime_io_transfer import router
@@ -455,7 +461,9 @@ async def io_link(native_link, monkeypatch):
             value = Any(PriorityArray([PriorityValue(null=()) for _ in range(16)]))
         elif int(oid[0]) in (3, 4):
             app, _ = effective_source(
-                self.files, {"device": f"device,{self.instance}", **self.metadata}
+                self.files,
+                {"device": f"device,{self.instance}", **self.metadata},
+                retained_copy=True,
             )
             record = next((r for r in app.records if app.reader.scalar(r, 75) == str(oid)), None)
             if record is None:
@@ -538,9 +546,21 @@ def confirm(plan, **changes):
     )
 
 
+def install_active_firmware(peer, firmware):
+    peer.metadata["firmware-revision"] = firmware
+    if firmware == "11.0.2.8":
+        files = source(acs=67, saved_versions=[(4128, 67), (4129, 65)])
+        assigned, _ = effective_source(files, {**identity(), "firmware-revision": firmware})
+        peer.files = {**files, 3: assigned.source}
+
+
+@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8"])
 @pytest.mark.parametrize("edit", [allocation(), movement()])
-async def test_owned_udp_transfer_saved_identity_and_independent_io_publication(io_link, edit):
+async def test_owned_udp_transfer_saved_identity_and_independent_io_publication(
+    io_link, edit, firmware
+):
     peer, native, target, service = io_link
+    install_active_firmware(peer, firmware)
     _, plan = await review(io_link, edit)
     result = await service.apply(confirm(plan))
     assert result["result"]["status"] == "verified", result["result"]
@@ -559,7 +579,9 @@ async def test_non_object_error_does_not_prove_absence(io_link, fault):
     assert not any(e[0] == "write" or e == ("state", "start-restore") for e in peer.events)
 
 
-async def test_saved_setting_change_rejects_stale_review_before_restore(io_link):
+@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8"])
+async def test_saved_setting_change_rejects_stale_review_before_restore(io_link, firmware):
+    install_active_firmware(io_link[0], firmware)
     peer, _, _, service = io_link
     _, plan = await review(io_link)
     peer.files[12] = bytes([peer.files[12][0] ^ 1]) + peer.files[12][1:]
@@ -568,7 +590,9 @@ async def test_saved_setting_change_rejects_stale_review_before_restore(io_link)
     assert not any(e[0] == "write" or e == ("state", "start-restore") for e in peer.events)
 
 
-async def test_wrong_publication_retains_uncertainty_readback_never_replays(io_link):
+@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8"])
+async def test_wrong_publication_retains_uncertainty_readback_never_replays(io_link, firmware):
+    install_active_firmware(io_link[0], firmware)
     peer, native, target, service = io_link
     _, plan = await review(io_link)
     peer.io_fault = "wrong-publication"
@@ -793,8 +817,10 @@ async def test_unqualified_or_factory_bank_cannot_gain_live_review(io_link, chan
     assert not any(e[0] == "write" or e == ("state", "start-restore") for e in peer.events)
 
 
-async def test_bank_change_after_review_cannot_start_restore(io_link):
+@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8"])
+async def test_bank_change_after_review_cannot_start_restore(io_link, firmware):
     peer, _, _, service = io_link
+    install_active_firmware(peer, firmware)
     _, plan = await review(io_link)
     peer.selector_value = 15
     result = await service.apply(confirm(plan))
@@ -831,3 +857,61 @@ def test_new_input_description_is_caller_supplied_and_not_equipment_specific():
     default, _ = compile_io(source(), identity(), allocation())
     app = MoiIdentity(default)
     assert app.reader.scalar(app.records[-1], 28) == ""
+
+
+@pytest.mark.parametrize("firmware", ["10.0.0.2125", "10.0.2.11", "11.0.2.8"])
+async def test_reopen_persisted_application_then_restore_original(io_link, tmp_path, firmware):
+    from .test_native_snapshot_restore import apply_request, saved_request
+
+    peer, native, target, service = io_link
+    install_active_firmware(peer, firmware)
+    before = dict(peer.files)
+    request, plan = await review(io_link, movement())
+    original, _ = native.storage.load(request.capture_id)
+    result = await service.apply(confirm(plan))
+    assert result["result"]["status"] == "verified"
+    assert peer.files[3] != before[3]
+    # Model a reboot from persisted bytes. This exercises the tool against
+    # an authored peer, not the boot loader or bank selector of physical hardware.
+    for number, data in peer.files.items():
+        (tmp_path / str(number)).write_bytes(data)
+    peer.files = {i: (tmp_path / str(i)).read_bytes() for i in (3, 11, 12)}
+    assert peer.files[11] == before[11] and peer.files[12] == before[12]
+    app, _ = effective_source(
+        peer.files, {"device": target["device"], **peer.metadata}, retained_copy=True
+    )
+    assert app.instance == 5136
+    assert app.reader.scalar(app.records[2], 990) == movement()["slot"]
+    restore = await native.preview_snapshot_restore(
+        **target, **saved_request(original), operation_id="review-after-reload"
+    )
+    restored = await native.apply_snapshot_restore(**apply_request(restore))
+    assert restored["result"]["status"] == "verified"
+    assert peer.files == before
+    assert peer.events.count(("state", "end-restore")) == 2
+
+
+@pytest.mark.parametrize(
+    "firmware,model",
+    [
+        ("12.0.1.34", "M4-CVM03050-0"),
+        ("10.0.2.11", "M4-CVM03050-0P"),
+        ("10.0.2.12", "M4-CVM03050-0"),
+    ],
+)
+async def test_unqualified_bank_fails_before_selector_read(io_link, firmware, model):
+    peer, _, target, service = io_link
+    before = list(peer.events)
+    with pytest.raises(ValueError, match="separately qualified"):
+        await service.bank_guard(
+            None, target, {**peer.metadata, "firmware-revision": firmware, "model-name": model}
+        )
+    assert peer.events == before
+
+
+async def test_firmware_eleven_cannot_use_earlier_acs_for_live_review(io_link):
+    peer, *_ = io_link
+    peer.metadata["firmware-revision"] = "11.0.2.8"
+    with pytest.raises(ValueError, match="separately qualified CV firmware"):
+        await review(io_link)
+    assert not any(e[0] == "write" or e == ("state", "start-restore") for e in peer.events)

@@ -51,6 +51,50 @@ RELEASE_FIELD_TYPES = {
 }
 
 
+def _occupancy_relinquish(app, record, instance, format_changed):
+    """Check the native MSV enum definition, independent of saved storage."""
+
+    # ACS 67 class 141 declares 104 as Enum, with its set selected by 931.
+    # It is zero-based in the application even though the BACnet MSV is one-based.
+    def tags(pid):
+        prop = record["properties"].get(pid)
+        if prop is None:
+            return []
+        raw = app.data[prop["value_start_offset"] : prop["value_end_offset"]]
+        return list(TagList.decode(PDUData(raw[:-1]))) if raw.endswith(b"\x2f") else []
+
+    state = tags(110)
+    domain = tags(931)
+    count = tags(74)
+    value = tags(104)
+    if (
+        format_changed
+        or app.reader.scalar(record, 75) != f"multi-state-value,{instance}"
+        or len(domain) != 1
+        or domain[0].tag_class != TagClass.application
+        or domain[0].tag_number != 9
+        or domain[0].tag_data != b"\x01\x59"
+        or (
+            74 in record["properties"]
+            and (
+                len(count) != 1
+                or count[0].tag_class != TagClass.application
+                or count[0].tag_number != 2
+                or count[0].tag_data != b"\x04"
+            )
+        )
+        or len(state) != 4
+        or any(t.tag_class != TagClass.application or t.tag_number != 7 for t in state)
+        or [str(t.app_to_object()).casefold() for t in state]
+        != ["occupied", "unoccupied", "bypass", "standby"]
+        or len(value) != 1
+        or value[0].tag_class != TagClass.application
+        or value[0].tag_number != 9
+        or value[0].tag_data not in (b"\x00", b"\x01", b"\x02", b"\x03")
+    ):
+        raise ValueError("Saved MSV default requires the four-state native occupancy enumeration.")
+
+
 def qualify_parameter_additions(application, parameter_merge):
     added = [row for row in parameter_merge["changed_parameters"] if row.get("added")]
     if not added:
@@ -78,6 +122,15 @@ def qualify_parameter_additions(application, parameter_merge):
         if version == (67, 65) and (cid, pid) == (910, 518) and format_changed:
             raise ValueError("A saved format change cannot qualify an SA device Boolean.")
         expected = RELEASE_FIELD_TYPES.get(version, {}).get((cid, pid), expected)
+        if version == (67, 65) and (cid, pid) == (598, 3590):
+            # Class 598 declares an application-persistent UnsignedLong.
+            # Preserve its captured value only on the original expansion object.
+            if format_changed or app.reader.scalar(record, 75) != f"598,{instance}":
+                raise ValueError("Expansion setting requires the original typed expansion object.")
+            expected = 2
+        if version == (67, 65) and (cid, pid) == (141, 104):
+            _occupancy_relinquish(app, record, instance, format_changed)
+            expected = 9
         if version in ANALOG_DEFAULT_FORMATS:
             expected = ANALOG_DEFAULT_TYPES.get((cid, pid), expected)
         if (cid, pid) == (251, 978) and app.summary()["format_versions"] == {"acs": 60, "dmcs": 60}:
@@ -112,6 +165,8 @@ def qualify_parameter_additions(application, parameter_merge):
         if raw[-1:] != b"\x2f":
             raise ValueError("Omitted application property has an unclosed value.")
         tags = list(TagList.decode(PDUData(raw[:-1])))
+        if (cid, pid) == (598, 3590) and (len(tags) != 1 or not 1 <= len(tags[0].tag_data) <= 4):
+            raise ValueError("An expansion setting requires one 32-bit Unsigned value.")
         if expected == "polarity":
             if not (
                 len(tags) == 1

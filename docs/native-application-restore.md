@@ -7,10 +7,15 @@ recorded controller route and complete identity. It is a software-qualified
 application transfer profile, not a general logic compiler or whole-controller
 backup.
 
+## Check a backup before using it
+
+[Review the firmware and saved settings](native-firmware-review.md) to check
+a backup offline or compare two captures of the same device.
+
 ## Operator workflow
 
-On M4-CVM03050-0 firmware 10.0.0.2125 (ACS 66 / DMCS 65) and 11.0.2.8
-(ACS 67 / DMCS 65), File 3 can retain the factory Device 1 or a previous
+On M4-CVM03050-0 firmware 10.0.0.2125 and 10.0.2.11 (ACS 66 / DMCS 65)
+and 11.0.2.8 (ACS 67 / DMCS 65), File 3 can retain the factory Device 1 or a previous
 assignment. **Inspect retained restore image** verifies the assigned Device,
 model and both format versions in the original saved settings. A name present
 only in File 3 must match the independently captured station name. A root with

@@ -36,8 +36,12 @@ never supplies a point inventory. Physical SA expansion or ambiguous host maps
 are rejected. Explicit network-only SA value maps are retained and checked for
 unique local owners. Their remote AI references are not local terminal bindings.
 
-Live review/apply is restricted to firmware `10.0.0.2125` with an already active,
-operational **Custom Application** bank. The selector identity, value and indexed
+Live review and apply require an active, operational **Custom Application** bank.
+The original 10.0.0.2125 profile remains available. On the M4-CVM03050-0 the
+editor also recognizes 10.0.2.11 (ACS 66, DMCS 65) and 11.0.2.8 (ACS 67, DMCS 65).
+For the latter, the tool checks a matching capture and both saved format fields
+before editing the active image. A locally reconstructed file cannot substitute
+for that capture. The selector identity, value and indexed
 custom-state label are independently read before review and apply. A factory
 source remains offline-only in this profile. Switching banks can expose an older
 custom application with a different identity; this API never switches banks or

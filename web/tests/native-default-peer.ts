@@ -21,6 +21,7 @@ export async function nativeDefaultPeer(
     | "encoded-analog-input"
     | "point-name"
     | "factory-restore-source"
+    | "factory-restore-source-66"
     | "application-restore" = "real",
   enumStates = false,
 ) {
@@ -42,10 +43,11 @@ from bacpypes3.local.device import DeviceObject
 from bacpypes3.local.networkport import NetworkPortObject
 async def main():
  p=port();app=NativePeer.from_object_list([DeviceObject(objectIdentifier=('device',5136),objectName='Authored controller',vendorIdentifier=5),NetworkPortObject(f'127.0.0.1:{p}',objectIdentifier=('network-port',1),objectName='Owned native default peer')]);app.setup()
- if sys.argv[2]=='factory-restore-source':
+ if sys.argv[2] in ('factory-restore-source','factory-restore-source-66'):
   from tests.test_native_runtime_io import source
-  app.files=source(acs=67,compressed=True,saved_versions=[(4128,67),(4129,65)])
-  app.metadata.update({'model-name':'M4-CVM03050-0','firmware-revision':'11.0.2.8'})
+  acs,fw=(66,'10.0.2.11') if sys.argv[2]=='factory-restore-source-66' else (67,'11.0.2.8')
+  app.files=source(acs=acs,compressed=True,saved_versions=[(4128,acs),(4129,65)])
+  app.metadata.update({'model-name':'M4-CVM03050-0','firmware-revision':fw})
  elif sys.argv[2]=='application-restore':
   from tests.test_native_snapshot_restore import files,consume_historical_storage
   app.files=files(modules=1);retained_files=copy.deepcopy(app.files);consume_historical_storage(app,retained_files)
