@@ -365,3 +365,25 @@ def test_acs68_does_not_accept_text_in_place_of_a_device_identifier():
     )
     with pytest.raises(ValueError, match="original format"):
         qualify_parameter_additions(data, report)
+
+
+@pytest.mark.parametrize("value", [Enumerated(0), Enumerated(1)])
+def test_saved_cv_position_adjust_polarity_requires_original_analog_output(value):
+    extra = [(75, encoded(ObjectIdentifier((1, 101))))]
+    application, report = single_saved_field((66, 65), 251, 84, value, extra=extra)
+    assert qualify_parameter_additions(application, report)["qualified_fields"] == 1
+    for wrong in (Enumerated(2), Boolean(True), Unsigned(1)):
+        with pytest.raises(ValueError, match="actuator polarity"):
+            qualify_parameter_additions(*single_saved_field((66, 65), 251, 84, wrong, extra=extra))
+    for oid in (None, (1, 102), (4, 101)):
+        context = [] if oid is None else [(75, encoded(ObjectIdentifier(oid)))]
+        with pytest.raises(ValueError, match="original analog output"):
+            qualify_parameter_additions(
+                *single_saved_field((66, 65), 251, 84, value, extra=context)
+            )
+    for version in ((66, 66), (67, 65), (68, 65)):
+        with pytest.raises(ValueError, match="Unqualified omitted"):
+            qualify_parameter_additions(*single_saved_field(version, 251, 84, value, extra=extra))
+    report["changed_parameters"].append({"class": 194, "instance": 5136, "property": 4128})
+    with pytest.raises(ValueError, match="original analog output"):
+        qualify_parameter_additions(application, report)

@@ -122,6 +122,16 @@ def qualify_parameter_additions(application, parameter_merge):
         if version == (67, 65) and (cid, pid) == (910, 518) and format_changed:
             raise ValueError("A saved format change cannot qualify an SA device Boolean.")
         expected = RELEASE_FIELD_TYPES.get(version, {}).get((cid, pid), expected)
+        if version == (66, 65) and (cid, pid) == (251, 84):
+            # Position Adjust Output declares enum set 3. A typed property read
+            # confirms the native Normal/Reverse enumeration on this release.
+            identity = record["properties"].get(75, {}).get("scalar")
+            if format_changed or identity != {
+                "datatype": "ObjectIdentifier",
+                "value": f"analog-output,{instance}",
+            }:
+                raise ValueError("Saved actuator polarity requires its original analog output.")
+            expected = "polarity"
         if version == (68, 65) and (cid, pid) == (910, 518):
             # Independent ReadProperty responses identify a class 910 device,
             # its Unsigned SA address and a Boolean flag. A saved slot cannot
