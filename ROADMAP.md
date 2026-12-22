@@ -2740,3 +2740,11 @@ earlier unsuccessful transfer. CCT opened the existing logic but omitted
 the standalone input from Point Assignment. Graphical round-trip support,
 physical power recovery, additional I/O and firmware installation by
 BMS Tool remain separate qualification work.
+
+The [firmware package review](docs/native-firmware-review.md#review-an-upgrade-package-and-proposed-caf)
+now checks paired boot and main images against a retained controller and
+compares a proposed CAF with the recorded object identities and target formats.
+Cross-release comparison reports changes to saved fields. The read-only adapter
+can compare controller backup Files with the package on a separately selected
+route. Remaining work includes authenticating and activating an installation,
+interruption recovery, active image verification and physical restart testing.

@@ -45,6 +45,23 @@ def main():
     mode = firmware.add_mutually_exclusive_group()
     mode.add_argument("--after", type=Path, help="Later backup of the same target")
     mode.add_argument("--image", action="store_true", help="Inspect a File3 image without a backup")
+    upgrade = sub.add_parser(
+        "firmware-compare", help="Audit a firmware upgrade using two local backups"
+    )
+    upgrade.add_argument("before", type=Path)
+    upgrade.add_argument("after", type=Path)
+    upgrade.add_argument("--expected-firmware", required=True)
+    package = sub.add_parser(
+        "firmware-package", help="Identify package metadata without installing it"
+    )
+    package.add_argument("file", type=Path)
+    package.add_argument(
+        "--caf", type=Path, help="Check a proposed reload against the backup and package"
+    )
+    package.add_argument("--expected-sha256", help="Independent package digest")
+    package.add_argument(
+        "--backup", type=Path, help="Compare with a native backup (requires --expected-sha256)"
+    )
     args = parser.parse_args()
     if args.command == "serve":
         import uvicorn
@@ -57,6 +74,28 @@ def main():
 
             threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")).start()
         uvicorn.run(create_app(args.data), host="127.0.0.1", port=args.port, access_log=False)
+    elif args.command == "firmware-package":
+        from .firmware_package import inspect_package
+
+        try:
+            result = inspect_package(
+                args.file, expected_sha256=args.expected_sha256, backup=args.backup, caf=args.caf
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))
+        if args.caf and result["upgrade_review"]["reload_caf"]["review_required"]:
+            raise SystemExit(1)
+    elif args.command == "firmware-compare":
+        from .firmware_transition import review_transition
+
+        try:
+            result = review_transition(args.before, args.after, args.expected_firmware)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))
+        if result["review_required"]:
+            raise SystemExit(1)
     elif args.command == "firmware-review":
         from .native_firmware_review import review_paths
 

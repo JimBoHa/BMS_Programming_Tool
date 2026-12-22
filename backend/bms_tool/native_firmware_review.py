@@ -49,7 +49,7 @@ def _review(raw):
     output, evidence = reconstruct_source(manifest, files, request)
     recorded_source(evidence)
     # A second independent merge must be a no-op, including previously absent fields.
-    _, app, _, replay, _ = merged({**files, 3: output})
+    _, app, parameters, replay, _ = merged({**files, 3: output})
     result = inspect_image(output)
     if replay["changed_parameters"] or sha(app.data) != result["native_sha256"]:
         raise ValueError("Saved application settings did not survive replay.")
@@ -64,16 +64,16 @@ def _review(raw):
         saved_application_parameters=replay["matched_parameters"],
         retained_runtime_slots=len(replay["retained_runtime_parameters"]),
     )
-    return result, evidence, files
+    return result, evidence, files, (app, parameters)
 
 
 def review_archives(raw, after=None):
     """Compare independent captures using existing restore rules, including counters."""
     try:
-        result, first, before_files = _review(raw)
+        result, first, before_files, _ = _review(raw)
         if after is None:
             return result
-        later, second, after_files = _review(after)
+        later, second, after_files, _ = _review(after)
         if any(first[k] != second[k] for k in ("target", "identity", "profile")):
             raise ValueError("Capture route, identity, firmware or source profile differs.")
         start, end = (datetime.fromisoformat(x["captured_at"]) for x in (first, second))
