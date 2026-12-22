@@ -59,3 +59,63 @@ A version number alone cannot establish the active application or recovery
 path. The tool does not grant the older custom-bank workflow to firmware 12.
 Keep the original program and confirm boot, saved values and independent
 readback on suitable hardware before relying on a new release in the field.
+
+## Review an upgrade package and proposed CAF
+
+Use local copies from an approved source. Obtain the SHA-256 independently
+from the original file. Keep the JSON output private because a paired review
+includes the controller name and network route.
+
+```sh
+PYTHONPATH=backend python -m bms_tool firmware-package package.zip
+PYTHONPATH=backend python -m bms_tool firmware-package package.zip \
+  --expected-sha256 "$PACKAGE_SHA256" --backup original.zip --caf reload.caf
+```
+
+The first command inspects the package without installing files. A ReleaseMode
+package describes the engineering environment. A supported single-model Device
+package has a hardware definition and distinct boot and main images. The
+reader checks the model, code number, build, member names and File limits.
+It reports the byte length and SHA-256 of each image. A matching digest detects
+a changed copy. It does not authenticate the publisher or verify signatures.
+
+With a backup, the command replays the saved values, compares the model and
+root class and requires a newer firmware build. The optional CAF check compares
+its controller identity, engineering object references and ACS/DMCS formats
+to the captured program and package. It reports the application database version
+separately. A retained software version string alone can miss a format change.
+Exit code 1 means an object or format needs review. Exit code 2 means the inputs
+are invalid or the target differs. Exit code 0 covers only the checks requested.
+The report cannot establish equivalent logic, preserved tuning or working I/O.
+
+## Audit a completed upgrade
+
+Collect a fresh backup independently after the controller has returned to
+service. Specify the exact expected destination firmware.
+
+```sh
+PYTHONPATH=backend python -m bms_tool firmware-compare original.zip later.zip \
+  --expected-firmware 2.0.0.1
+```
+
+The tool requires the same device, route, vendor, name and model and a later
+independent capture. It compares effective property bytes and saved storage
+locations, including fields that moved into the base image. Encoding changes
+can produce differences even when decoded values are equal. Inspect the
+differences on exit code 1. This comparison does not change same-release
+restore rules or grant transfer permission.
+
+For connected adapter developers, `firmware_readback.verify_backup_images`
+takes the existing NativeApplications service, a local Device package, its
+independent SHA-256, a post-upgrade native backup and a separately selected
+target with a new operation ID. It verifies the active connection and controller
+identity, checks the status and restart timestamp, reads the two read-only
+backup Files, then checks identity and state again. Empty or unsupported backup
+Files, changed state and partial responses cannot establish a match. It never
+enters backup or restore mode. A backup File match cannot establish what is
+running in flash or prove recovery after power loss.
+
+None of these checks writes firmware. Follow the applicable
+[manufacturer upgrade bulletin](https://docs.johnsoncontrols.com/bas/api/khub/documents/LYTnhXkUwHyG_8LAYJPgHg/content)
+for the correct boot and main components and application reload. Verify live
+points, commands, supervisory mappings and equipment behavior independently.
