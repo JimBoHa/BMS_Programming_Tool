@@ -25,6 +25,15 @@ files intact. The factory source is explicitly labeled in the review. An existin
 factory preset needs a separately qualified transfer to an active custom
 application. Local recovery-image inspection does not issue a field restore token.
 
+### Saved floating valve direction
+
+On ACS 66 / DMCS 65, a Position Adjust Output (class 251) can store
+Polarity (property 84) separately from the base application. Restore review
+accepts Normal or Reverse only as an Enumerated value on the matching analog
+output. A changed format or mismatched output identity stops this check.
+Compare the live polarity, paired terminals and stroke time after transfer.
+The requested percentage alone cannot establish physical closure.
+
 For a different program with its own point inventory, use the
 [whole CV application review](native-cv-replacement.md). It compares the replacement
 against a backup and can save an edited native copy independently of field restore.
