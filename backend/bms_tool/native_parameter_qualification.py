@@ -132,6 +132,27 @@ def qualify_parameter_additions(application, parameter_merge):
             }:
                 raise ValueError("Saved actuator polarity requires its original analog output.")
             expected = "polarity"
+        if version == (68, 65) and cid == 241 and pid in (652, 653):
+            # The two output endpoints are independent Real percentages.
+            # Reverse action is valid, so compare each to its domain only.
+            identity = record["properties"].get(75, {}).get("scalar")
+            if (
+                format_changed
+                or identity
+                != {
+                    "datatype": "ObjectIdentifier",
+                    "value": f"analog-output,{instance}",
+                }
+                or any(
+                    row["class"] == cid and row["instance"] == instance and row["property"] == 75
+                    for row in parameter_merge["changed_parameters"]
+                )
+            ):
+                raise ValueError("Saved scaling requires the original analog output and format.")
+            value = app.reader.scalar(record, pid)
+            if type(value) is not float or not 0 <= value <= 100:
+                raise ValueError("Saved output scaling requires a Real percentage from 0 to 100.")
+            expected = 4
         if version == (68, 65) and (cid, pid) == (910, 518):
             # Independent ReadProperty responses identify a class 910 device,
             # its Unsigned SA address and a Boolean flag. A saved slot cannot
