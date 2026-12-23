@@ -35,11 +35,13 @@ The [CV I/O editor](native-runtime-io.md) checks the active application selector
 the source and the specific edit before transfer. A saved Device number that
 differs from the application header keeps that reconstruction local.
 
-For ACS 67 and DMCS 65 the compiler recognizes two additional saved fields.
-It checks the four-state occupancy domain, state order and native Enumerated
-value for the multi-state relinquish default. It checks the expansion object
-identity and Unsigned type for its saved property 3590. This preserves existing
-values and does not assign a new default or change expansion wiring.
+For ACS 67 or 68 with DMCS 65, a backup can store the multi-state occupancy
+relinquish default in saved parameters even when the application omits it.
+The compiler checks the original multi-state object identity, the four-state
+occupancy domain, state order and native Enumerated value before replay.
+This preserves the saved selection. It does not issue an occupancy command.
+The expansion setting on property 3590 remains specific to ACS 67 with
+DMCS 65 and requires the expansion object identity and Unsigned type.
 
 For ACS 68 and DMCS 65, a backup may store the SA device flag in the
 saved parameters even when the original application omits it. BMS Tool

@@ -2732,7 +2732,9 @@ continuity. The [CV I/O workflow](docs/native-runtime-io.md) now covers addition
 active custom applications with exact identity, firmware, format and selector
 checks. The [replacement review](docs/native-cv-replacement.md) remains local.
 A firmware 12.0.2.11 backup also passed local reconstruction and repeat
-replay of the saved SA device Boolean on ACS 68 and DMCS 65. Software tests
+replay of the saved SA device Boolean on ACS 68 and DMCS 65. Offline review
+also supports the saved four-state occupancy relinquish default for this
+format pair, with the same domain and identity checks as ACS 67. Software tests
 cover retained application recovery, changed settings and uncertain outcomes.
 The experimental [direct application path](docs/native-runtime-io.md#direct-applications-on-firmware-12)
 passed a single dry-contact allocation, restart and live readback after an
