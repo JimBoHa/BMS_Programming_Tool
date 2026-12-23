@@ -228,11 +228,14 @@ async def test_capture_and_preview_both_block_an_unqualified_field_before_any_re
     assert not service.storage.receipts()
 
 
+@pytest.mark.parametrize("acs", [67, 68])
 @pytest.mark.parametrize(
     "fault",
     [
         "",
         "wrong-format",
+        "wrong-dmcs",
+        "next-release",
         "format-change",
         "domain",
         "unsigned",
@@ -246,7 +249,7 @@ async def test_capture_and_preview_both_block_an_unqualified_field_before_any_re
         "duplicate-count",
     ],
 )
-def test_saved_occupancy_msv_needs_declared_domain_and_typed_native_value(fault):
+def test_saved_occupancy_msv_needs_declared_domain_and_typed_native_value(acs, fault):
     labels = ["Occupied", "Unoccupied", "Bypass", "Standby"]
     if fault == "labels":
         labels.reverse()
@@ -268,14 +271,17 @@ def test_saved_occupancy_msv_needs_declared_domain_and_typed_native_value(fault)
     if fault == "count":
         props.append((74, encoded(Unsigned(3))))
     value = Unsigned(1) if fault == "unsigned" else Enumerated(4 if fault == "range" else 1)
-    image, report = single_saved_field(
-        (66 if fault == "wrong-format" else 67, 65), 141, 104, value, extra=props
-    )
+    versions = {
+        "wrong-format": (66, 65),
+        "wrong-dmcs": (acs, 66),
+        "next-release": (69, 65),
+    }.get(fault, (acs, 65))
+    image, report = single_saved_field(versions, 141, 104, value, extra=props)
     if fault == "format-change":
         report["changed_parameters"].append({"class": 194, "instance": 5136, "property": 4128})
     if fault == "duplicate-count":
         image, report = single_saved_field(
-            (67, 65),
+            (acs, 65),
             141,
             104,
             Enumerated(1),
@@ -288,6 +294,23 @@ def test_saved_occupancy_msv_needs_declared_domain_and_typed_native_value(fault)
             qualify_parameter_additions(image, report)
     else:
         assert qualify_parameter_additions(image, report)["qualified_fields"] == 1
+
+
+@pytest.mark.parametrize("selection", range(4))
+def test_acs68_occupancy_replays_each_native_selection_with_explicit_count(selection):
+    props = [
+        (75, encoded(ObjectIdentifier((19, 101)))),
+        (931, encoded(Enumerated(345))),
+        (74, encoded(Unsigned(4))),
+        (
+            110,
+            b"".join(
+                encoded(CharacterString(s)) for s in ("Occupied", "UnOccupied", "Bypass", "Standby")
+            ),
+        ),
+    ]
+    image, report = single_saved_field((68, 65), 141, 104, Enumerated(selection), extra=props)
+    assert qualify_parameter_additions(image, report)["qualified_fields"] == 1
 
 
 @pytest.mark.parametrize("fault", ["", "type", "id", "format", "format-change"])

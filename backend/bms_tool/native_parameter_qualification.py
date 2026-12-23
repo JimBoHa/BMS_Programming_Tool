@@ -54,7 +54,7 @@ RELEASE_FIELD_TYPES = {
 def _occupancy_relinquish(app, record, instance, format_changed):
     """Check the native MSV enum definition, independent of saved storage."""
 
-    # ACS 67 class 141 declares 104 as Enum, with its set selected by 931.
+    # ACS 67 and 68 class 141 use Enum for property 104. Property 931 selects its set.
     # It is zero-based in the application even though the BACnet MSV is one-based.
     def tags(pid):
         prop = record["properties"].get(pid)
@@ -162,7 +162,7 @@ def qualify_parameter_additions(application, parameter_merge):
             if format_changed or app.reader.scalar(record, 75) != f"598,{instance}":
                 raise ValueError("Expansion setting requires the original typed expansion object.")
             expected = 2
-        if version == (67, 65) and (cid, pid) == (141, 104):
+        if version in {(67, 65), (68, 65)} and (cid, pid) == (141, 104):
             _occupancy_relinquish(app, record, instance, format_changed)
             expected = 9
         if version in ANALOG_DEFAULT_FORMATS:
