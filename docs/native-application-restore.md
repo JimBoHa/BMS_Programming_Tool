@@ -34,6 +34,15 @@ output. A changed format or mismatched output identity stops this check.
 Compare the live polarity, paired terminals and stroke time after transfer.
 The requested percentage alone cannot establish physical closure.
 
+### Saved proportional output scaling
+
+On ACS 68 / DMCS 65, the analog output class 241 can save its scaling
+endpoints (properties 652 and 653) outside the base application. Backup
+review accepts an omitted endpoint only as a Real percentage from 0 to 100
+on the original analog output and format. Either endpoint can be higher.
+Compare both endpoints and the scaled output with the live command after
+transfer. Confirm actuator travel separately.
+
 For a different program with its own point inventory, use the
 [whole CV application review](native-cv-replacement.md). It compares the replacement
 against a backup and can save an edited native copy independently of field restore.

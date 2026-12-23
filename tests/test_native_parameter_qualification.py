@@ -410,3 +410,42 @@ def test_saved_cv_position_adjust_polarity_requires_original_analog_output(value
     report["changed_parameters"].append({"class": 194, "instance": 5136, "property": 4128})
     with pytest.raises(ValueError, match="original analog output"):
         qualify_parameter_additions(application, report)
+
+
+@pytest.mark.parametrize("pid", [652, 653])
+@pytest.mark.parametrize("value", [0.0, 25.5, 100.0])
+def test_saved_analog_output_scaling_uses_real_percent(pid, value):
+    app, report = single_saved_field(
+        (68, 65), 241, pid, Real(value), extra=[(75, encoded(ObjectIdentifier((1, 101))))]
+    )
+    assert qualify_parameter_additions(app, report)["qualified_fields"] == 1
+
+
+@pytest.mark.parametrize("pid", [652, 653])
+@pytest.mark.parametrize(
+    "versions,identifier,value,changed",
+    [
+        ((67, 65), (1, 101), Real(20), None),
+        ((68, 66), (1, 101), Real(20), None),
+        ((68, 65), (0, 101), Real(20), None),
+        ((68, 65), (1, 102), Real(20), None),
+        ((68, 65), None, Real(20), None),
+        ((68, 65), (1, 101), Unsigned(20), None),
+        ((68, 65), (1, 101), Real(-0.1), None),
+        ((68, 65), (1, 101), Real(101), None),
+        ((68, 65), (1, 101), Real(float("inf")), None),
+        ((68, 65), (1, 101), Real(20), (194, 5136, 4128)),
+        ((68, 65), (1, 101), Real(20), (194, 5136, 4129)),
+        ((68, 65), (1, 101), Real(20), (241, 101, 75)),
+    ],
+)
+def test_analog_output_scaling_requires_original_target_and_valid_percent(
+    pid, versions, identifier, value, changed
+):
+    extra = [(75, encoded(ObjectIdentifier(identifier)))] if identifier else []
+    app, report = single_saved_field(versions, 241, pid, value, extra=extra)
+    if changed:
+        cid, instance, field = changed
+        report["changed_parameters"].append({"class": cid, "instance": instance, "property": field})
+    with pytest.raises(ValueError, match="Unqualified omitted|analog output|Real percentage"):
+        qualify_parameter_additions(app, report)
