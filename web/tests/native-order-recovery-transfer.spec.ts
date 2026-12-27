@@ -65,6 +65,9 @@ const routedOriginal = originalOrderFixture(true);
 routedOriginal(
   "uncertain previous-order commit is loaded and read back without replay",
   async ({ page, originalOrder }) => {
+    // The peer deliberately drops the commit reply. Budget for that timeout
+    // and a separate, complete controller readback on the installed build.
+    routedOriginal.setTimeout(60_000);
     const { peer, seeded } = originalOrder;
     const opened = await openPreviousOrderUI(page, seeded),
       { apply } = await reviewedPrevious(page, opened);
