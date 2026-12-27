@@ -131,3 +131,29 @@ async def test_grouped_priority_loss_does_not_repeat_allocations_or_transfers(
     assert peer.events.count(("state", "start-restore")) == peer.events.count(
         ("state", "end-restore")
     )
+
+
+async def test_application_version_loss_rechecks_only_that_identity_field(native_link, monkeypatch):
+    peer, _, _, native, target = native_link
+    options = details.DeviceDetailsRequest(**target)
+    actual = native.path._read_once
+    missed, calls = [], []
+    version = "application-software-version"
+
+    async def interrupt(session, obj, prop, index):
+        calls.append((str(obj), prop))
+        if prop == version and calls.count((str(obj), prop)) == 1:
+            raise TimeoutError
+        return await actual(session, obj, prop, index)
+
+    monkeypatch.setattr(native.path, "_read_once", interrupt)
+    async with native.path._path(options) as session:
+        PropertyEvidence.pin(session, options.router)
+        with check.scope(session, "apply network inputs", missed):
+            identity = await native.instances._identity(session, options.device)
+        assert check.KEY not in session
+    assert identity[version] == "authored-application"
+    assert [obj for obj, key in calls if key == version] == [options.device] * 2
+    assert sum(key == "object-identifier" for _, key in calls) == 1
+    assert [(r["object"], r["property"]) for r in missed] == [(options.device, version)]
+    assert ("state", "start-restore") not in peer.events
