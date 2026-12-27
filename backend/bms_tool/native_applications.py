@@ -1839,7 +1839,12 @@ class NativeApplications(
                     or inline_operation in (inline_monitor, inline_grouped, grouped_valve)
                 ) and ("fan_history" in intent["compilation"]):
                     result["fan_history_readback"] = await fan_history.confirm(
-                        self, session, intent["compilation"]["fan_history"]
+                        self,
+                        session,
+                        intent["compilation"]["fan_history"],
+                        installed=(intent, files, result["observed_at"])
+                        if inline_operation in (inline_grouped, grouped_valve)
+                        else None,
                     )
                 if (
                     inline_operation is inline_monitor
