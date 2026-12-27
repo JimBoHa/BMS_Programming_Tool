@@ -5,7 +5,7 @@ from .moi_parameters import ParameterApplication
 from .native_inline_monitor import MODELS, single
 from .native_inputs import NativeInputInventory, record_instance
 from .native_io_records import scalar_bytes
-from .native_parallel_reheat import topology
+from .native_parallel_reheat import topology, zone_floating_60
 
 
 def _inputs(source):
@@ -118,17 +118,22 @@ def inspect_inputs(files, *, variable_speed=False, zone_state=False, master_inst
         reasons.append("The saved application has no local binary input named SF-S.")
     elif len(contacts) > 1:
         reasons.append("There are multiple local SF-S inputs.")
-    if versions["acs"] == 60:
-        reasons.append("Format 60 supports input inspection only in this workflow.")
+    legacy = versions["acs"] == 60
+    if legacy and (not zone_state or info["model"] != "FX-PCV1630-0"):
+        reasons.append("Format 60 fan proof requires the FX zone-state floating profile.")
     channel = None
     if not reasons:
         try:
-            points, _ = topology(
-                app,
-                graph,
-                variable_speed=variable_speed,
-                zone_state=zone_state,
-                master_instance=master_instance,
+            points, _ = (
+                zone_floating_60(app, graph)
+                if legacy
+                else topology(
+                    app,
+                    graph,
+                    variable_speed=variable_speed,
+                    zone_state=zone_state,
+                    master_instance=master_instance,
+                )
             )
         except ValueError as exc:
             reasons.append(str(exc))

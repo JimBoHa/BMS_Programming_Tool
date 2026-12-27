@@ -812,9 +812,13 @@ windows. Commissioning still requires independent confirmation of the
 schedule owner and the actual command priorities after each restart.
 The [parallel input inspection](docs/native-inline-monitor.md#inspecting-parallel-fan-inputs-before-a-draft)
 lists recorded input assignments on format 60/60 and 62/62 applications.
-It separates contact presence from a matching release 62 fan path. Format
-60 historical flow results remain local evidence. Physical proof and
-history retention through a transfer need separate verification.
+It separates contact presence from a verified fan path. The
+[FX release 60 floating valve drafts](docs/native-inline-monitor.md#fx-release-60-floating-valve-drafts)
+cover inline and zone-state parallel local copies. Control reviews compare
+the final connections and saved settings in both drawings. Captures with historical
+box test data require a review package containing the three original files.
+Native deployment, power-cycle retention, history recovery and physical
+performance on release 60 remain unverified.
 The [parallel reheat draft](docs/native-inline-monitor.md#reviewing-a-discrete-parallel-fan-box)
 recognizes a discrete fan relay and its independent current input. The local
 comparison verifies that only the proportional valve input changes. Live

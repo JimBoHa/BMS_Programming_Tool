@@ -48,7 +48,9 @@ def main():
         "--prototype", type=Path, help="Read block templates from a matching application."
     )
     blocks.add_argument(
-        "--built-in-blocks", action="store_true", help="Use the built-in release-62 draft library."
+        "--built-in-blocks",
+        action="store_true",
+        help="Use built-in blocks for release 62 or a supported FX release-60 drawing.",
     )
     inline.add_argument("--first-instance", type=int, required=True)
     inline.add_argument("--purpose", choices=("observe", "control"), default="observe")
