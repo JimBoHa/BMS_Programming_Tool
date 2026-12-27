@@ -1666,6 +1666,21 @@ after review requires a new capture and review.
 
 ### Saved tuning and fan cycles
 
+If a fan runs while a grouped installation waits for a saved temporary
+occupancy timer to be restored, the next readback can distinguish that
+cycle from lost totals. This applies only to the two fan counters after
+an acknowledged timer checkpoint. The original application digest, saved
+fan totals and live preflight must still match. Two idle reads must agree.
+The command and proof counts must advance by the same positive even number,
+with positive runtime consistent with the elapsed interval and within five
+seconds of each other per cycle.
+
+The receipt keeps both sets of samples. It reports `matched: false`,
+`saved_matches_review: true` and the deltas under `subsequent_cycles`.
+The original preflight stays strict. A return must carry the later totals
+or newer measurements. Incomplete cycles, regressions and unconfirmed timer
+writes leave the result pending. Readback never rewrites the fan counters.
+
 For a parallel application already running its observed calculation, review
 the current backup before connecting the valve. If the controller saved a
 new PRAC proportional band or integral time, compare the installation and

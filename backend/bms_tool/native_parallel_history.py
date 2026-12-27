@@ -1,6 +1,7 @@
 """Bind the same four idle fan totals to a diagnostic and its retained return image."""
 
 import re
+from datetime import datetime
 
 from . import native_parallel_totals as totals
 from . import native_preflight_reads as preflight
@@ -150,7 +151,7 @@ def validate(proof, target, identity, capture_id, snapshot, *, returning):
         raise ValueError("Fan history is not bound to the selected source and operation.")
 
 
-async def confirm(native, session, proof):
+async def confirm(native, session, proof, *, installed=None):
     """Repeat the measurements at the end of preflight or on the recovered station."""
     recorded = proof["measurement"]
     points = {k: v["object"] for k, v in recorded["points"].items()}
@@ -158,8 +159,120 @@ async def confirm(native, session, proof):
     with preflight.scope(session, preflight.FAN_TOTALS, missed):
         samples = await totals.sample_pair(native, session, recorded["identity"], points)
     if samples != recorded["samples"]:
-        raise ValueError("The live fan totals differ from the reviewed history.")
+        if installed is None:
+            raise ValueError("The live fan totals differ from the reviewed history.")
+        intent, files, observed_at = installed
+        receipt = native.storage.receipt(intent["id"])
+        if receipt["intent"] != intent or not receipt["pending"]:
+            raise ValueError("Select the same pending grouped installation.")
+        verify_saved(files, intent["identity"], proof)
+        change = subsequent_cycles(receipt, proof, samples, observed_at)
+        return {
+            "matched": False,
+            "saved_matches_review": True,
+            "subsequent_cycles": change,
+            "samples": samples,
+            "missed_reads": missed,
+        }
     return {"matched": True, "samples": samples, "missed_reads": missed}
+
+
+def subsequent_cycles(receipt, proof, samples, observed_at):
+    """Acknowledge later activity only after an independently verified timer checkpoint."""
+    intent = receipt["intent"]
+    history = proof["measurement"]
+    expected = history["samples"]
+    initial = receipt.get("result") or {}
+    timer = initial.get("counter_readback") or {}
+    events = receipt["events"]
+    stages = [e["stage"] for e in events]
+    required = [
+        "application-file-acknowledged",
+        "ack-end-restore",
+        "elapsed-checkpoint-intent",
+        "elapsed-checkpoint-ack",
+    ]
+    if (
+        intent["change_kind"] not in ("inline-grouped-observation", "inline-grouped-valve")
+        or intent["compilation"].get("parallel_fan") is not True
+        or intent["compilation"].get("fan_history") != proof
+        or intent.get("fan_history_confirmed") is not True
+        or intent["fan_history_preflight"].get("matched") is not True
+        or intent["fan_history_preflight"].get("samples") != expected
+        or initial.get("status") != "unknown"
+        or initial.get("protocol_accepted") is not True
+        or initial.get("operational") is not True
+        or initial.get("native_sha256") != intent["native_payload_sha256"]
+        or (initial.get("readback") or {}).get("identity") != intent["identity"]
+        or timer.get("status") != "live_matches_application"
+        or timer.get("property") != 33
+        or timer.get("saved_seconds") != 0
+        or not timer.get("live_seconds")
+        or timer["live_seconds"] != timer.get("application_seconds")
+        or any(stages.count(k) != 1 for k in required)
+        or [k for k in stages if k in required] != required
+        or any(e["receipt_id"] != intent["id"] for e in events)
+    ):
+        raise ValueError("The live fan totals differ without an acknowledged elapsed checkpoint.")
+    idx = stages.index("elapsed-checkpoint-intent")
+    checkpoint = events[idx]["detail"]
+    ack = events[idx + 1]
+    if (
+        ack["stage"] != required[-1]
+        or ack["detail"]["invoke_id"] != checkpoint["invoke_id"]
+        or checkpoint["identity"] != intent["identity"]
+        or checkpoint["target"] != intent["target"]
+        or checkpoint["intent_sha256"] != intent["evidence_sha256"]
+        or checkpoint["image"] != "installed"
+        or checkpoint["property"] != 33
+        or checkpoint["counter"]["name"] != "ZN-TOCC"
+        or checkpoint["counter"]["object"] != timer["object"]
+        or checkpoint["counter"]["seconds"] != timer["live_seconds"]
+    ):
+        raise ValueError("The elapsed checkpoint differs from its installed source.")
+    window = (
+        datetime.fromisoformat(observed_at) - datetime.fromisoformat(initial["observed_at"])
+    ).total_seconds()
+    if (
+        not 0 < window <= 86400
+        or not all(
+            isinstance(group, list)
+            and len(group) == 2
+            and group[0] == group[1]
+            and isinstance(group[0], dict)
+            and group[0].keys() == totals.POINTS.keys()
+            for group in (expected, samples)
+        )
+        or any(
+            not isinstance(row, dict)
+            or row.keys() != totals.FIELDS.keys()
+            or any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in row.values())
+            for sample in [*expected, *samples]
+            for row in sample.values()
+        )
+    ):
+        raise ValueError("Require two stable idle fan samples within the checkpoint interval.")
+    change = {
+        key: {field: samples[0][key][field] - expected[0][key][field] for field in totals.FIELDS}
+        for key in totals.POINTS
+    }
+    command, proof_delta = change["fan_command"], change["fan_status"]
+    edges = command["changes"]
+    if (
+        edges <= 0
+        or edges % 2
+        or edges != proof_delta["changes"]
+        or not all(0 < item["seconds"] <= window + 5 for item in change.values())
+        or abs(command["seconds"] - proof_delta["seconds"]) > 5 * (edges // 2)
+    ):
+        raise ValueError("The live fan totals differ beyond complete paired cycles.")
+    return {
+        "cycles": edges // 2,
+        "delta": change,
+        "observed_at": observed_at,
+        "checkpoint_sha256": seal(events[idx]),
+        "history_sha256": proof["evidence_sha256"],
+    }
 
 
 def install(capture, files, measurement, out, compilation):
@@ -290,10 +403,21 @@ def return_image(storage, desired, current, monitor_id, observed, output):
         raise ValueError("The selected fan diagnostic is no longer installed.")
     previous = parent["compilation"]["fan_history"]["measurement"]
     readback = state.get("fan_history_readback") or {}
-    if readback.get("matched") is not True or seal(readback.get("samples")) != seal(
-        previous["samples"]
-    ):
-        raise ValueError("The installed diagnostic has no matching live fan history readback.")
+    if "subsequent_cycles" in readback:
+        counters = readback.get("samples")
+        confirmed = subsequent_cycles(
+            receipt, parent["compilation"]["fan_history"], counters, state["observed_at"]
+        )
+        if (
+            readback.get("matched") is not False
+            or readback.get("saved_matches_review") is not True
+            or readback["subsequent_cycles"] != confirmed
+        ):
+            raise ValueError("The later fan cycle evidence differs from the verified installation.")
+    else:
+        counters = previous["samples"]
+        if readback.get("matched") is not True or seal(readback.get("samples")) != seal(counters):
+            raise ValueError("The installed diagnostic has no matching live fan history readback.")
     checked = checked_history(capture, original_files, observed["samples"], seal(observed))
     if connected:
         activation.verify_counters(current, {"measurement": checked}, restoring=True)
@@ -304,7 +428,7 @@ def return_image(storage, desired, current, monitor_id, observed, output):
     for name, earlier in previous["points"].items():
         later = checked["points"][name]
         if earlier["object"] != later["object"] or any(
-            earlier["live"][k] > later["live"][k] for k in totals.FIELDS
+            counters[-1][name][k] > later["live"][k] for k in totals.FIELDS
         ):
             raise ValueError("The recorded fan history moved backwards after installation.")
     return build(capture, original_files, checked, output)

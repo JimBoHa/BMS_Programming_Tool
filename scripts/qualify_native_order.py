@@ -100,6 +100,7 @@ BACKEND = [
     "native_parallel_cycle_copy",
     "native_parallel_history",
     "native_grouped_fan_history",
+    "native_installed_cycles",
     "native_parallel_valve_history",
     "native_discharge_response",
     "native_valve_response_change",
