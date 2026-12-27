@@ -12,16 +12,17 @@ from .native_inline_sequence_62 import AlternatingPulseInlineCompiler
 from .native_parallel_reheat import _local, zone_floating_60
 from .native_parallel_sequence import ZoneStateSequence
 from .native_parameter_qualification import inspect_added_types
-from .native_snapshot_restore import records
+from .native_reheat_60_pair import verify_pair
+from .native_snapshot_restore import records, value_bytes
 
 
 class _Capture60:
     native_release = 60
 
     def effective_application(self, files):
-        return ParameterApplication(files[3], files[11], files[12], read_box_flow=True).compile(
-            inspection_only=True
-        )
+        source = ParameterApplication(files[3], files[11], files[12], read_box_flow=True)
+        self.saved_parameters = source.parameters
+        return source.compile(inspection_only=True)
 
 
 class Inline60(_Capture60, AlternatingPulseInlineCompiler):
@@ -106,6 +107,13 @@ def draft(files, options, layout):
         )
     ):
         raise ValueError("The release-60 drawing failed preservation checks.")
+    for field in compiler.saved_parameters:
+        key = field["class"] << 22 | field["instance"]
+        pid = field["property"]
+        if value_bytes(compiler.application, prior[key], pid) != value_bytes(
+            after, result[key], pid
+        ):
+            raise ValueError("A retained setting differs from the effective source application.")
     report = {
         "profile": "fx-floating-reheat-60/1",
         "fan_mode": "zone-state" if parallel else "inline",
@@ -114,6 +122,7 @@ def draft(files, options, layout):
         "sampling": "alternating-pulses",
         "inputs_sha256": {str(n): sha(files[n]) for n in (3, 11, 12)},
         "checked_parameter_types": qualification,
+        "retained_parameter_count": len(compiler.saved_parameters),
         "historical_box_flow_results": history,
         "history_restoration_verified": False,
         "output_format": "offline-review-zip" if history else "local-moi",
@@ -122,6 +131,17 @@ def draft(files, options, layout):
         "production_transfer_qualified": False,
         "physical_proof_verified": False,
     }
+    if purpose == "control":
+        other = (Zone60 if parallel else Inline60)(
+            files, _templates(source), options.first_instance
+        )
+        other.body()
+        observed, shadow = other.export(
+            shadow=True, grouped=True, position_additions=True, parent_first=True
+        )
+        if not shadow["shadow"] or shadow["old_wires_replaced"] != 0:
+            raise ValueError("Observation drawing changed a control connection.")
+        report["connection_review"] = verify_pair(observed, candidate, details, parallel=parallel)
     if not history:
         return candidate, report
     # Never export a standalone drawing if it would omit the saved test slots.

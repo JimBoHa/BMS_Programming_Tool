@@ -223,3 +223,35 @@ def test_reject_incomplete_test_archive():
     files[11] += static_row(3668, 8, b"\x82\x00\x08")
     with pytest.raises(ValueError, match="complete pair"):
         draft(files, opts(True), "ordered-activities")
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+def test_local_pair_reopens_final_connections_and_rejects_mismatches(parallel):
+    from bms_tool.moi_identity import sha
+    from bms_tool.native_reheat_60_pair import verify_pair
+
+    files = source(parallel)
+    options = opts(parallel)
+    control, report = draft(files, options, options.layout)
+    options.purpose = "observe"
+    observation, original = draft(files, options, options.layout)
+    graph = report["compilation"]
+    result = report["connection_review"]
+    assert result["local_comparison_only"] is True
+    assert result["observation_sha256"] == sha(observation)
+    assert result["control_sha256"] == sha(control)
+    assert "connection_review" not in original
+    changed = result["connections"]
+    assert len(changed) == (1 if parallel else 2)
+    assert all(e["before"][2:] == e["after"][2:] for e in changed)
+    assert all(e["before"][:2] != e["after"][:2] for e in changed)
+    assert {e["after"][3] for e in changed} == ({7000} if parallel else {7000, 513})
+    with pytest.raises(ValueError):
+        verify_pair(control, control, graph, parallel=parallel)
+    with pytest.raises(ValueError, match="original heat connections"):
+        verify_pair(observation, control, {**graph, "control_edges": []}, parallel=parallel)
+    with pytest.raises(ValueError, match="inventory"):
+        verify_pair(observation, control, graph, parallel=not parallel)
+    wrong, _ = draft(source(parallel, stroke=86), options, options.layout)
+    with pytest.raises(ValueError, match="outside"):
+        verify_pair(wrong, control, graph, parallel=parallel)

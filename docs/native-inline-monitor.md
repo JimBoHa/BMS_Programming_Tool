@@ -1381,6 +1381,13 @@ bms-tool parallel-reheat-draft --application file-3.bin --static file-11.bin \
   --dynamic file-12.bin --zone-state --first-instance 20000 --purpose control
 ```
 
+For a control draft, inspect `connection_review`. It compares a separately
+built observation drawing with the control drawing after both have been
+grouped into activities. It reports the final source and destination ports
+and both file hashes. The parallel drawing changes the valve source only.
+The inline drawing also changes heat enable. The compiler checks saved
+parameter bytes against the effective source before returning either file.
+
 Inspect the output assignments, setpoints and changed connections. To save
 a local copy, repeat the same command with `--review-sha256` and the returned
 digest, plus `--output` and a new file path. Use `.zip` when `output_format`

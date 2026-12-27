@@ -814,7 +814,8 @@ The [parallel input inspection](docs/native-inline-monitor.md#inspecting-paralle
 lists recorded input assignments on format 60/60 and 62/62 applications.
 It separates contact presence from a verified fan path. The
 [FX release 60 floating valve drafts](docs/native-inline-monitor.md#fx-release-60-floating-valve-drafts)
-cover inline and zone-state parallel local copies. Captures with historical
+cover inline and zone-state parallel local copies. Control reviews compare
+the final connections and saved settings in both drawings. Captures with historical
 box test data require a review package containing the three original files.
 Native deployment, power-cycle retention, history recovery and physical
 performance on release 60 remain unverified.
