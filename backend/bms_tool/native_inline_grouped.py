@@ -177,8 +177,9 @@ def local_review(native, options):
 
 def compile_grouped(identity, files, options, trials):
     from .native_combined_observation import combined, plan
+    from .native_reheat_60_pilot import grouped
 
-    if not primitives.supports(identity):
+    if not grouped(identity, files, options) and not primitives.supports(identity):
         raise ValueError("No matching completed-second drawing profile for this controller.")
     parallel = getattr(options, "parallel_fan", False)
     joint = combined(options)

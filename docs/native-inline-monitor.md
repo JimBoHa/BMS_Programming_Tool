@@ -1415,7 +1415,8 @@ parameters, timer durations, fan and discharge signals and recovery image.
 Confirm the connected drawing separately, then verify the restarted
 application, command priorities, physical outputs and final backup.
 
-The command-only and release-60 variants currently support local review.
+The command-only drawings remain local. The [FX floating fan pilot](#fx-floating-fan-pilot)
+supports one release-60 profile with a separate fan contact.
 The standard transfer path still rejects a fan output held by a higher
 priority. Do not clear an existing override to obtain a passing review.
 
@@ -1473,6 +1474,39 @@ The local compiler verifies the drawing structure and retained assignments.
 It does not qualify an installation. Controller restart, physical fan proof,
 valve travel, timer behavior and restoration of test history still need
 separate verification. The release 62 transfer path remains separate.
+
+## FX floating fan pilot
+
+The grouped application API accepts an FX-PCV1630-0 running 6.0.0.0165
+when its retained program has both format versions set to 60, a zone-state
+fan relay on OUT1, independent current proof on IN2, a discharge probe on
+IN1 and a floating valve on OUT2 and OUT3. The controller must match the
+backup by name, model, device instance, vendor, route and firmware. Review
+the original restore image first. An archive with historical airflow test
+results remains inspection-only.
+
+1. Open an observation draft with built-in ordered activities,
+   `sampling=alternating-pulses`, `zone_state=true`, `parallel_fan=true`
+   and `heat_proof=fan-status`. Keep the installed stroke time. Require
+   an idle automatic relay, current proof OFF and no higher output command.
+2. Review fan totals with `include_occupancy=true`. Both samples must
+   match the six saved counters. Use `unchanged_binding_sha256` for the
+   fan history binding. Select `combined_observation=true` and
+   `include_occupancy=true` in the grouped review. Verify available memory,
+   setpoints, supervisory priorities and the local occupancy fallback.
+3. Apply the reviewed calculation. Its original valve wire stays connected.
+   Verify restart, saved parameters, schedule and counter retention.
+   Observe the installed calculation with controller timing, centered
+   registers and airflow indication. Confirm the installed timer durations.
+4. Capture the observed application again. Review the single valve wire
+   against that capture and the matching measurement. The existing contact
+   must prove fan operation before heat can be enabled. Airflow alone cannot
+   permit heat. Check the discharge limit, active command and feedback after
+   restart. Save the final backup separately.
+
+The loopback controller exercises observation installation, activation, readback
+and recovery. Physical valve direction, heat response, field persistence and
+counter retention after a power cycle require separate measurements.
 
 ## Reviewing a parallel fan with a master controller
 

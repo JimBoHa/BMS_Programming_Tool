@@ -94,7 +94,10 @@ async def operating_state(
     native, session, identity, compilation, *, clock_monitor=False, grouped_observation=False
 ):
     device = identity["device"]
+    from .native_reheat_60_pilot import observation
+
     firmware = identity["firmware-revision"]
+    fx_fan = grouped_observation and observation(identity, compilation)
     from .native_inline_window import compact_diagnostic
 
     # The full shadow and valve workflows share this I/O check. Keep them
@@ -116,7 +119,7 @@ async def operating_state(
         and compilation.get("activity_layout", {}).get("record_order") == "parent-first"
     )
     if identity["model-name"] not in MODELS or (
-        firmware != FIRMWARE and not (observed_clock or grouped)
+        firmware != FIRMWARE and not (observed_clock or grouped or fx_fan)
     ):
         raise ValueError("This controller model and firmware have no matching monitor profile.")
     if int(await native.path._read(session, device, "system-status")) != 0:
@@ -315,12 +318,19 @@ async def guard_network_commands(
     native, session, identity, files, root, options=None, *, grouped_observation=False
 ):
     """A program restart can clear a supervisory command even when its fallback matches."""
+    from .native_reheat_60_pilot import identity_matches
+
     window = grouped_observation or getattr(options, "window_probe", "off") != "off"
+    fx_fan = (
+        grouped_observation
+        and identity_matches(identity)
+        and getattr(options, "parallel_fan", False)
+    )
     reissue = getattr(options, "scheduled_reissue_object", None)
     local = getattr(options, "local_unoccupied_module", None)
     if local and (
         not reissue
-        or identity["firmware-revision"] != FIRMWARE
+        or (identity["firmware-revision"] != FIRMWARE and not fx_fan)
         or not (
             grouped_observation
             or getattr(options, "window_probe", "off") in ("airflow-30", "clock-30")
@@ -349,7 +359,9 @@ async def guard_network_commands(
         raise ValueError(
             "Select separate schedule and Auto inputs on a supported clock or parallel program."
         )
-    if reissue and not (second_clock or window and identity["firmware-revision"] == FIRMWARE):
+    if reissue and not (
+        second_clock or fx_fan or window and identity["firmware-revision"] == FIRMWARE
+    ):
         raise ValueError("Scheduled reissue requires the proportional window observation profile.")
     if identity["firmware-revision"] != "6.2.2.6" and not window:
         return

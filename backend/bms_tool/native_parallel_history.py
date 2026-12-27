@@ -122,6 +122,10 @@ def build(capture, files, history, output):
     """Rebuild both images locally. The historical source never changes."""
     binding = seal(history)
     checked = checked_history(capture, files, history["samples"], binding)
+    from .native_reheat_60_pilot import identity_matches
+
+    if identity_matches(capture["identity"]) and not unchanged(checked):
+        raise ValueError("Release 60 requires two unchanged samples of all six counters.")
     original = merged(files)[0]
     recovery = with_history(original, checked)
     changed = recovery if output == original else with_history(output, checked)

@@ -321,6 +321,12 @@ def _archive_copy(source, files, options):
     }
 
 
+def _supported_source(identity, files, options):
+    from .native_reheat_60_pilot import retained
+
+    return retained(identity, files, options) or primitives.supports(identity)
+
+
 def from_captures(native, options):
     source, files = native.storage.load(options.capture_id)
     if (
@@ -350,7 +356,7 @@ def from_captures(native, options):
             "prototype_capture_id": donor["id"],
             "prototype_snapshot_sha256": donor["evidence_sha256"],
         }
-    elif not primitives.supports(identity):
+    elif not _supported_source(identity, files, options):
         raise ValueError(
             "Built-in logic blocks are unavailable for this captured model or firmware."
         )
