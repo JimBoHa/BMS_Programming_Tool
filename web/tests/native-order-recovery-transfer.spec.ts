@@ -62,15 +62,29 @@ async function observeApply(page: Page, apply: Locator) {
 
 const routedOriginal = originalOrderFixture(true);
 
-routedOriginal(
+// Review the recovery first, keeping the normal deadline for each phase.
+// Apply, simulated loss, receipt reload and readback share one test deadline.
+const reviewedRecovery = routedOriginal.extend<{
+  recovery: {
+    opened: Awaited<ReturnType<typeof openPreviousOrderUI>>;
+    apply: Locator;
+  };
+}>({
+  recovery: [
+    async ({ page, originalOrder }, use) => {
+      const opened = await openPreviousOrderUI(page, originalOrder.seeded);
+      const { apply } = await reviewedPrevious(page, opened);
+      await use({ opened, apply });
+    },
+    { timeout: 30000 },
+  ],
+});
+
+reviewedRecovery(
   "uncertain previous-order commit is loaded and read back without replay",
-  async ({ page, originalOrder }) => {
-    // The peer deliberately drops the commit reply. Budget for that timeout
-    // and a separate, complete controller readback on the installed build.
-    routedOriginal.setTimeout(60_000);
+  async ({ page, originalOrder, recovery }) => {
     const { peer, seeded } = originalOrder;
-    const opened = await openPreviousOrderUI(page, seeded),
-      { apply } = await reviewedPrevious(page, opened);
+    const { opened, apply } = recovery;
     await peer.command("mode drop-end");
     const { receipt, count } = await observeApply(page, apply);
     expect(receipt.pending).toBe(true);
