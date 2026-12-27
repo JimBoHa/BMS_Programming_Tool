@@ -91,6 +91,7 @@ def draft(files, options, layout):
     candidate, details = compiler.export(
         shadow=purpose == "observe", grouped=True, position_additions=True, parent_first=True
     )
+    details.update(parallel_fan=parallel, controls_outputs=purpose == "control")
     after = MoiIdentity(candidate)
     prior, result = records(compiler.application), records(after)
     if (
@@ -142,6 +143,10 @@ def draft(files, options, layout):
         if not shadow["shadow"] or shadow["old_wires_replaced"] != 0:
             raise ValueError("Observation drawing changed a control connection.")
         report["connection_review"] = verify_pair(observed, candidate, details, parallel=parallel)
+        shadow.update(parallel_fan=parallel, controls_outputs=False)
+    else:
+        observed, shadow = candidate, details
+    report["observation_readback"] = observation_plan(observed, shadow)
     if not history:
         return candidate, report
     # Never export a standalone drawing if it would omit the saved test slots.
@@ -162,3 +167,27 @@ def draft(files, options, layout):
         if z.namelist() != list(members) or any(z.read(k) != v for k, v in members.items()):
             raise ValueError("The draft package did not preserve its application and test history.")
     return bundle.getvalue(), report
+
+
+def observation_plan(image, graph):
+    """Resolve the observation signals from the exported image, without any field reads."""
+    from .native_inline_grouped_readback import duration_plan, selection
+
+    if (
+        graph["format"] != {"acs": 60, "dmcs": 60}
+        or graph["valve_wiring"]["output_type"] != "floating"
+        or graph["candidate_sha256"] != sha(image)
+        or not graph["shadow"]
+        or graph["controls_outputs"]
+    ):
+        raise ValueError("Expected the reviewed release-60 observation drawing.")
+    signals = selection(image, graph)
+    timers = duration_plan(
+        image, {"compilation": graph, "grouped_request": {"sampling": "alternating-pulses"}}
+    )
+    return {
+        "observation_sha256": sha(image),
+        "signals": signals,
+        "expected_timers": timers,
+        "sampled": False,
+    }

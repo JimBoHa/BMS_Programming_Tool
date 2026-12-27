@@ -1381,6 +1381,12 @@ bms-tool parallel-reheat-draft --application file-3.bin --static file-11.bin \
   --dynamic file-12.bin --zone-state --first-instance 20000 --purpose control
 ```
 
+Both reviews include `observation_readback`. It identifies the 30 airflow
+registers, four expected timers, heat demand, high limit, valve command and
+any fan command and proof signals in the observation drawing. Match its
+hash to that drawing. These addresses describe where to read the calculated
+values during commissioning. The review contains no live samples.
+
 For a control draft, inspect `connection_review`. It compares a separately
 built observation drawing with the control drawing after both have been
 grouped into activities. It reports the final source and destination ports

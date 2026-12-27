@@ -255,3 +255,37 @@ def test_local_pair_reopens_final_connections_and_rejects_mismatches(parallel):
     wrong, _ = draft(source(parallel, stroke=86), options, options.layout)
     with pytest.raises(ValueError, match="outside"):
         verify_pair(wrong, control, graph, parallel=parallel)
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+def test_observation_signal_plan_is_bound_to_the_non_actuating_image(parallel):
+    from bms_tool.moi_identity import sha
+    from bms_tool.native_reheat_60 import observation_plan
+
+    files, options = source(parallel), opts(parallel)
+    connected, proposal = draft(files, options, options.layout)
+    options.purpose = "observe"
+    observed, review = draft(files, options, options.layout)
+    plan = review["observation_readback"]
+    assert plan == proposal["observation_readback"]
+    assert plan["sampled"] is False
+    assert plan["observation_sha256"] == sha(observed) != sha(connected)
+    assert len(set(plan["signals"]["registers"])) == 30
+    graph = review["compilation"]
+    controls = plan["signals"]["control"]
+    assert controls["actual_valve"] == [graph["points"]["valve"], 85]
+    assert controls["limit"] == [graph["new_avs"]["MAX-DA-T"]["object"], 85]
+    assert ("fan_contact" in controls) is parallel
+    if parallel:
+        assert controls["fan_contact"] == [graph["points"]["fan_status"], 85]
+        assert controls["fan_command"] == [graph["points"]["fan_command"], 85]
+    assert plan["expected_timers"]["history"] == {
+        "object": graph["runtime"]["ready"],
+        "seconds": 30,
+    }
+    with pytest.raises(ValueError, match="observation drawing"):
+        observation_plan(connected, graph)
+    with pytest.raises(ValueError, match="observation drawing"):
+        observation_plan(connected, proposal["compilation"])
+    with pytest.raises(ValueError, match="ambiguous grouped signal"):
+        observation_plan(observed, {**graph, "runtime": {**graph["runtime"], "timer": "558,1"}})
