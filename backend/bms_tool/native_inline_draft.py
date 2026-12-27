@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal
 
-from pydantic import StrictBool, model_validator
+from pydantic import Field, StrictBool, model_validator
 
 from . import native_inline_primitives as primitives
 from .file_access import sync_directory
@@ -167,6 +167,12 @@ def _parallel_draft(
 
 
 def reviewed_draft(files, options, purpose, *, prototype=None):
+    if getattr(options, "heat_proof", None) is not None:
+        from .native_heat_proof import reviewed
+
+        if prototype is not None:
+            raise ValueError("The selected interlock uses built-in blocks.")
+        return reviewed(files, options, purpose)
     early = getattr(options, "early_taper", False)
     if not getattr(options, "parallel_fan", False):
         return compile_draft(
@@ -198,6 +204,10 @@ def reviewed_draft(files, options, purpose, *, prototype=None):
 
 
 class RetainedDraft(MonitorReview):
+    heat_proof: Literal["fan-status", "inline-flow"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    zone_state: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     early_taper: StrictBool = False
     low_gain: StrictBool = False
     parallel_fan: StrictBool = False
@@ -217,6 +227,9 @@ class RetainedDraft(MonitorReview):
 
     @model_validator(mode="after")
     def source_fields(self):
+        from .native_heat_proof import validate_selection
+
+        validate_selection(self)
         has_capture = self.prototype_source == "capture"
         if self.check_fan_output and self.parallel_archive_sha256 is None:
             raise ValueError("Checking the effective fan output needs a verified parallel archive.")
@@ -402,6 +415,10 @@ def local_draft(options):
     release_60 = MoiIdentity(files[3]).summary()["format_versions"] == {"acs": 60, "dmcs": 60}
 
     def compile_layout(layout):
+        if getattr(options, "heat_proof", None) is not None:
+            from .native_heat_proof import local_review
+
+            return local_review(files, options, layout, prototype)
         if release_60:
             from .native_reheat_60 import draft
 
@@ -440,6 +457,7 @@ def local_draft(options):
     if options.output is not None:
         if (
             not release_60
+            and getattr(options, "heat_proof", None) is None
             and options.layout is None
             and options.review_sha256 != fingerprint
             and selected(options) == STANDARD

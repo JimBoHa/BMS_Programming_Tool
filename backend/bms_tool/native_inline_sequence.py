@@ -915,7 +915,10 @@ class InlineSequenceCompiler:
         lock = self.select("Inline valid lockout value or zero", lock_ok, lock)
         high_ok = self.block("reliable", "Inline discharge setting reliable", (513, high))
         high = self.select("Inline valid ceiling or zero", high_ok, high)
-        above = q("ge", "Inline mean at lockout setting", mean, lock)
+        if getattr(self, "heat_proof", None) == "inline-flow":
+            above = q("gt", "Inline mean above lockout setting", mean, lock)
+        else:
+            above = q("ge", "Inline mean at lockout setting", mean, lock)
         positive = q(
             "and",
             "Inline valid lockout setting",

@@ -34,6 +34,10 @@ EXTRA_PREFLIGHT_SECONDS = 10 * 60
 
 
 class GroupedReview(monitor.MonitorReview):
+    heat_proof: Literal["fan-status", "inline-flow"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    zone_state: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     slow_routed_transfer: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     include_occupancy: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     early_taper: StrictBool = False
@@ -61,6 +65,15 @@ class GroupedReview(monitor.MonitorReview):
         from .native_combined_observation import validate
 
         validate(self)
+        from .native_heat_proof import validate_selection
+
+        validate_selection(self)
+        if self.heat_proof and not self.combined_observation:
+            raise ValueError("An explicit heat proof requires combined observation.")
+        if self.zone_state and not (self.include_occupancy and self.fan_history_binding_sha256):
+            raise ValueError(
+                "Measure fan and occupancy history on the selected zone-state program."
+            )
         return self
 
 
@@ -151,6 +164,8 @@ def local_review(native, options):
         early_taper=options.early_taper,
         low_gain=options.low_gain,
         parallel_fan=options.parallel_fan,
+        heat_proof=options.heat_proof,
+        zone_state=options.zone_state,
         purpose="observe",
         sampling=options.sampling,
         layout="ordered-activities",
@@ -176,15 +191,22 @@ def compile_grouped(identity, files, options, trials):
     graph = report["compilation"]
     if response_for(graph) != selected(options):
         raise ValueError("The discharge response differs from the reviewed observation.")
+    from .native_heat_proof import zone_floating
+
+    if graph.get("heat_proof") != getattr(options, "heat_proof", None) or graph.get(
+        "zone_state", False
+    ) is not getattr(options, "zone_state", False):
+        raise ValueError("The proof or zone profile differs from the review.")
     original, expanded = MoiIdentity(files[3]), MoiIdentity(payload)
     activity = graph["activity_layout"]
     points = graph["added_objects"]
     count = len(points)
     if parallel:
         converters = graph.get("fan_converters", [])
+        expected_count = 2 if graph.get("heat_proof") == "fan-status" else 6
         if (
-            len(converters) != 6
-            or len(set(converters)) != 6
+            len(converters) != expected_count
+            or len(set(converters)) != expected_count
             or not set(converters).issubset(points)
             or not {"fan_status", "fan_command"}.issubset(graph["points"])
         ):
@@ -194,7 +216,7 @@ def compile_grouped(identity, files, options, trials):
         graph["shadow"] is not True
         or graph["old_wires_replaced"] != 0
         or graph["verified_native_structure"] is not True
-        or graph["valve_wiring"]["output_type"] != "analog"
+        or (graph["valve_wiring"]["output_type"] != "analog" and not zone_floating(graph))
         or graph["device"] != int(ObjectIdentifier(identity["device"])[1])
         or activity["record_order"] != "parent-first"
         or activity["flattened_schedule_verified"] is not True
@@ -225,6 +247,11 @@ def compile_grouped(identity, files, options, trials):
         **graph,
         **({"parallel_fan": True} if parallel else {}),
         "profile": PROFILE,
+        **(
+            {"floating_valve": graph["valve_wiring"]["floating_valve"]}
+            if zone_floating(graph)
+            else {}
+        ),
         "original_record_count": len(original.records),
         "expanded_increase": len(expanded.data) - len(original.data),
         "root": graph["root_ref"],

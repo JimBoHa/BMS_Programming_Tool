@@ -129,7 +129,28 @@ def selection(image, graph):
         "actual_valve": [graph["points"]["valve"], 85],
     }
     physical = {graph["points"]["valve"]}
-    if graph.get("parallel_fan") or "fan_converters" in graph:
+    mode = graph.get("heat_proof")
+    if mode in ("fan-status", "fan-command"):
+        status = mode == "fan-status"
+        source = "fan_status" if status else "fan_command"
+        addr = graph["points"][source]
+        label = "Fan current present" if status else "Fan output on"
+        matches = inventory.get((560, label), [])
+        converters = graph.get("fan_converters", [])
+        if (
+            graph["parallel_fan"] is not True
+            or len(converters) != 2
+            or len(set(converters)) != 2
+            or not added.issuperset(converters)
+            or len(matches) != 1
+            or matches[0] not in converters
+            or ("fan_status" in graph["points"]) != status
+        ):
+            raise ValueError("The observation does not match the selected proof signal.")
+        physical.add(addr)
+        control["fan_contact" if status else "fan_command"] = [addr, 85]
+        control["fan_proven" if status else "fan_requested"] = [matches[0], 85]
+    elif graph.get("parallel_fan") or "fan_converters" in graph:
         converters = graph.get("fan_converters", [])
         if (
             graph.get("parallel_fan") is not True
@@ -165,6 +186,7 @@ def selection(image, graph):
     ):
         raise ValueError("Grouped signals must be distinct and preserve the actual valve.")
     return {
+        **({"heat_proof": mode} if mode is not None else {}),
         "window": window,
         "registers": samples,
         "control": control,
@@ -270,6 +292,21 @@ def same_countdown(row, *, connected):
     )
 
 
+def selected_proof(row, mode):
+    if mode == "inline-flow":
+        return row["ready"] and row["mean"] > row["threshold"] > 0
+    actual, converted = fan_pair(mode)
+    return row["ready"] and row[actual] and row[converted]
+
+
+def fan_pair(mode):
+    if mode == "fan-command":
+        return "fan_command", "fan_requested"
+    if mode == "fan-status":
+        return "fan_contact", "fan_proven"
+    raise ValueError("Unknown fan proof selection.")
+
+
 def fan_permits(row):
     """A stopped fan can use measured primary air. A requested fan needs current."""
     active = row["fan_command"]
@@ -322,6 +359,7 @@ def compare_control(
     routed=False,
     response=STANDARD,
     expected_settings=None,
+    heat_proof=None,
 ):
     """Check each stable controller observation against instantaneous protection limits."""
     lockout, limit = 30.0, 125.0
@@ -345,9 +383,16 @@ def compare_control(
         raise ValueError("Too many guarded-output readings.")
     gaps = reads.gaps(rows, missed, 160)
     fan = {"fan_command", "fan_contact", "fan_requested", "fan_proven"}
+    if heat_proof is not None:
+        expected = set() if heat_proof == "inline-flow" else set(fan_pair(heat_proof))
+        if fan.intersection(selectors) != expected:
+            raise ValueError(
+                "The physical and converted signals must match the selected interlock."
+            )
+        fan = expected
     if fan.intersection(selectors) and not fan.issubset(selectors):
         raise ValueError("A parallel fan comparison requires both fan points and both conversions.")
-    parallel = fan.issubset(selectors)
+    parallel = bool(fan) and fan.issubset(selectors)
     feedback = {"proven_running": 0, "disagreement": 0, "idle": 0}
     for index, row in enumerate(rows):
         if set(row) != set(selectors) | {"requested", "received"}:
@@ -396,7 +441,17 @@ def compare_control(
             waiting_since = None
             continue
         stable += 1
-        if parallel and connected:
+        if parallel and heat_proof:
+            actual, converted = fan_pair(heat_proof)
+            if row[actual] != row[converted]:
+                errors["fan_conversion"] += 1
+                feedback["disagreement"] += 1
+            elif row[actual]:
+                key = "command_on" if heat_proof == "fan-command" else "proven_running"
+                feedback[key] = feedback.get(key, 0) + 1
+            else:
+                feedback["idle"] += 1
+        elif parallel and connected:
             fan_sample(row, feedback, errors)
         valve = row["proposed_valve"]
         mean = row["mean"]
@@ -411,7 +466,9 @@ def compare_control(
         if not (0 <= valve <= 100 and 0 <= row["actual_valve"] <= 100):
             errors["output_range"] += 1
         flow_ok = (
-            fan_permits(row)
+            selected_proof(row, heat_proof)
+            if heat_proof
+            else fan_permits(row)
             if parallel and connected
             else row["ready"] and mean >= row["threshold"]
         )
@@ -462,6 +519,8 @@ def compare_control(
 
 def assessment(graph, compare_rows=compare_control):
     response = response_for(graph)
+    if graph.get("heat_proof") is not None:
+        compare_rows = partial(compare_rows, heat_proof=graph["heat_proof"])
     return compare_rows if response == STANDARD else partial(compare_rows, response=response)
 
 

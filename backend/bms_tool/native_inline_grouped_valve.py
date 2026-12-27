@@ -283,19 +283,19 @@ def connect(
         from .native_parallel_connection import drawing_changes as parallel_change
 
         if measured_pair is not None:
-            from .native_parallel_cycle_copy import carry
+            from .native_parallel_history import with_history
 
             unadjusted, binding = measured_pair
             if (
                 sha(unadjusted) != binding["unadjusted_sha256"]
                 or sha(observation) != binding["result_sha256"]
-                or carry(unadjusted, binding["measurement"]["points"]) != observation
+                or with_history(unadjusted, binding["measurement"]) != observation
             ):
                 raise ValueError("The fan observation does not reproduce its measured history.")
             changed, extra, replacements = parallel_change(
                 MoiIdentity(unadjusted), expected, graph, parallel_proof
             )
-            expected = MoiIdentity(carry(control, binding["measurement"]["points"]))
+            expected = MoiIdentity(with_history(control, binding["measurement"]))
             left, right = restore.records(old), restore.records(expected)
             if (
                 list(left) != list(right)
@@ -452,6 +452,8 @@ def compile_valve(native, options, identity, files, *, history=None):
             early_taper=options.early_taper,
             low_gain=options.low_gain,
             parallel_fan=options.parallel_fan,
+            heat_proof=req.get("heat_proof"),
+            zone_state=req.get("zone_state", False),
             purpose="control",
             sampling=req.get("sampling", "completed-second"),
             layout="ordered-activities",
@@ -463,7 +465,9 @@ def compile_valve(native, options, identity, files, *, history=None):
     if response_for(base) != response_for(graph):
         raise ValueError("The observed and connected discharge responses differ.")
     if (
-        report["identity"] != identity
+        base.get("heat_proof") != graph.get("heat_proof")
+        or base.get("zone_state") != graph.get("zone_state")
+        or report["identity"] != identity
         or req["capture_id"] != source["review_capture_id"]
         or any(
             base[k] != graph[k]
@@ -499,6 +503,7 @@ def compile_valve(native, options, identity, files, *, history=None):
         raise ValueError("Activation must preserve identifiers and add only the reviewed ports.")
     return payload, {
         **summary,
+        **({k: graph[k] for k in ("heat_proof", "zone_state")} if graph.get("heat_proof") else {}),
         **response_for(graph).fields(),
         **(
             {

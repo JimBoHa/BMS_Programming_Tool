@@ -304,7 +304,15 @@ async def check_receipt(
                 if getattr(tick, "connected_valve", False):
                     current["actual_valve"] = current["proposed_valve"]
                 lookups = keys["control"]
-                if "fan_command" in lookups:
+                if intent["compilation"].get("heat_proof") == "fan-status":
+                    # With flow and a call for heat but no current, the independent
+                    # peer must report no permission and a closed valve.
+                    current.update(
+                        fan_contact=False, fan_proven=False, permit=False, proposed_valve=0.0
+                    )
+                    if getattr(tick, "connected_valve", False):
+                        current["actual_valve"] = 0.0
+                elif "fan_command" in lookups:
                     current.update(
                         fan_command=False, fan_contact=False, fan_requested=False, fan_proven=False
                     )

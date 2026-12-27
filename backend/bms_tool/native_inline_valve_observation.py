@@ -109,7 +109,12 @@ def reviewed(native, options):
     return record, source, ordered
 
 
-def _air_lockout_reason(row):
+def _air_lockout_reason(row, heat_proof=None):
+    if heat_proof in ("fan-command", "fan-status"):
+        actual, converted = readback.fan_pair(heat_proof)
+        if row[actual] != row[converted]:
+            return "fan_conversion_mismatch"
+        return "fan_command_off" if heat_proof == "fan-command" else "fan_current_missing"
     """Classify an isolated, settled shutdown without inferring physical air delivery."""
     if "fan_command" in row:
         if row["fan_command"] != row["fan_requested"] or row["fan_contact"] != row["fan_proven"]:
@@ -119,13 +124,14 @@ def _air_lockout_reason(row):
     return "primary_flow_below_threshold"
 
 
-def permission_evidence(rows, settled, pending):
+def permission_evidence(rows, settled, pending, heat_proof=None):
     """Count isolated lockouts only with the original enable still on."""
     evidence = {
         "heating_disabled": 0,
         "flow_lockout": 0,
         "air_lockout_indices": {
             "primary_flow_below_threshold": [],
+            **({"fan_command_off": []} if heat_proof == "fan-command" else {}),
             "fan_current_missing": [],
             "fan_current_unexpected": [],
             "fan_conversion_mismatch": [],
@@ -137,10 +143,21 @@ def permission_evidence(rows, settled, pending):
     for i in sorted(settled + pending):
         row = rows[i]
         enabled, flow, temp = row["heat_enable"], row["flow_proof"], row["temperature_proof"]
-        coil_air = readback.fan_permits(row) if "fan_command" in row else flow
+        coil_air = (
+            readback.selected_proof(row, heat_proof)
+            if heat_proof
+            else readback.fan_permits(row)
+            if "fan_command" in row
+            else flow
+        )
+        measured = (
+            readback.selected_proof(row, heat_proof)
+            if heat_proof == "inline-flow"
+            else row["ready"] and row["mean"] >= row["threshold"]
+        )
         if (
             row["permit"] != (enabled and coil_air and temp)
-            or flow != (row["ready"] and row["mean"] >= row["threshold"])
+            or flow != measured
             or (temp and row["duct"] >= row["limit"])
         ):
             evidence["inconsistent_reads"].append(i)
@@ -156,7 +173,7 @@ def permission_evidence(rows, settled, pending):
             evidence["combined_lockout"] += 1
         elif not coil_air:
             evidence["flow_lockout"] += 1
-            evidence["air_lockout_indices"][_air_lockout_reason(row)].append(i)
+            evidence["air_lockout_indices"][_air_lockout_reason(row, heat_proof)].append(i)
         elif not temp and row["duct"] >= row["limit"]:
             evidence["temperature_lockout"] += 1
     return evidence
@@ -190,7 +207,7 @@ def discharge_observation(rows):
     }
 
 
-def compare(rows, selectors, missed, *, response=STANDARD, expected_settings=None):
+def compare(rows, selectors, missed, *, response=STANDARD, expected_settings=None, heat_proof=None):
     """Separate loop demand, limiter output and the output object's present value."""
     permissions = PERMISSIONS.intersection(selectors)
     if permissions and permissions != PERMISSIONS:
@@ -202,6 +219,7 @@ def compare(rows, selectors, missed, *, response=STANDARD, expected_settings=Non
         connected=True,
         response=response,
         expected_settings=expected_settings,
+        heat_proof=heat_proof,
     )
     gaps = reads.gaps(rows, missed, 160)
     settled = []
@@ -232,7 +250,7 @@ def compare(rows, selectors, missed, *, response=STANDARD, expected_settings=Non
         settled.append(index)
         if abs(row["actual_valve"] - desired) > 0.1:
             wrong.append(index)
-    checks = permission_evidence(rows, settled, pending) if permissions else None
+    checks = permission_evidence(rows, settled, pending, heat_proof) if permissions else None
     status = protection["status"]
     if wrong or (checks and checks["inconsistent_reads"]):
         status = "mismatch"

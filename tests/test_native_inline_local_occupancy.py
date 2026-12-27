@@ -241,3 +241,34 @@ async def test_local_fallback_routed_diagnostic(native_link, monkeypatch, change
             and after["present_value"] == 4
             and after["effective"] == "Unoccupied"
         )
+
+
+@pytest.mark.parametrize("case", ["valid", "command", "default", "label", "quality"])
+async def test_separate_override_must_be_uncommanded_and_inactive(case):
+    points, attrs, native, _, _ = peer()
+    selected = binding(drawing(), ROOT, SCHEDULE, MOD)
+    selected["override_input"] = MODE
+    points[MODE] = {
+        "object-name": "OCC-OVERRIDE",
+        "state-text": ["Occupied", "UnOccupied", "Bypass", "Standby", "Not Set"],
+        "reliability": 0,
+        "out-of-service": False,
+        "present-value": 5,
+        "priority-array": array(None),
+        "relinquish-default": 5,
+    }
+    if case == "command":
+        points[MODE]["priority-array"] = array(2)
+    if case == "default":
+        points[MODE]["relinquish-default"] = 1
+    if case == "label":
+        points[MODE]["state-text"][4] = "Standby"
+    if case == "quality":
+        points[MODE]["reliability"] = 1
+    if case == "valid":
+        assert (await confirm(native, None, selected, points[SCHEDULE]["priority-array"]))[
+            "status"
+        ] == "present"
+    else:
+        with pytest.raises(ValueError, match="separate occupancy"):
+            await confirm(native, None, selected, points[SCHEDULE]["priority-array"])

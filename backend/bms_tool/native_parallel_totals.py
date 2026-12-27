@@ -43,7 +43,15 @@ def retained(files, identity, *, include_occupancy=False):
         raise ValueError("Select the exact release-62 fan controller used for this backup.")
     root = single((r for r in app.records if r["class_id"] == 575), "Expected one root.")
     graph = app.reader.diagram(app.reader.scalar(root, 32527), retained_activity_refs=True)
-    physical, _ = topology(app, graph)
+    # The same history survives a change to the heat wire. Identify the
+    # existing relay chain independently for the captured and installed images.
+    zones = [b for b in graph["blocks"] if b["class_id"] == 536 and b.get("name") == "FAN OUTPUT"]
+    if zones:
+        from .native_parallel_reheat import zone_coil
+
+        physical, _ = zone_coil(app, graph, release=62, heat_proof="fan-status")
+    else:
+        physical, _ = topology(app, graph)
     counters = current_guard(files)[1]
     points, saved = {}, {}
     if include_occupancy:
@@ -282,6 +290,10 @@ async def review(native, options):
             "observed_at": utc(),
             "missed_reads": missed,
         }
+        if result["status"] == "matched" and options.include_occupancy:
+            result["unchanged_binding_sha256"] = seal(
+                {k: v for k, v in result.items() if k not in ("observed_at", "missed_reads")}
+            )
         if result["status"] == "live_ahead":
             # Time and individual read retries can differ on a second live observation.
             result["copy_binding_sha256"] = seal(

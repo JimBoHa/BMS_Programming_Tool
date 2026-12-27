@@ -74,6 +74,13 @@ async def test_two_transfers_with_controller_specific_measurements(
     await combined_trial(native_link, monkeypatch, parallel)
 
 
+@pytest.mark.parametrize(("parallel", "selection"), [(True, "fan-status"), (False, "inline-flow")])
+async def test_explicit_interlock_observation_connection_and_return(
+    native_link, monkeypatch, parallel, selection
+):
+    await combined_trial(native_link, monkeypatch, parallel, selection=selection)
+
+
 async def combined_trial(
     native_link,
     monkeypatch,
@@ -83,6 +90,7 @@ async def combined_trial(
     slow=False,
     deliver=False,
     progress=False,
+    selection=None,
 ):
     peer, _, _, native, target = native_link
     if parallel:
@@ -103,6 +111,7 @@ async def combined_trial(
         sampling="alternating-pulses",
         first_instance=tools.FIRST,
         parallel_fan=parallel,
+        heat_proof=selection,
         low_gain=True,
     )
 
@@ -120,6 +129,8 @@ async def combined_trial(
         )
 
     image, report = draft("observe")
+    if selection:
+        assert report["compilation"]["heat_proof"] == selection
     peer.decode_image(image)
     if parallel:
         peer.expected_fan_identifiers = set(report["compilation"]["added_objects"])
@@ -263,6 +274,8 @@ async def combined_trial(
                 valve.reconstruct(native, {**end["intent"], "block_readback_confirmed": False})
         assert end["result"]["status"] == "verified" and not end["pending"], end["result"]
         assert peer.files[3] == control == valve.reconstruct(native, end["intent"])
+        if selection:
+            assert end["intent"]["compilation"]["heat_proof"] == selection
 
     await check_receipt(
         peer,
