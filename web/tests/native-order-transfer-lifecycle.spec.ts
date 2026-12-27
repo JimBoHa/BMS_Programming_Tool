@@ -212,29 +212,57 @@ test("active restore locks its workspace and keeps exact late receipt after page
   }
 });
 
-test("lost commit acknowledgment remains uncertain until explicit readback, without replay", async ({
-  page,
-}) => {
-  const peer = await nativeDefaultPeer("drop-end", "execution-order");
-  try {
-    const { transfer } = await open(page, peer.direct, false);
-    await (await reviewed(transfer)).apply.click();
+const lostCommit = test.extend<{
+  pendingTransfer: {
+    peer: Awaited<ReturnType<typeof nativeDefaultPeer>>;
+    transfer: Locator;
+    apply: Locator;
+  };
+}>({
+  pendingTransfer: [
+    async ({ page }, use) => {
+      const peer = await nativeDefaultPeer("drop-end", "execution-order");
+      try {
+        const { transfer } = await open(page, peer.direct, false);
+        const { apply } = await reviewed(transfer);
+        await use({ peer, transfer, apply });
+      } finally {
+        peer.close();
+      }
+    },
+    { timeout: 30000 },
+  ],
+});
+
+lostCommit(
+  "lost commit acknowledgment remains uncertain until explicit readback, without replay",
+  async ({ page, pendingTransfer }) => {
+    const { peer, transfer, apply } = pendingTransfer;
+    const applied = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/execution-order/transfer/apply") &&
+        response.request().method() === "POST",
+    );
+    await apply.click();
+    expect((await applied).ok()).toBe(true);
     const result = transfer.getByRole("region", {
       name: "Execution-order transfer result",
       exact: true,
     });
-    await expect(result).toContainText("Execution-order outcome uncertain", {
-      timeout: 20000,
-    });
+    await expect(result).toContainText("Execution-order outcome uncertain");
     await peer.command("mode normal");
+    const readback = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/native-application/readback") &&
+        response.request().method() === "POST",
+    );
     await transfer
       .getByRole("button", { name: "Read back execution order", exact: true })
       .click();
+    expect((await readback).ok()).toBe(true);
     await expect(result).toContainText(
       "Execution order verified in the complete native readback.",
     );
     expect(restores((await peer.command("stats")).events)).toHaveLength(1);
-  } finally {
-    peer.close();
-  }
-});
+  },
+);
