@@ -91,9 +91,18 @@ routedOriginal(
       })
       .click();
     await expect(result).toContainText("Execution-order outcome uncertain");
+    // The uncertain result is already visible. Wait for this receipt's
+    // controller readback before checking the newly rendered evidence.
+    const readback = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(nativeBase + "/readback") &&
+        response.request().method() === "POST" &&
+        response.request().postDataJSON().receipt_id === receipt.intent.id,
+    );
     await opened.transfer
       .getByRole("button", { name: "Read back execution order", exact: true })
       .click();
+    expect((await readback).ok()).toBe(true);
     await expect(result).toContainText(
       "Execution order verified in the complete native readback.",
     );
