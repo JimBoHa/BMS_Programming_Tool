@@ -59,6 +59,11 @@ def qualify_parameter_additions(application, parameter_merge):
             "Historical box flow test results are available in this capture. "
             "Their preservation during a field transfer has not been verified."
         )
+    return inspect_added_types(application, parameter_merge)
+
+
+def inspect_added_types(application, parameter_merge):
+    """Check native field types independently of any transfer or history decision."""
     added = [row for row in parameter_merge["changed_parameters"] if row.get("added")]
     if not added:
         return {"profile": PROFILE, "qualified_fields": 0, "model_inventory_used": False}
@@ -142,6 +147,18 @@ def qualify_parameter_additions(application, parameter_merge):
             if type(value) is not int or value not in range(4):
                 raise ValueError("Saved Default Occupancy is outside its four-state enumeration.")
             expected = 9  # BACnet application Enumerated
+        if version == (60, 60) and (cid, pid) == (612, 30033):
+            # Saved Test Status is an Enumerated on this version of the box test
+            # object. Only recognize it alongside the two matching historical
+            # fields for local inspection. A transfer still rejects that history.
+            history = parameter_merge.get("box_flow_results", [])
+            if (
+                {r["property"] for r in history if r["class"] == cid and r["instance"] == instance}
+                == {3668, 3669}
+                and app.reader.scalar(record, 75) == f"612,{instance}"
+                and app.reader.scalar(record, pid) in (2, 3)
+            ):
+                expected = 9
         if expected is None and pid in (15, 33):
             declared = app.reader.scalar(record, 75)
             if isinstance(declared, str) and int(ObjectIdentifier(declared)[0]) in (3, 4, 5):

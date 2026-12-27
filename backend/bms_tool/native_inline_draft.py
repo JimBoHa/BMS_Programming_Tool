@@ -399,7 +399,13 @@ def local_draft(options):
     files = _local_files(options)
     prototype = _bounded(options.prototype, MAX_SOURCE) if options.prototype else None
 
+    release_60 = MoiIdentity(files[3]).summary()["format_versions"] == {"acs": 60, "dmcs": 60}
+
     def compile_layout(layout):
+        if release_60:
+            from .native_reheat_60 import draft
+
+            return draft(files, options, layout)
         early = getattr(options, "early_taper", False)
         if getattr(options, "command", None) == "parallel-reheat-draft":
             if prototype is not None or layout != "ordered-activities":
@@ -433,7 +439,8 @@ def local_draft(options):
     fingerprint = seal(review)
     if options.output is not None:
         if (
-            options.layout is None
+            not release_60
+            and options.layout is None
             and options.review_sha256 != fingerprint
             and selected(options) == STANDARD
         ):

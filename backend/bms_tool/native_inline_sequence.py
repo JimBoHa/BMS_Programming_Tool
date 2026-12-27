@@ -119,16 +119,20 @@ class InlineSequenceCompiler:
     response = STANDARD
     separate_root_layout = False  # Historic receipt images retain their exact encoding.
     allow_floating = False
+    native_release = 62
     output_names = frozenset({"HTG-O", "DPR-O"})
 
     def physical_sources(self):
         return sources(self.application, self.g, allow_floating=self.allow_floating)
 
+    def effective_application(self, files):
+        return ParameterApplication(files[3], files[11], files[12]).compile()
+
     def __init__(self, files, donor, first, *, phase_sampling=False):
         self.phase_sampling = phase_sampling
         self.first_instance = first
         self.original = files
-        effective, self.merge = ParameterApplication(files[3], files[11], files[12]).compile()
+        effective, self.merge = self.effective_application(files)
         self.application, self.children = parts(effective)
         self.reader = self.application.reader
         self.read = self.reader.scalar
@@ -143,7 +147,8 @@ class InlineSequenceCompiler:
             "Timer donor uses a different native format",
         )
         required(
-            self.application.summary()["format_versions"] in ({"acs": 62, "dmcs": 62},),
+            self.application.summary()["format_versions"]
+            == {"acs": self.native_release, "dmcs": self.native_release},
             "Unqualified application format",
         )
         required(

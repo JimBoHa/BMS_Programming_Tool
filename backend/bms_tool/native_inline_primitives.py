@@ -33,6 +33,10 @@ def catalogue(image):
         or source.summary()["model"] not in MODELS
     ):
         raise ValueError("The built-in logic blocks require a supported release-62 application.")
+    return _templates(source)
+
+
+def _templates(source):
     # The compiler compares the two archive envelopes. Only the device header
     # comes from the selected archive; this temporary catalogue is never exported.
     rows = [source.data[source.root["offset"] : source.root["end_offset"]]]

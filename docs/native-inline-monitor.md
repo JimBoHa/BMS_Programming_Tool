@@ -1339,7 +1339,8 @@ application. They do not identify a firmware revision.
   Check its state labels and polarity against the actual circuit. A null
   polarity means no explicit value was saved. A relay command or an
   operator display of fan demand cannot prove motor operation.
-- For format 60/60, this command reports the terminal inventory only.
+- For format 60/60, this command checks the FX floating zone-state fan path
+  when selected, and otherwise reports the terminal inventory.
   It also shows supported historical box flow results, when present, under
   `historical_box_flow_results`. These readings have no live timestamp and
   cannot establish current airflow. The original three files remain the
@@ -1349,6 +1350,48 @@ Inspection creates no program copy, export approval or controller session.
 It cannot be combined with an allocator, purpose, response option or output
 path. It does not qualify a transfer or establish retention of flow history
 across a restart.
+
+## FX release 60 floating valve drafts
+
+Use the retained native application, static parameters and dynamic parameters
+from the same controller backup. The local compiler checks the FX-PCV1630-0
+model, application and data model versions 60/60, the existing execution order,
+the local floating driver, and the original stroke time. It keeps the selected
+terminal order. Both profiles use a 30 CFM airflow threshold and a 125°F
+discharge limit in the drawing.
+
+| Profile | Expected wiring | Connections changed in a control draft |
+| --- | --- | --- |
+| Inline | Floating heat on OUT1 and OUT2 | Heat enable and valve command |
+| Parallel zone-state | Fan relay on OUT1, independent current switch on IN2, discharge sensor on IN1, floating heat on OUT2 and OUT3 | Valve command only |
+
+With a parallel fan request, the current input must prove the fan. With both
+signals off, proven primary airflow can permit heat. Mismatched or unreliable
+signals inhibit heat. A missing current input, shared output, unknown valve
+driver or unverified terminal pair stops the review.
+
+For example, use an unused starting instance appropriate to your drawing.
+These commands review local files and do not open a controller session.
+
+```sh
+bms-tool inline-reheat-draft --application file-3.bin --static file-11.bin \
+  --dynamic file-12.bin --built-in-blocks --sampling alternating-pulses \
+  --first-instance 20000 --purpose observe
+bms-tool parallel-reheat-draft --application file-3.bin --static file-11.bin \
+  --dynamic file-12.bin --zone-state --first-instance 20000 --purpose control
+```
+
+Inspect the output assignments, setpoints and changed connections. To save
+a local copy, repeat the same command with `--review-sha256` and the returned
+digest, plus `--output` and a new file path. Use `.zip` when `output_format`
+is `offline-review-zip`. The package contains the three original files,
+the local draft, and a review manifest with hashes and historical test
+results. A standalone drawing would omit those historical results.
+
+The local compiler verifies the drawing structure and retained assignments.
+It does not qualify an installation. Controller restart, physical fan proof,
+valve travel, timer behavior and restoration of test history still need
+separate verification. The release 62 transfer path remains separate.
 
 ## Reviewing a parallel fan with a master controller
 

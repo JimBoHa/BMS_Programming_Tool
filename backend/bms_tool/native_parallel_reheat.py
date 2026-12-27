@@ -87,17 +87,37 @@ def _zone_activity(app, fan, command, state):
 
 
 def topology(app, graph, *, variable_speed=False, zone_state=False, master_instance=None):
-    """Keep the existing two-output inline profile separate. Exclude only the checked fan output."""
+    return _topology(
+        app,
+        graph,
+        variable_speed=variable_speed,
+        zone_state=zone_state,
+        master_instance=master_instance,
+        release=62,
+    )
+
+
+def zone_floating_60(app, graph):
+    """Only the FX zone chain with a separate contact and two-wire drive pair."""
+    if app.summary()["model"] != "FX-PCV1630-0":
+        raise ValueError("Expected the release-60 FX terminal.")
+    return _topology(
+        app, graph, variable_speed=False, zone_state=True, master_instance=None, release=60
+    )
+
+
+def _topology(app, graph, *, variable_speed, zone_state, master_instance, release):
+    """Exclude only the checked fan output from the valve and damper inventory."""
     read = app.reader.scalar
     if (
         type(variable_speed) is not bool
         or type(zone_state) is not bool
         or sum((variable_speed, zone_state, master_instance is not None)) > 1
         or app.reader.errors
-        or app.summary()["format_versions"] != {"acs": 62, "dmcs": 62}
+        or app.summary()["format_versions"] != {"acs": release, "dmcs": release}
         or app.summary()["model"] not in MODELS
     ):
-        raise ValueError("The parallel profile requires a supported release-62 terminal.")
+        raise ValueError(f"The parallel profile requires a supported release-{release} terminal.")
 
     def require_field(row, prop, kind, expected):
         tags = row["properties"].get(prop, {}).get("tags", [])
@@ -157,10 +177,20 @@ def topology(app, graph, *, variable_speed=False, zone_state=False, master_insta
         require_field(command, 518, Enumerated, 0)
         current_pin = 2
     proof = point(242, "SF-S", f"UI IN{current_pin}", 519, current_pin, 3)
-    points = _reheat_sources(app, graph, fan_output=command)
+    points = _reheat_sources(app, graph, fan_output=command, allow_floating=release == 60)
     duct_pin = 3 - current_pin
     require_field(points["duct"], 519, Unsigned, duct_pin)
-    require_field(points["valve"], 990, Unsigned, 4)
+    if release == 60:
+        from .native_inline_monitor import floating_valve_configuration
+
+        valve = points["valve"]
+        if valve["class_id"] != 251 or floating_valve_configuration(app, valve)["terminals"] != [
+            2,
+            3,
+        ]:
+            raise ValueError("The release-60 zone fan requires floating heat on OUT2 and OUT3.")
+    else:
+        require_field(points["valve"], 990, Unsigned, 4)
     if read(points["duct"], 31) != f"UI IN{duct_pin}":
         raise ValueError("Unrecognized supply fan output or discharge temperature assignment.")
     blocks = graph["blocks"]
@@ -184,7 +214,7 @@ def topology(app, graph, *, variable_speed=False, zone_state=False, master_insta
 
     sf, src = member(556, (614, 790) if zone_state else 790, "SF-S")
     out, dst = member(555, 694, "SF-O") if variable_speed else member(555, 693, "SF-C")
-    valve, heat = member(555, 689, "HTG-O")
+    valve, heat = member(555, 690 if release == 60 else 689, "HTG-O")
     _local(app, src, 3399, proof)
     _local(app, dst, 3672, command)
     _local(app, heat, 3672, points["valve"])
