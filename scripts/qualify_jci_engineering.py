@@ -22,7 +22,7 @@ BACKEND = [
     "caf_zip_attributes",
     "distribution_resources",
 ]
-BACKEND_CASES = 278
+BACKEND_CASES = 287
 BROWSER_CASES = 41
 
 

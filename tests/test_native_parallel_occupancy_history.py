@@ -56,7 +56,7 @@ def simulate(peer, persist):
     peer.do_ReinitializeDeviceRequest = MethodType(save, peer)
 
 
-async def exercise(link, monkeypatch, *, combined=False, timer_only=False):
+async def exercise(link, monkeypatch, *, combined=False, timer_only=False, unchanged=False):
     setup = counters.target_with_counter
 
     async def prepare(*args, **kwargs):
@@ -73,8 +73,8 @@ async def exercise(link, monkeypatch, *, combined=False, timer_only=False):
             value = {
                 75: ObjectIdentifier((5, 974)),
                 77: CharacterString("ZN-TOCC"),
-                15: Unsigned(6 if timer_only else 8),
-                33: Unsigned(311),
+                15: Unsigned(6 if timer_only or unchanged else 8),
+                33: Unsigned(223 if unchanged else 311),
                 85: Enumerated(0),
                 81: Boolean(False),
                 103: Enumerated(0),
@@ -94,10 +94,12 @@ async def exercise(link, monkeypatch, *, combined=False, timer_only=False):
         return peer, native, opts, values, seen
 
     monkeypatch.setattr(counters, "target_with_counter", prepare)
-    if timer_only:
+    if timer_only or unchanged:
         monkeypatch.setattr(group, "advance", lambda values: None)
     monkeypatch.setattr(paired, "emulate_persistence", simulate)
-    return await group.selected(link, monkeypatch, include_occupancy=True, combined=combined)
+    return await group.selected(
+        link, monkeypatch, include_occupancy=True, combined=combined, unchanged=unchanged
+    )
 
 
 @pytest.mark.parametrize(
@@ -310,3 +312,28 @@ async def test_owner_must_be_stable_between_counter_reads(monkeypatch):
     monkeypatch.setattr(totals, "read_station", owner)
     with pytest.raises(ValueError, match="ownership changed"):
         await totals.sample_pair(Peer(), None, {}, {totals.OCCUPANCY: "binary-value,974"})
+
+
+async def test_matched_six_counters_are_bound_without_editing_them(native_link, monkeypatch):
+    peer, _, _, native, _ = native_link
+    req, plan, expected, _ = await exercise(native_link, monkeypatch, combined=True, unchanged=True)
+    original = dict(peer.files)
+    proof = plan["compilation"]["fan_history"]
+    assert proof["profile"] == history.UNCHANGED
+    assert history.unchanged(proof["measurement"])
+    assert proof["original_sha256"] == proof["recovery_sha256"]
+    assert proof["result_sha256"] == proof["unadjusted_sha256"] == sha(expected)
+    assert not any(e == ("state", "start-restore") for e in peer.events)
+    installed = await group.install(native, plan, True)
+    assert installed["result"]["status"] == "verified", installed["result"]
+    assert installed["result"]["fan_history_readback"]["matched"]
+    assert group.grouped.reconstruct(native, installed["intent"]) == expected == peer.files[3]
+    recovery = merged(original)[0]
+    peer.decode_image(recovery)
+    plan2 = await paired.return_plan(native, req, installed)
+    assert plan2["payload_sha256"] == sha(recovery)
+    returned = await paired.apply_return(native, plan2)
+    assert returned["result"]["status"] == "verified", returned["result"]
+    assert returned["result"]["fan_history_readback"]["matched"]
+    assert native.storage.load(req.capture_id)[1] == original
+    assert peer.files[3] == recovery

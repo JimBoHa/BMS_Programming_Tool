@@ -17,18 +17,54 @@ def _edges(row):
 
 def verify_pair(observation, control, graph, *, parallel):
     """Reopen the exports and inspect the final activity indices and destinations."""
+    return _verify(
+        observation,
+        control,
+        graph,
+        parallel=parallel,
+        release=60,
+        model="FX-PCV1630-0",
+        valve="floating",
+    )
+
+
+def verify_heat_pair(observation, control, graph):
+    """Independently check an explicit heat interlock pair in the exported layout."""
+    old = MoiIdentity(observation)
+    version = old.summary()["format_versions"]["acs"]
+    mode = graph.get("heat_proof")
+    valve = graph["valve_wiring"]["output_type"]
+    if (
+        mode not in ("fan-command", "fan-status", "inline-flow")
+        or version not in (60, 62)
+        or valve not in ("floating", "analog")
+        or graph["parallel_fan"] is not (mode != "inline-flow")
+    ):
+        raise ValueError("Unrecognized coil proof pair.")
+    return _verify(
+        observation,
+        control,
+        graph,
+        parallel=graph["parallel_fan"],
+        release=version,
+        model=old.summary()["model"],
+        valve=valve,
+    )
+
+
+def _verify(observation, control, graph, *, parallel, release, model, valve):
     old, new = MoiIdentity(observation), MoiIdentity(control)
     before, after = records(old), records(new)
     extra = after.keys() - before.keys()
     if (
         any(
             app.reader.errors
-            or app.summary()["format_versions"] != {"acs": 60, "dmcs": 60}
-            or app.summary()["model"] != "FX-PCV1630-0"
+            or app.summary()["format_versions"] != {"acs": release, "dmcs": release}
+            or app.summary()["model"] != model
             for app in (old, new)
         )
         or graph["shadow"]
-        or graph["valve_wiring"]["output_type"] != "floating"
+        or graph["valve_wiring"]["output_type"] != valve
         or graph["candidate_sha256"] != sha(control)
         or len(extra) != (0 if parallel else 1)
         or list(before) != [key for key in after if key not in extra]

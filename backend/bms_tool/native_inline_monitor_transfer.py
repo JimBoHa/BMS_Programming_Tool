@@ -168,6 +168,7 @@ async def operating_state(
             raise ValueError(f"The {key} terminal has changed or a command is active.")
     fan = {key for key in ("fan_status", "fan_command") if key in points}
     if fan or "parallel_fan" in compilation:
+        from .native_heat_proof import zone_floating
         from .native_inline_grouped import PROFILE as grouped_profile
         from .native_parallel_observation import fan_at_rest
 
@@ -188,7 +189,14 @@ async def operating_state(
             not (trial or drawing)
             or compilation.get("parallel_fan") is not True
             or len(fan) != 2
-            or floating is not None
+            or (
+                floating is not None
+                and not (
+                    drawing
+                    and zone_floating(compilation)
+                    and floating == compilation["valve_wiring"]["floating_valve"]
+                )
+            )
             or "sampling_register" in compilation
         ):
             raise ValueError("An explicit parallel fan observation is required.")

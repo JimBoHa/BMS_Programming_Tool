@@ -26,7 +26,7 @@ class ParallelSequence(AlternatingPulseInlineCompiler):
 
     def body(self):
         super().body()
-        if self.check_fan_output:
+        if self.check_fan_output or getattr(self, "heat_proof", None) == "fan-command":
             self.bind["fan_output_reader"] = self.output_reader
 
     def final_airflow(self, checks, running, through_primary):
@@ -76,6 +76,8 @@ class ParallelSequence(AlternatingPulseInlineCompiler):
         # input would make fan startup depend on an already-running fan.
         self.stage = "late"
         q = self.arithmetic
+        if getattr(self, "heat_proof", None) in ("fan-status", "fan-command"):
+            return self.single_fan_proof(ready)
         request = self.fan_signals["fan_request"]
         status = self.fan_signals["fan_proof"]
         # Reuse a wider AND layout only if the existing native application
@@ -107,6 +109,31 @@ class ParallelSequence(AlternatingPulseInlineCompiler):
         trusted = self.select("Verified fan service or zero", both, available)
         checks.append(q("gt", "Fan service proven", trusted, 0.5))
         return self.checked_airflow(primary, checks, request, status)
+
+    def single_fan_proof(self, ready):
+        # Read the contact, or the actual relay value after priorities in a
+        # drawing that was explicitly verified to have no status input.
+        if self.heat_proof == "fan-status":
+            key, label = "fan_status", "Fan current present"
+            source = self.fan_signals["fan_proof"]
+        else:
+            from .native_effective_fan import _sensor, _source
+
+            key, label = "fan_command", "Fan output on"
+            device, ref = _source(self)
+            if device["class_id"] != 239:
+                raise ValueError("The single command gate needs a binary relay.")
+            source = _sensor(self, ref, True)
+            self.output_reader = source[0]
+        valid = self._enum("Fan proof reliable", source)
+        active = self._enum(label, source, 1)
+        unavailable = self.hardware_reader(
+            "Fan proof out of service", self.physical[key], 81, boolean=True, default=True
+        )
+        healthy = self.boolean_quality("Fan proof service", unavailable)
+        normal = self.select("Fan proof in service", unavailable, 0.0, 1.0)
+        service = self.arithmetic("gt", "Fan proof service proven", normal, 0.5)
+        return self.combine([ready, valid, active, healthy, service], "and", "Required fan proof")
 
     def checked_airflow(self, primary, checks, request, status):
         q = self.arithmetic

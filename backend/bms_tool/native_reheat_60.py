@@ -149,6 +149,10 @@ def draft(files, options, layout):
     report["observation_readback"] = observation_plan(observed, shadow)
     if not history:
         return candidate, report
+    return history_bundle(files, options, candidate, report)
+
+
+def history_bundle(files, options, candidate, report):
     # Never export a standalone drawing if it would omit the saved test slots.
     # Bind the exact parameter files and original program to this review.
     if options.output is not None and options.output.suffix.lower() != ".zip":

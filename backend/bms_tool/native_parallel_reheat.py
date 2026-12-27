@@ -106,7 +106,24 @@ def zone_floating_60(app, graph):
     )
 
 
-def _topology(app, graph, *, variable_speed, zone_state, master_instance, release):
+def zone_coil(app, graph, *, release, heat_proof):
+    """Validate a fixed-speed zone relay, without inventing a contact input."""
+    if heat_proof not in ("fan-status", "fan-command") or release not in (60, 62):
+        raise ValueError("Select the installed zone fan proof.")
+    if release == 60 and app.summary()["model"] != "FX-PCV1630-0":
+        raise ValueError("Expected the release-60 FX terminal.")
+    return _topology(
+        app,
+        graph,
+        variable_speed=False,
+        zone_state=True,
+        master_instance=None,
+        release=release,
+        zone_proof=heat_proof,
+    )
+
+
+def _topology(app, graph, *, variable_speed, zone_state, master_instance, release, zone_proof=None):
     """Exclude only the checked fan output from the valve and damper inventory."""
     read = app.reader.scalar
     if (
@@ -176,11 +193,28 @@ def _topology(app, graph, *, variable_speed, zone_state, master_instance, releas
         command = point(239, "SF-C", "BO OUT1", 990, 1, 4)
         require_field(command, 518, Enumerated, 0)
         current_pin = 2
-    proof = point(242, "SF-S", f"UI IN{current_pin}", 519, current_pin, 3)
-    points = _reheat_sources(app, graph, fan_output=command, allow_floating=release == 60)
+    if zone_proof == "fan-command":
+        if any(
+            r["class_id"] == 242
+            or read(r, 2390) == "SF-S"
+            or (r["class_id"] == 240 and read(r, 519) == 2)
+            for r in app.records
+        ):
+            raise ValueError(
+                "Command proof requires a zone drawing without an independent fan contact."
+            )
+        proof = None
+    else:
+        proof = point(242, "SF-S", f"UI IN{current_pin}", 519, current_pin, 3)
+    points = _reheat_sources(
+        app, graph, fan_output=command, allow_floating=release == 60 or zone_proof == "fan-status"
+    )
     duct_pin = 3 - current_pin
     require_field(points["duct"], 519, Unsigned, duct_pin)
-    if release == 60:
+    floating = points["valve"]["class_id"] == 251
+    if (release == 60 and zone_proof != "fan-command") or floating:
+        if zone_proof == "fan-command":
+            raise ValueError("Expected a proportional valve for the command-only zone profile.")
         from .native_inline_monitor import floating_valve_configuration
 
         valve = points["valve"]
@@ -188,7 +222,7 @@ def _topology(app, graph, *, variable_speed, zone_state, master_instance, releas
             2,
             3,
         ]:
-            raise ValueError("The release-60 zone fan requires floating heat on OUT2 and OUT3.")
+            raise ValueError("This zone fan requires floating heat on OUT2 and OUT3.")
     else:
         require_field(points["valve"], 990, Unsigned, 4)
     if read(points["duct"], 31) != f"UI IN{duct_pin}":
@@ -212,10 +246,14 @@ def _topology(app, graph, *, variable_speed, zone_state, master_instance, releas
         )
         return block, app.reader.records[block["ref"]]
 
-    sf, src = member(556, (614, 790) if zone_state else 790, "SF-S")
+    if proof is not None:
+        sf, src = member(556, (614, 790) if zone_state else 790, "SF-S")
+        _local(app, src, 3399, proof)
+        typed_status = sf
+    else:
+        typed_status = None
     out, dst = member(555, 694, "SF-O") if variable_speed else member(555, 693, "SF-C")
-    valve, heat = member(555, 690 if release == 60 else 689, "HTG-O")
-    _local(app, src, 3399, proof)
+    valve, heat = member(555, 690 if floating else 689, "HTG-O")
     _local(app, dst, 3672, command)
     _local(app, heat, 3672, points["valve"])
 
@@ -253,9 +291,12 @@ def _topology(app, graph, *, variable_speed, zone_state, master_instance, releas
             raise ValueError("The independent status and fan request must precede the valve.")
         return {**points, "fan_command": command, "fan_status": proof}, signals
 
-    typed(sf, 529, 8000)
+    if typed_status is not None:
+        typed(typed_status, 529, 8000)
     if variable_speed or zone_state or master_instance is not None:
-        if any(e["target_ref"] == sf["ref"] for e in graph["connections"]):
+        if typed_status is not None and any(
+            e["target_ref"] == typed_status["ref"] for e in graph["connections"]
+        ):
             raise ValueError("Current proof must come directly from the physical input.")
         if sum(e["target_ref"] == out["ref"] for e in graph["connections"]) != 1:
             raise ValueError("The fan output must have exactly one driver.")
@@ -304,6 +345,11 @@ def _topology(app, graph, *, variable_speed, zone_state, master_instance, releas
             raise ValueError("The fan activity must read only the selected zone state.")
         if order.index(out["index"]) <= order.index(select["index"]):
             raise ValueError("The fan output must follow zone selection.")
+        if proof is None:
+            path = [order.index(b["index"]) for b in (enable, zone, fan, select, valve)]
+            if path != sorted(path):
+                raise ValueError("The zone fan decision must precede the valve.")
+            return {**points, "fan_command": command}, {"fan_request": (fan["index"], 8000)}
         return checked(
             (sf, enable, zone, fan, select, valve),
             {"fan_request": (fan["index"], 8000), "fan_proof": (sf["index"], 8000)},

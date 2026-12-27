@@ -11,6 +11,52 @@ from .native_snapshot_restore import merged
 PROFILE = "native-paired-fan-history/1"
 
 
+UNCHANGED = "native-unchanged-fan-history/1"
+
+
+def unchanged(record):
+    """Two identical six-counter readings, each exactly as saved. No edit."""
+    points = record.get("points", {})
+    if (
+        record.get("status") != "matched"
+        or set(points) != set(totals.classes(True))
+        or not all(
+            set(p.get("saved", {})) == set(totals.FIELDS)
+            and p["saved"] == p.get("live")
+            and all(type(v) is int and 0 <= v <= 0xFFFFFFFF for v in p["saved"].values())
+            and p.get("delta") == dict.fromkeys(totals.FIELDS, 0)
+            for p in points.values()
+        )
+    ):
+        return False
+    return record.get("samples") == [{k: p["saved"] for k, p in points.items()}] * 2
+
+
+def with_history(image, measurement):
+    if not unchanged(measurement):
+        return carry(image, measurement["points"])
+    from bacpypes3.primitivedata import ObjectIdentifier
+
+    from .native_snapshot_restore import records
+
+    app = MoiIdentity(image)
+    items = records(app)
+    for name, cid in totals.classes(True).items():
+        point = measurement["points"][name]
+        key = (cid << 22) | int(ObjectIdentifier(point["object"])[1])
+        if (
+            app.reader.errors
+            or key not in items
+            or app.reader.scalar(items[key], 75) != point["object"]
+            or any(
+                app.reader.scalar(items[key], pid) != point["saved"][k]
+                for k, pid in totals.FIELDS.items()
+            )
+        ):
+            raise ValueError("The unchanged fan record is absent or differs from the saved totals.")
+    return image
+
+
 def checked_history(capture, files, samples, binding):
     """Recreate the prior read-only comparison from the immutable backup and measured pair."""
     include = bool(
@@ -37,7 +83,9 @@ def checked_history(capture, files, samples, binding):
     ):
         raise ValueError("Expected two complete measured fan counter samples.")
     evidence = totals.compare_capture(capture, files, points, saved, image, samples)
-    if evidence["status"] != "live_ahead" or seal(evidence) != binding:
+    if (evidence["status"] != "live_ahead" and not unchanged(evidence)) or seal(
+        evidence
+    ) != binding:
         raise ValueError("Fan activity or the selected backup changed. Inspect fan totals again.")
     return evidence
 
@@ -75,10 +123,10 @@ def build(capture, files, history, output):
     binding = seal(history)
     checked = checked_history(capture, files, history["samples"], binding)
     original = merged(files)[0]
-    recovery = carry(original, checked["points"])
-    changed = recovery if output == original else carry(output, checked["points"])
+    recovery = with_history(original, checked)
+    changed = recovery if output == original else with_history(output, checked)
     proof = {
-        "profile": PROFILE,
+        "profile": UNCHANGED if unchanged(checked) else PROFILE,
         "measurement": checked,
         "copy_binding_sha256": binding,
         "original_sha256": sha(original),
@@ -125,13 +173,22 @@ def validate(proof, target, identity, capture_id, snapshot, *, returning):
         ):
             raise ValueError("Invalid paired fan image digest.")
     record = proof["measurement"]
+    same = proof["profile"] == UNCHANGED
     if (
-        proof["profile"] != PROFILE
+        proof["profile"] not in (PROFILE, UNCHANGED)
         or proof["evidence_sha256"]
         != seal({k: v for k, v in proof.items() if k != "evidence_sha256"})
         or not isinstance(record, dict)
         or record.get("profile") != totals.PROFILE
-        or record.get("status") != "live_ahead"
+        or (not same and record.get("status") != "live_ahead")
+        or (
+            same
+            and (
+                not unchanged(record)
+                or proof["original_sha256"] != proof["recovery_sha256"]
+                or proof["original_native_sha256"] != proof["recovery_native_sha256"]
+            )
+        )
         or record.get("authorizes_transfer") is not False
         or record.get("read_only") is not True
         or type(record.get("device_writes")) is not int
@@ -142,7 +199,7 @@ def validate(proof, target, identity, capture_id, snapshot, *, returning):
         or record.get("snapshot_sha256") != snapshot
         or record.get("effective_sha256") != proof["original_native_sha256"]
         or proof["copy_binding_sha256"] != seal(record)
-        or proof["result_sha256"] == proof["unadjusted_sha256"]
+        or (proof["result_sha256"] == proof["unadjusted_sha256"]) != same
         or returning != (proof["unadjusted_sha256"] == proof["original_sha256"])
         or returning != (proof["recovery_sha256"] == proof["result_sha256"])
         or returning != (proof["recovery_native_sha256"] == proof["result_native_sha256"])

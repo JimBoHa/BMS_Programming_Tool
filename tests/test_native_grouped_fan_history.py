@@ -14,7 +14,7 @@ from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_parallel_cycle_copy import advance
 
 
-async def selected(link, monkeypatch, *, include_occupancy=False, combined=False):
+async def selected(link, monkeypatch, *, include_occupancy=False, combined=False, unchanged=False):
     target = link[-1]
     original = counters.prepare
     monkeypatch.setattr(counters, "prepare", lambda peer: original(peer, allocated_count=1300))
@@ -75,9 +75,11 @@ async def selected(link, monkeypatch, *, include_occupancy=False, combined=False
         paired_allocation_reads=True,
         **trials,
         draft_review_sha256=local["review_sha256"],
-        fan_history_binding_sha256=evidence["copy_binding_sha256"],
+        fan_history_binding_sha256=evidence[
+            "unchanged_binding_sha256" if unchanged else "copy_binding_sha256"
+        ],
     )
-    expected = paired.copies.carry(image, evidence["points"])
+    expected = image if unchanged else paired.copies.carry(image, evidence["points"])
     peer.decode_image(expected)
     peer.expected_fan_identifiers = set(local["compilation"]["added_objects"])
     plan = await grouped.review(native, req)

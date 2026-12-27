@@ -70,11 +70,16 @@ def main():
         ),
         default="paired",
     )
+    inline.add_argument(
+        "--heat-proof",
+        choices=("inline-flow",),
+        help="Require a complete mean strictly above the adjustable airflow threshold.",
+    )
     inline.add_argument("--output", type=Path)
     inline.add_argument("--review-sha256")
     parallel = sub.add_parser(
         "parallel-reheat-draft",
-        help="Review a local parallel fan reheat draft with independent current proof.",
+        help="Review a local parallel fan reheat draft with an explicit fan interlock.",
     )
     for name in ("application", "static", "dynamic"):
         parallel.add_argument("--" + name, type=Path, required=True)
@@ -84,6 +89,11 @@ def main():
         "--inspect-inputs",
         action="store_true",
         help="List saved input assignments and check the fan proof path without making a draft.",
+    )
+    parallel.add_argument(
+        "--heat-proof",
+        choices=("fan-status", "fan-command"),
+        help="Use only the installed contact or, for a verified contact-free drawing, the effective relay.",
     )
     parallel.add_argument("--purpose", choices=("observe", "control"))
     parallel.add_argument(
@@ -174,6 +184,7 @@ def main():
             if args.inspect_inputs:
                 if (
                     args.purpose is not None
+                    or args.heat_proof
                     or args.check_fan_output
                     or args.output is not None
                     or args.review_sha256 is not None

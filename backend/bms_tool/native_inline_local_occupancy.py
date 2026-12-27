@@ -52,11 +52,59 @@ def binding(files, root, schedule, module):
         if w["target_ref"] == ref and w["target_port"] == 50208
     ]
     if incoming != [(source, 663)] or any(
-        w["target_ref"] == ref and w["target_port"] in (3111, 3112, 50209)
-        for w in diagram["connections"]
+        w["target_ref"] == ref and w["target_port"] in (3111, 50209) for w in diagram["connections"]
     ):
         raise ValueError("The occupancy schedule or fallback has different wiring.")
-    return {"module": module, "reference": ref, "schedule": schedule, "effective_output": output}
+    selected = {
+        "module": module,
+        "reference": ref,
+        "schedule": schedule,
+        "effective_output": output,
+    }
+    override = [
+        w for w in diagram["connections"] if w["target_ref"] == ref and w["target_port"] == 3112
+    ]
+    if override:
+        if len(override) != 1 or override[0]["source_port"] != 663:
+            raise ValueError("The occupancy override has ambiguous wiring.")
+        node = override[0]["source_ref"]
+        item = app.reader.records[node]
+        oid = read(item, 75)
+        if (
+            item["class_id"] != 528
+            or not isinstance(oid, str)
+            or not oid.startswith("multi-state-value,")
+            or node != root + ".19_" + oid.partition(",")[2]
+            or oid in (schedule, output)
+            or read(item, 2390) != "OCC-OVERRIDE"
+            or read(item, 74) != 5
+            or read(item, 931) != 113
+            or read(item, 3807) is not True
+            or read(item, 2567) is not True
+            or read(item, 3113) != 4
+            or any(w["target_ref"] == node for w in diagram["connections"])
+        ):
+            raise ValueError("The occupancy override does not have an explicit Not Set default.")
+        selected["override_input"] = oid
+    return selected
+
+
+async def inactive_override(read, session, oid):
+    labels = tuple(str(v).strip().casefold() for v in await read(session, oid, "state-text"))
+    slots = list(await read(session, oid, "priority-array"))
+    if (
+        labels != ("occupied", "unoccupied", "bypass", "standby", "not set")
+        or str(await read(session, oid, "object-name")) != "OCC-OVERRIDE"
+        or bool(await read(session, oid, "out-of-service"))
+        or int(await read(session, oid, "reliability")) != 0
+        or len(slots) != 16
+        or any(getattr(s, "_choice", None) != "null" for s in slots)
+        or int(await read(session, oid, "relinquish-default")) != 5
+        or int(await read(session, oid, "present-value")) != 5
+    ):
+        raise ValueError(
+            "The separate occupancy override must be healthy and uncommanded at Not Set."
+        )
 
 
 async def confirm(native, session, selected, slots, *, after_restart=False):
@@ -77,6 +125,8 @@ async def confirm(native, session, selected, slots, *, after_restart=False):
     async def prop(pid, kind=Enumerated):
         return await native.input_atomic(session, mod, pid, kind)
 
+    if "override_input" in selected:
+        await inactive_override(read, session, selected["override_input"])
     value = state(slots)
     for oid, name in ((obj, "OCC-SCHEDULE"), (out, "EFF-OCC")):
         if (
@@ -115,6 +165,8 @@ async def confirm(native, session, selected, slots, *, after_restart=False):
         or int(await read(session, obj, "relinquish-default")) != 4
     ):
         raise ValueError("Effective occupancy, bypass timer or schedule ownership changed.")
+    if "override_input" in selected:
+        await inactive_override(read, session, selected["override_input"])
     return {
         **selected,
         "present_value": value,

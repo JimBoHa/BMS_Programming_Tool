@@ -1351,6 +1351,74 @@ It cannot be combined with an allocator, purpose, response option or output
 path. It does not qualify a transfer or establish retention of flow history
 across a restart.
 
+## Select the coil interlock explicitly
+
+Match the selection to the installed relay, sensor and valve wiring. Use
+`--heat-proof` when reviewing a new interlock. Omitting the option keeps the
+earlier sequence available for existing drawings and reproducible recovery.
+
+| Application | Selection | Condition required before heat |
+|---|---|---|
+| Parallel with a wired fan current switch | `fan-status` | The independent current input is healthy, in service and ON. Primary airflow cannot substitute for fan proof. |
+| Parallel without a current switch | `fan-command` | The binary relay's effective present value is healthy, in service and ON. The reader sees the winning command after priority arbitration. Motor operation remains unverified. |
+| Inline without a fan | `inline-flow` | The complete running mean of the last 30 airflow samples exceeds the exposed lockout setting. At the default of 30 CFM, exactly 30 keeps the valve closed. |
+
+An installed contact that fails or reads OFF cannot switch to command-only
+operation. If a current switch is stuck ON, a status-only gate can still
+permit heat when the relay is commanded OFF. Compare both values in the
+field. Investigate disagreement before accepting the installation.
+
+The sequence retains startup and input-quality checks, the existing heat
+enable, loop demand, valve configuration and opening-rate limit. It reduces
+the allowed output near `MAX-DA-T` and closes the demand at the ceiling
+(default 125°F) or on loss of a valid discharge reading. Check the response
+of the actual hardware separately. A zero command on a floating output can
+take the full configured stroke time to close the valve.
+
+### Review a local pair
+
+For a supported fixed-speed zone-state application with a contact, use
+
+```sh
+bms-tool parallel-reheat-draft --application file-3.bin --static file-11.bin \
+  --dynamic file-12.bin --first-instance 3000000 --zone-state \
+  --heat-proof fan-status --purpose observe
+```
+
+Select an unused starting instance. Use `fan-command` only for a
+contact-free zone-state program with a proportional valve. Omit
+`--zone-state` for a conventional supported relay sequence with status.
+For inline, select `inline-reheat-draft --built-in-blocks --sampling
+alternating-pulses --heat-proof inline-flow` with the same input files and
+allocator. The review rebuilds both images, opens the exported records and
+checks the changed connections. A saved control file requires its own
+`--purpose control` review and exact `--review-sha256`. Saved box test
+records require the complete offline ZIP. No local export commands a device.
+
+### Confirm an installed calculation
+
+For a supported release-62 grouped transfer, select `heat_proof` in the
+retained draft and combined observation. Use `fan-status` with
+`parallel_fan` or `inline-flow` for inline. The connected drawing inherits
+the selection from the verified observation. The zone-state fan profile
+also requires `zone_state`, both fan counters, both current-switch counters
+and both temporary occupancy counters. When two complete samples exactly
+match the capture, use the `unchanged_binding_sha256` from the totals review
+as the fan history binding. This preserves the original bytes and requires
+the same live confirmation before and after restart. A separate wired
+occupancy override must have a verified Not Set fallback, no active priority,
+and a matching live value.
+
+Keep the original valve connection until the device has completed the
+observation checks. Recheck the active owners, available memory, saved
+parameters, timer durations, fan and discharge signals and recovery image.
+Confirm the connected drawing separately, then verify the restarted
+application, command priorities, physical outputs and final backup.
+
+The command-only and release-60 variants currently support local review.
+The standard transfer path still rejects a fan output held by a higher
+priority. Do not clear an existing override to obtain a passing review.
+
 ## FX release 60 floating valve drafts
 
 Use the retained native application, static parameters and dynamic parameters
@@ -1365,7 +1433,7 @@ discharge limit in the drawing.
 | Inline | Floating heat on OUT1 and OUT2 | Heat enable and valve command |
 | Parallel zone-state | Fan relay on OUT1, independent current switch on IN2, discharge sensor on IN1, floating heat on OUT2 and OUT3 | Valve command only |
 
-With a parallel fan request, the current input must prove the fan. With both
+In the original profile without `--heat-proof`, a parallel fan request requires current proof. With both
 signals off, proven primary airflow can permit heat. Mismatched or unreliable
 signals inhibit heat. A missing current input, shared output, unknown valve
 driver or unverified terminal pair stops the review.

@@ -62,12 +62,29 @@ async function observeApply(page: Page, apply: Locator) {
 
 const routedOriginal = originalOrderFixture(true);
 
-routedOriginal(
+// Review the recovery first, keeping the normal deadline for each phase.
+// Apply, simulated loss, receipt reload and readback share one test deadline.
+const reviewedRecovery = routedOriginal.extend<{
+  recovery: {
+    opened: Awaited<ReturnType<typeof openPreviousOrderUI>>;
+    apply: Locator;
+  };
+}>({
+  recovery: [
+    async ({ page, originalOrder }, use) => {
+      const opened = await openPreviousOrderUI(page, originalOrder.seeded);
+      const { apply } = await reviewedPrevious(page, opened);
+      await use({ opened, apply });
+    },
+    { timeout: 30000 },
+  ],
+});
+
+reviewedRecovery(
   "uncertain previous-order commit is loaded and read back without replay",
-  async ({ page, originalOrder }) => {
+  async ({ page, originalOrder, recovery }) => {
     const { peer, seeded } = originalOrder;
-    const opened = await openPreviousOrderUI(page, seeded),
-      { apply } = await reviewedPrevious(page, opened);
+    const { opened, apply } = recovery;
     await peer.command("mode drop-end");
     const { receipt, count } = await observeApply(page, apply);
     expect(receipt.pending).toBe(true);
@@ -91,9 +108,18 @@ routedOriginal(
       })
       .click();
     await expect(result).toContainText("Execution-order outcome uncertain");
+    // The uncertain result is already visible. Wait for this receipt's
+    // controller readback before checking the newly rendered evidence.
+    const readback = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(nativeBase + "/readback") &&
+        response.request().method() === "POST" &&
+        response.request().postDataJSON().receipt_id === receipt.intent.id,
+    );
     await opened.transfer
       .getByRole("button", { name: "Read back execution order", exact: true })
       .click();
+    expect((await readback).ok()).toBe(true);
     await expect(result).toContainText(
       "Execution order verified in the complete native readback.",
     );
