@@ -817,8 +817,11 @@ It separates contact presence from a verified fan path. The
 cover inline and zone-state parallel local copies. Control reviews compare
 the final connections and saved settings in both drawings. Captures with historical
 box test data require a review package containing the three original files.
-Native deployment, power-cycle retention, history recovery and physical
-performance on release 60 remain unverified.
+The [FX floating fan pilot](docs/native-inline-monitor.md#fx-floating-fan-pilot)
+adds an opt-in grouped observation and valve transfer for FX-PCV1630-0
+firmware 6.0.0.0165 with unchanged fan and occupancy totals. An isolated
+peer verifies application transfer, readback and return. Field execution,
+power-cycle retention and historical test recovery remain open.
 The [parallel reheat draft](docs/native-inline-monitor.md#reviewing-a-discrete-parallel-fan-box)
 recognizes a discrete fan relay and its independent current input. The local
 comparison verifies that only the proportional valve input changes. Live

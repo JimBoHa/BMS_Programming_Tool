@@ -56,7 +56,9 @@ def simulate(peer, persist):
     peer.do_ReinitializeDeviceRequest = MethodType(save, peer)
 
 
-async def exercise(link, monkeypatch, *, combined=False, timer_only=False, unchanged=False):
+async def exercise(
+    link, monkeypatch, *, combined=False, timer_only=False, unchanged=False, interlock=None
+):
     setup = counters.target_with_counter
 
     async def prepare(*args, **kwargs):
@@ -98,7 +100,12 @@ async def exercise(link, monkeypatch, *, combined=False, timer_only=False, uncha
         monkeypatch.setattr(group, "advance", lambda values: None)
     monkeypatch.setattr(paired, "emulate_persistence", simulate)
     return await group.selected(
-        link, monkeypatch, include_occupancy=True, combined=combined, unchanged=unchanged
+        link,
+        monkeypatch,
+        include_occupancy=True,
+        combined=combined,
+        unchanged=unchanged,
+        interlock=interlock,
     )
 
 

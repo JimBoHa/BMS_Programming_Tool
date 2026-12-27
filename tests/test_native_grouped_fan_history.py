@@ -14,7 +14,9 @@ from .test_native_applications import native_link as native_link  # noqa: F401
 from .test_native_parallel_cycle_copy import advance
 
 
-async def selected(link, monkeypatch, *, include_occupancy=False, combined=False, unchanged=False):
+async def selected(
+    link, monkeypatch, *, include_occupancy=False, combined=False, unchanged=False, interlock=None
+):
     target = link[-1]
     original = counters.prepare
     monkeypatch.setattr(counters, "prepare", lambda peer: original(peer, allocated_count=1300))
@@ -46,6 +48,7 @@ async def selected(link, monkeypatch, *, include_occupancy=False, combined=False
         sampling="alternating-pulses",
         parallel_fan=True,
         first_instance=tools.FIRST,
+        **(interlock or {}),
     )
     image, local = grouped.draft.from_captures(
         native,

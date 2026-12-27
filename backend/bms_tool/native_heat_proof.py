@@ -204,8 +204,14 @@ def reviewed(files, options, purpose):
     if purpose not in ("observe", "control") or not options.heat_proof:
         raise ValueError("Select an observation or control drawing and explicit heat proof.")
     _, app, _, _, qualification = merged(files)
-    if app.summary()["format_versions"] != {"acs": 62, "dmcs": 62}:
-        raise ValueError("This controller transfer needs a release-62 drawing.")
+    from . import native_reheat_60_pilot as fx
+
+    fmt = app.summary()["format_versions"]
+    legacy = fmt == fx.FORMAT
+    if legacy and not fx.selected(options):
+        raise ValueError("The release-60 transfer requires the floating fan profile.")
+    if not legacy and fmt != {"acs": 62, "dmcs": 62}:
+        raise ValueError("Select a supported controller drawing.")
     observed, control, result = pair(
         files,
         options.first_instance,
@@ -216,7 +222,8 @@ def reviewed(files, options, purpose):
     shadow = purpose == "observe"
     graph = result["observation" if shadow else "control"]
     if (
-        result["historical_results"]
+        (legacy and not zone_floating(graph))
+        or result["historical_results"]
         or qualification != result["parameter_qualification"]
         or (graph["valve_wiring"]["output_type"] == "floating" and not options.zone_state)
     ):
@@ -232,7 +239,7 @@ def reviewed(files, options, purpose):
         "sampling": "alternating-pulses",
         "layout": "ordered-activities",
         "inputs_sha256": result["inputs_sha256"],
-        "primitive_catalogue": VERSION,
+        "primitive_catalogue": fx.CATALOGUE if legacy else VERSION,
         "compilation": graph,
         "parameter_qualification": qualification,
         "parallel_fan": options.parallel_fan,

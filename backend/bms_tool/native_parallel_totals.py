@@ -32,10 +32,15 @@ def classes(include_occupancy):
 
 def retained(files, identity, *, include_occupancy=False):
     _, app, *_ = merged(files)
+    from . import native_reheat_60_pilot as fx
+
     summary = app.summary()
+    legacy = fx.identity_matches(identity)
+    if legacy != (summary["format_versions"] == fx.FORMAT) or (legacy and not include_occupancy):
+        raise ValueError("Verify both fan and temporary occupancy totals on release 60.")
     if (
         identity["model-name"] not in MODELS
-        or identity["firmware-revision"] not in (FIRMWARE, "6.2.2.6")
+        or (not legacy and identity["firmware-revision"] not in (FIRMWARE, "6.2.2.6"))
         or summary["name"] != identity["object-name"]
         or summary["model"] != identity["model-name"]
         or str(ObjectIdentifier((8, app.instance))) != identity["device"]
@@ -46,10 +51,14 @@ def retained(files, identity, *, include_occupancy=False):
     # The same history survives a change to the heat wire. Identify the
     # existing relay chain independently for the captured and installed images.
     zones = [b for b in graph["blocks"] if b["class_id"] == 536 and b.get("name") == "FAN OUTPUT"]
+    if legacy and not zones:
+        raise ValueError("Release 60 requires an assigned zone-state fan.")
     if zones:
         from .native_parallel_reheat import zone_coil
 
-        physical, _ = zone_coil(app, graph, release=62, heat_proof="fan-status")
+        physical, _ = zone_coil(app, graph, release=60 if legacy else 62, heat_proof="fan-status")
+        if legacy and physical["valve"]["class_id"] != 251:
+            raise ValueError("Release 60 requires a floating heating valve.")
     else:
         physical, _ = topology(app, graph)
     counters = current_guard(files)[1]

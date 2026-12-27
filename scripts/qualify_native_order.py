@@ -91,6 +91,7 @@ BACKEND = [
     "native_parallel_speed",
     "native_parallel_zone",
     "native_reheat_60",
+    "native_reheat_60_pilot",
     "native_heat_proof",
     "native_parallel_follower",
     "native_parallel_saved_inputs",
@@ -125,7 +126,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 2048
+BACKEND_CASES = 2062
 BROWSER_CASES = 569
 PREFILL_CASES = 6
 
