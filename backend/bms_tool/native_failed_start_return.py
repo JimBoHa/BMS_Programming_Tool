@@ -12,7 +12,7 @@ from .application_store import private_write, utc
 from .device_details import DeviceDetailsRequest
 from .models import StrictModel
 from .moi_identity import MoiIdentity, seal, sha
-from .native_application_start_failure import inspect_failed_start
+from .native_application_start_failure import inspect_failed_start, retained_fx
 from .native_snapshot_restore import Hash, Identifier
 from .property_evidence import PropertyEvidence
 
@@ -114,7 +114,10 @@ async def preflight(native, session, options):
     ):
         raise ValueError("The failed drawing or its original export changed.")
     empty = await native.instances._identity(session, "device,4194303")
-    if previous is not None and empty != {
+    if previous is not None and previous.get("retained_disabled_fx") is True:
+        if not retained_fx(intent, empty):
+            raise ValueError("The failed FX observation no longer has the original identity.")
+    elif previous is not None and empty != {
         **intent["identity"],
         "device": "device,1",
         "object-name": "No Application",

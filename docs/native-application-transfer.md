@@ -54,6 +54,18 @@ and the priority arrays that may need to be restored after a restart.
 | Trial interrupted during a File 3 write | The journal must end at the interrupted block. The station must retain its identity, have exited download mode and report Download Required. The entire live file must be an exact nonempty prefix at a possible dispatch boundary. |
 | Trial acknowledged but unable to start | First read back the pending receipt. It must identify a complete acknowledged application image, a specific restore time and the original backup. The same controller model, firmware, route and vendor must still report No Application and Download Required. |
 
+For the FX-PCV1630-0 floating fan observation on 6.0.0.0165, one
+failed startup retained its original name and instance. On this exact
+profile the pending readback can also report
+`application_start.retained_disabled_fx`. The initial receipt must record
+Download Required. The service requires the original identity, an
+observation without output changes, and a disabled application (object
+`575,1`, property 673) with Download Required before and after comparing
+the entire file. A changed restore timestamp or an enabled application
+invalidates the return review. This recovery path excludes valve
+activation and other firmware profiles. Use the same one-time procedure
+below. Verify each supervisory priority separately after a return.
+
 A smaller trial can replace a larger original. The length of the trial
 or its remaining file establishes only a lower bound on available storage.
 When the retained export exceeds that bound, the service reads application
