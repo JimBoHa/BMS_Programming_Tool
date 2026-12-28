@@ -157,3 +157,53 @@ async def test_application_version_loss_rechecks_only_that_identity_field(native
     assert sum(key == "object-identifier" for _, key in calls) == 1
     assert [(r["object"], r["property"]) for r in missed] == [(options.device, version)]
     assert ("state", "start-restore") not in peer.events
+
+
+@pytest.mark.parametrize("kind", [3, 4], ids=["contact", "relay"])
+@pytest.mark.parametrize("mode", ["lost", "unhealthy", "silent", "outside"])
+async def test_missing_fan_flags_recheck_the_actual_point(native_link, monkeypatch, kind, mode):
+    from bacpypes3.basetypes import StatusFlags
+    from bms_tool.native_parallel_observation import fan_at_rest
+
+    from .test_native_parallel_observation import serve_fan
+
+    peer, _, _, native, target = native_link
+    serve_fan(peer)
+    points = {"fan_status": "binary-input,812", "fan_command": "binary-output,813"}
+    oid = points["fan_status" if kind == 3 else "fan_command"]
+    calls = []
+    lost = []
+    original = native.path._read_once
+
+    async def miss(session, obj, prop, index):
+        if obj == oid and prop == "status-flags":
+            calls.append((obj, prop, index))
+            if len(calls) == 1 or mode == "silent":
+                raise TimeoutError
+            if mode == "unhealthy":
+                peer.changes[kind, 111] = StatusFlags([0, 1, 0, 0])
+        return await original(session, obj, prop, index)
+
+    monkeypatch.setattr(native.path, "_read_once", miss)
+    opts = details.DeviceDetailsRequest(**target)
+    async with native.path._path(opts) as session:
+        PropertyEvidence.pin(session, opts.router)
+        with check.scope(session, check.FAN_TOTALS, lost, enabled=mode != "outside"):
+            work = fan_at_rest(native, session, points)
+            if mode == "lost":
+                assert await work == dict(fan_command=0, fan_status=0)
+            elif mode == "unhealthy":
+                with pytest.raises(ValueError, match="Unhealthy parallel fan"):
+                    await work
+            elif mode == "silent":
+                with pytest.raises(ValueError, match="preflight is incomplete"):
+                    await work
+            else:
+                with pytest.raises(TimeoutError):
+                    await work
+        assert check.KEY not in session
+    count = {"silent": 3, "outside": 1}.get(mode, 2)
+    assert calls == [(oid, "status-flags", None)] * count
+    assert [(m["object"], m["property"]) for m in lost] == [(oid, "status-flags")] * (count - 1)
+    assert peer.seen.count((kind, 77)) == 1
+    assert ("state", "start-restore") not in peer.events

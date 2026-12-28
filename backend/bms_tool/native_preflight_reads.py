@@ -12,6 +12,7 @@ FIELDS = frozenset(
         "object-identifier",
         *IDENTITY_FIELDS,
         "system-status",
+        "status-flags",
         "last-restore-time",
         "device-type",
         "out-of-service",
