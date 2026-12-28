@@ -14,7 +14,7 @@ from .test_native_elapsed_checkpoint import confirm
 from .test_native_parallel_occupancy_history import exercise, group, slot
 
 
-def missing_seconds(peer, released):
+def missing_seconds(peer, released, *, changes=8, seconds=311):
     restarted = False
     restore = peer.do_ReinitializeDeviceRequest
     read_previous = peer.do_ReadPropertyRequest
@@ -25,7 +25,7 @@ def missing_seconds(peer, released):
         await restore(request)
         if str(request.reinitializedStateOfDevice) == "end-restore":
             restarted = True
-            assert self.files[12][-10:] == slot(8) + slot(311)
+            assert self.files[12][-10:] == slot(changes) + slot(seconds)
             self.files[12] = self.files[12][:-5] + slot(0)
 
     async def read(self, req):
@@ -59,9 +59,9 @@ def missing_seconds(peer, released):
                 int(req.propertyValue.cast_out(Unsigned)),
             )
         )
-        assert sent == [("binary-value,974", 33, None, None, 311)]
-        assert self.files[12][-10:] == slot(8) + slot(0)
-        self.files[12] = self.files[12][:-5] + slot(311)
+        assert sent == [("binary-value,974", 33, None, None, seconds)]
+        assert self.files[12][-10:] == slot(changes) + slot(0)
+        self.files[12] = self.files[12][:-5] + slot(seconds)
         await self.response(SimpleAckPDU(context=req))
 
     peer.do_ReadPropertyRequest = MethodType(read, peer)

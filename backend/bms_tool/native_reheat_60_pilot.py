@@ -79,3 +79,50 @@ def observation(identity, graph):
         and graph.get("activity_layout", {}).get("record_order") == "parent-first"
         and zone_floating(graph)
     )
+
+
+def require_installed_timer(storage, intent, counter):
+    """Limit same-value checkpoints to an installed FX pair with six unchanged counters."""
+    from . import native_inline_grouped as grouped
+    from . import native_inline_grouped_valve as valve
+    from . import native_parallel_history as history
+    from . import native_parallel_valve_history as connection
+
+    identity = intent["identity"]
+    graph = intent["compilation"]
+    phase = intent["change_kind"]
+    evidence = graph.get("fan_history") or {}
+    if not identity_matches(identity) or not history.unchanged(evidence.get("measurement", {})):
+        raise ValueError("Require the exact FX pilot and all six unchanged totals.")
+    timer = evidence["measurement"]["points"]["temporary_occupancy"]
+    seconds = timer["saved"]["seconds"]
+    if (
+        not seconds
+        or not timer.get("object")
+        or counter.get("object") != timer["object"]
+        or counter.get("property") != 33
+        or counter.get("saved_seconds") != 0
+        or counter.get("application_seconds") != seconds
+        or counter.get("live_seconds") != seconds
+    ):
+        raise ValueError("Check the original FX occupancy time and the isolated zero in storage.")
+    if phase == grouped.KIND:
+        if evidence.get("profile") == history.UNCHANGED and observation(identity, graph):
+            return
+    elif phase == valve.KIND:
+        source = intent["valve_request"]["observation_receipt_id"]
+        original = storage.receipt(source)["intent"]
+        if (
+            evidence.get("profile") == connection.MATCHED
+            and graph.get("heat_proof") == "fan-status"
+            and graph.get("controls_outputs") is True
+            and graph.get("observation", {}).get("receipt_id") == source == original["id"]
+            and original["change_kind"] == grouped.KIND
+            and original["identity"] == identity
+            and original["target"] == intent["target"]
+            and observation(identity, original["compilation"])
+        ):
+            return
+    raise ValueError(
+        "Select the installed release-60 floating observation or its valve connection."
+    )

@@ -290,9 +290,21 @@ to an acknowledged inline installation or retained application restore.
    preserves the installed application and the original receipt history.
    An inconclusive result requires readback. Do not repeat the write.
 
+#### FX floating fan on firmware 6.0.0.0165
+
+Select `expected_firmware=6.0.0.0165` explicitly for an FX-PCV1630-0
+running the reviewed floating fan observation or its verified valve
+connection. The six original counters must match both preflight reads.
+The installed application and running temporary occupancy timer must
+agree with the original positive time. Two independent captures must
+confirm that only the saved time reset to zero. Use the installed
+review and apply steps above. This path excludes returned images,
+restores, changed fan history and command-only fans. Qualification uses
+an isolated protocol peer. Verify each installation on its own controller.
+
 #### Temporary occupancy measured before a parallel transfer
 
-Use the measured option only if the grouped parallel transfer receipt
+On supported 6.2 releases, use the measured option only if the grouped parallel transfer receipt
 confirmed all six totals. The measured timer may have advanced beyond
 the original saved value. It may also match a positive original value
 when the occupancy change count stayed fixed and the fan command and
