@@ -68,6 +68,7 @@ async def selected(
             **target,
             **source,
             operation_id="read-grouped-fan-history",
+            command_only=options.get("heat_proof") == "fan-command",
             include_occupancy=include_occupancy,
         ),
     )

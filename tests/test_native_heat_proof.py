@@ -17,8 +17,8 @@ from .test_native_parallel_zone import zone_source
 from .test_native_reheat_60 import source
 
 
-def no_contact():
-    files = zone_source()
+def no_contact(*, model="MS-VMA1630-0"):
+    files = zone_source(model=model)
     app = MoiIdentity(files[3])
     pieces = []
     for row in app.records:

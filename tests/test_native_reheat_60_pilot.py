@@ -203,7 +203,8 @@ async def connect_valve(link, monkeypatch, req, applied, *, recover=None):
             layout="ordered-activities",
             include_identifier_counts=True,
             parallel_fan=True,
-            heat_proof="fan-status",
+            heat_proof=req.heat_proof,
+            low_gain=req.low_gain,
             zone_state=True,
             sampling=req.sampling,
             first_instance=req.first_instance,
@@ -226,11 +227,12 @@ async def connect_valve(link, monkeypatch, req, applied, *, recover=None):
             observation_sha256=measurement["evidence_sha256"],
             control_draft_sha256=review["review_sha256"],
             parallel_fan=True,
+            low_gain=req.low_gain,
             routed_valve_reads=True,
         )
         plan = await valve.review(service, opts)
         graph = plan["compilation"]
-        assert graph["heat_proof"] == "fan-status" and len(graph["connections"]) == 1
+        assert graph["heat_proof"] == req.heat_proof and len(graph["connections"]) == 1
         assert not graph["added_objects"]
         request = valve.ValveApply(
             operation_id="fx60-valve-apply",

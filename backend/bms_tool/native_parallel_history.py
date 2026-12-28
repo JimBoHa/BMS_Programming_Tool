@@ -14,12 +14,19 @@ PROFILE = "native-paired-fan-history/1"
 UNCHANGED = "native-unchanged-fan-history/1"
 
 
+def history_classes(record):
+    """Derive the complete counter set from the reviewed, captured topology."""
+    if record.get("heat_proof") == "fan-command":
+        return totals.COMMAND_COUNTERS
+    return totals.classes(True)
+
+
 def unchanged(record):
-    """Two identical six-counter readings, each exactly as saved. No edit."""
+    """Two complete identical readings, each exactly as saved. No edit."""
     points = record.get("points", {})
     if (
         record.get("status") != "matched"
-        or set(points) != set(totals.classes(True))
+        or set(points) != set(history_classes(record))
         or not all(
             set(p.get("saved", {})) == set(totals.FIELDS)
             and p["saved"] == p.get("live")
@@ -41,7 +48,7 @@ def with_history(image, measurement):
 
     app = MoiIdentity(image)
     items = records(app)
-    for name, cid in totals.classes(True).items():
+    for name, cid in history_classes(measurement).items():
         point = measurement["points"][name]
         key = (cid << 22) | int(ObjectIdentifier(point["object"])[1])
         if (
@@ -65,7 +72,10 @@ def checked_history(capture, files, samples, binding):
         and isinstance(samples[0], dict)
         and totals.OCCUPANCY in samples[0]
     )
-    points, saved, image = totals.retained(files, capture["identity"], include_occupancy=include)
+    relay = bool(include and totals.relay_only(samples[0]))
+    points, saved, image = totals.retained(
+        files, capture["identity"], include_occupancy=include, command_only=relay
+    )
     if not (
         isinstance(samples, list)
         and len(samples) == 2
@@ -90,8 +100,12 @@ def checked_history(capture, files, samples, binding):
     return evidence
 
 
-async def measure(native, session, capture, files, binding, *, include_occupancy=False):
-    points, _, _ = totals.retained(files, capture["identity"], include_occupancy=include_occupancy)
+async def measure(
+    native, session, capture, files, binding, *, include_occupancy=False, command_only=False
+):
+    points, _, _ = totals.retained(
+        files, capture["identity"], include_occupancy=include_occupancy, command_only=command_only
+    )
     missed = []
     with preflight.scope(session, preflight.FAN_TOTALS, missed):
         samples = await totals.sample_pair(native, session, capture["identity"], points)
@@ -101,7 +115,10 @@ async def measure(native, session, capture, files, binding, *, include_occupancy
 def same_inputs(history, files):
     """The installed graph must use the same fan hardware. Never reduce any stored total."""
     points, saved, _ = totals.retained(
-        files, history["identity"], include_occupancy=totals.OCCUPANCY in history["points"]
+        files,
+        history["identity"],
+        include_occupancy=totals.OCCUPANCY in history["points"],
+        command_only=history.get("heat_proof") == "fan-command",
     )
     for name, point in points.items():
         row = history["points"][name]
@@ -111,11 +128,21 @@ def same_inputs(history, files):
             raise ValueError("The current fan inputs or totals differ from the reviewed pair.")
 
 
-def includes_occupancy(storage, receipt_id):
+def return_scope(storage, receipt_id):
     """Recover the reviewed scope from the selected application, never from a point supplied by a caller."""
     parent = storage.receipt(receipt_id, include_events=False)["intent"]
     measured = parent.get("compilation", {}).get("fan_history", {}).get("measurement", {})
-    return totals.OCCUPANCY in measured.get("points", {})
+    include = totals.OCCUPANCY in measured.get("points", {})
+    relay = parent["compilation"].get("heat_proof") == "fan-command"
+    if relay != (measured.get("heat_proof") == "fan-command") or (
+        relay and not unchanged(measured)
+    ):
+        raise ValueError("The installed profile and fan counters differ.")
+    return include, relay
+
+
+def includes_occupancy(storage, receipt_id):
+    return return_scope(storage, receipt_id)[0]
 
 
 def build(capture, files, history, output):
@@ -274,7 +301,12 @@ def grouped_copy(capture, files, sample, out, graph):
         or graph.get("shadow") is not True
         or graph.get("old_wires_replaced") != 0
         or graph.get("candidate_sha256") != sha(out)
-        or any(graph["points"][name] != sample["points"][name]["object"] for name in totals.POINTS)
+        or (graph.get("heat_proof") == "fan-command") != (sample.get("heat_proof") == "fan-command")
+        or any(
+            graph["points"].get(name) != sample["points"][name]["object"]
+            for name in sample["points"]
+            if name != totals.OCCUPANCY
+        )
     ):
         raise ValueError("Expected the confirmed output-free parallel observation.")
     changed, evidence = build(capture, files, sample, out)
@@ -288,7 +320,12 @@ def grouped_copy(capture, files, sample, out, graph):
 
 def verify_saved(files, identity, proof):
     rows = proof["measurement"]["points"]
-    points, saved, _ = totals.retained(files, identity, include_occupancy=totals.OCCUPANCY in rows)
+    points, saved, _ = totals.retained(
+        files,
+        identity,
+        include_occupancy=totals.OCCUPANCY in rows,
+        command_only=proof["measurement"].get("heat_proof") == "fan-command",
+    )
     if any(
         rows[key]["object"] != point or rows[key]["live"] != saved[key]
         for key, point in points.items()

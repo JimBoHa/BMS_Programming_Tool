@@ -14,7 +14,7 @@ def required(options, graph):
 
 def bind(capture, files, options, output, graph, samples):
     if not options.parallel_fan or graph.get("parallel_fan") is not True:
-        raise ValueError("Measured fan totals require a parallel valve and current switch.")
+        raise ValueError("Measured fan totals require a parallel fan drawing.")
     if (
         options.capture_id != capture["id"]
         or options.snapshot_sha256 != capture["evidence_sha256"]
@@ -24,13 +24,16 @@ def bind(capture, files, options, output, graph, samples):
     ):
         raise ValueError("The selected valve drawing or grouped capture has changed.")
     points, saved, digest = totals.retained(
-        files, capture["identity"], include_occupancy="occupancy_history_object" in graph
+        files,
+        capture["identity"],
+        include_occupancy="occupancy_history_object" in graph,
+        command_only=graph.get("heat_proof") == "fan-command",
     )
     if len(samples) != 2 or any(set(row) != set(points) for row in samples):
         raise ValueError("The valve history must include all reviewed counters.")
-    if any(graph["points"].get(k) != points[k] for k in totals.POINTS) or graph.get(
-        "occupancy_history_object"
-    ) != points.get(totals.OCCUPANCY):
+    if any(
+        graph["points"].get(k) != points[k] for k in points if k != totals.OCCUPANCY
+    ) or graph.get("occupancy_history_object") != points.get(totals.OCCUPANCY):
         raise ValueError("The valve drawing has different fan terminals.")
     binding = options.fan_history_binding_sha256
     if binding:
@@ -61,7 +64,10 @@ def bind(capture, files, options, output, graph, samples):
 
 async def review(native, session, options, capture, files, output, graph):
     points, _, _ = totals.retained(
-        files, capture["identity"], include_occupancy="occupancy_history_object" in graph
+        files,
+        capture["identity"],
+        include_occupancy="occupancy_history_object" in graph,
+        command_only=graph.get("heat_proof") == "fan-command",
     )
     missed = []
     with preflight.scope(session, preflight.FAN_TOTALS, missed):
@@ -106,7 +112,8 @@ def verify_counters(files, proof, *, restoring=False):
     entries = current_guard(files)[1]
     items = records(app)
     include = totals.OCCUPANCY in proof["measurement"]["points"]
-    for name, cid in totals.classes(include).items():
+    counters = history.history_classes(proof["measurement"]) if include else totals.POINTS
+    for name, cid in counters.items():
         point = proof["measurement"]["points"][name]
         instance = int(ObjectIdentifier(point["object"])[1])
         item = items.get(cid << 22 | instance)

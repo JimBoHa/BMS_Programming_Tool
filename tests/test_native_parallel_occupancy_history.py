@@ -47,8 +47,11 @@ def simulate(peer, persist):
         if str(request.reinitializedStateOfDevice) == "end-restore" and persist:
             app = self.decode_image(self.files[3])
             current = records(app)
-            data = self.files[12][:-30]
-            for cls, instance in ((239, 813), (242, 812), (168, 974)):
+            points = [(239, 813), (242, 812), (168, 974)]
+            if getattr(self, "command_only", False):
+                points.remove((242, 812))
+            data = self.files[12][: -10 * len(points)]
+            for cls, instance in points:
                 for pid in (15, 33):
                     data += slot(app.reader.scalar(current[cls << 22 | instance], pid))
             self.files[12] = data

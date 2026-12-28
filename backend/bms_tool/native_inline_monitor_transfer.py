@@ -188,10 +188,18 @@ async def operating_state(
             and compilation.get("old_wires_replaced") == 0
             and compilation.get("activity_layout", {}).get("record_order") == "parent-first"
         )
+        relay = compilation.get("heat_proof") == "fan-command"
+        if relay and not (
+            drawing
+            and compilation.get("zone_state") is True
+            and floating is None
+            and fan == {"fan_command"}
+        ):
+            raise ValueError("A relay-only fan needs the reviewed zone observation.")
         if (
             not (trial or drawing)
             or compilation.get("parallel_fan") is not True
-            or len(fan) != 2
+            or len(fan) != (1 if relay else 2)
             or (
                 floating is not None
                 and not (
@@ -205,7 +213,7 @@ async def operating_state(
             raise ValueError("An explicit parallel fan observation is required.")
         if readings["valve"] != 0 or readings["damper"] != 0:
             raise ValueError("Wait for the parallel valve and damper commands to be at rest.")
-        readings.update(await fan_at_rest(native, session, points))
+        readings.update(await fan_at_rest(native, session, points, command_only=relay))
     return readings
 
 

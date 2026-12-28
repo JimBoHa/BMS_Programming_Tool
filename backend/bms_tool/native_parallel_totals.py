@@ -17,12 +17,18 @@ PROFILE = "native-parallel-fan-totals/1"
 FIELDS = {"changes": 15, "seconds": 33}
 POINTS = {"fan_command": 239, "fan_status": 242}
 OCCUPANCY = "temporary_occupancy"
+COMMAND_COUNTERS = {"fan_command": 239, OCCUPANCY: 168}
+
+
+def relay_only(points):
+    return set(points) == COMMAND_COUNTERS.keys()
 
 
 class FanTotalsReview(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     capture_id: Identifier
     snapshot_sha256: Hash
+    command_only: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     include_occupancy: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
@@ -30,7 +36,7 @@ def classes(include_occupancy):
     return {**POINTS, OCCUPANCY: 168} if include_occupancy else POINTS
 
 
-def retained(files, identity, *, include_occupancy=False):
+def retained(files, identity, *, include_occupancy=False, command_only=False):
     _, app, *_ = merged(files)
     from . import native_reheat_60_pilot as fx
 
@@ -51,12 +57,28 @@ def retained(files, identity, *, include_occupancy=False):
     # The same history survives a change to the heat wire. Identify the
     # existing relay chain independently for the captured and installed images.
     zones = [b for b in graph["blocks"] if b["class_id"] == 536 and b.get("name") == "FAN OUTPUT"]
+    if command_only and not (
+        zones
+        and include_occupancy
+        and not legacy
+        and summary["format_versions"] == {"acs": 62, "dmcs": 62}
+        and identity["model-name"] == "FX-PCV1630-0"
+        and identity["firmware-revision"] == FIRMWARE
+    ):
+        raise ValueError(
+            "A relay-only fan requires a release-62 zone and temporary occupancy totals."
+        )
     if legacy and not zones:
         raise ValueError("Release 60 requires an assigned zone-state fan.")
     if zones:
         from .native_parallel_reheat import zone_coil
 
-        physical, _ = zone_coil(app, graph, release=60 if legacy else 62, heat_proof="fan-status")
+        physical, _ = zone_coil(
+            app,
+            graph,
+            release=60 if legacy else 62,
+            heat_proof="fan-command" if command_only else "fan-status",
+        )
         if legacy and physical["valve"]["class_id"] != 251:
             raise ValueError("Release 60 requires a floating heating valve.")
     else:
@@ -76,7 +98,8 @@ def retained(files, identity, *, include_occupancy=False):
         selector = app.reader.scalar(zone, 75)
         if not isinstance(selector, str) or not selector.startswith("binary-value,"):
             raise ValueError("Expected a binary temporary occupancy point.")
-    for name, cid in classes(include_occupancy).items():
+    expected = COMMAND_COUNTERS if command_only else classes(include_occupancy)
+    for name, cid in expected.items():
         points[name] = app.reader.scalar(physical[name], 75)
         instance = int(ObjectIdentifier(points[name])[1])
         saved[name] = {}
@@ -127,6 +150,10 @@ def compare(points, saved, samples):
         live = samples[-1][name]
         delta = {k: live[k] - saved[name][k] for k in FIELDS}
         rows[name] = {"object": obj, "saved": saved[name], "live": live, "delta": delta}
+    if relay_only(points):
+        if samples[0] != samples[1]:
+            return rows, "unstable"
+        return rows, "matched" if samples[-1] == saved else "diverged"
     command, proof = (rows[name]["delta"] for name in ("fan_command", "fan_status"))
     if samples[0] != samples[1]:
         status = "unstable"
@@ -211,7 +238,7 @@ async def read_station(native, session, identity, points):
         await native.path._read(session, identity["device"], "system-status")
     ) != 0:
         raise ValueError("Fan controller identity or operating state differs from the backup.")
-    await fan_at_rest(native, session, points)
+    await fan_at_rest(native, session, points, command_only=relay_only(points))
     if OCCUPANCY in points:
         oid = points[OCCUPANCY]
         for pid, dtype, expected in (
@@ -257,6 +284,11 @@ def binding(capture, image, rows, status, samples):
     """Stable evidence excludes timestamps and individual read retries."""
     return {
         "profile": PROFILE,
+        **(
+            {"heat_proof": "fan-command", "physical_proof_verified": False}
+            if relay_only(rows)
+            else {}
+        ),
         "target": capture["target"],
         "identity": capture["identity"],
         "capture_id": capture["id"],
@@ -285,7 +317,10 @@ async def review(native, options):
             raise ValueError("Reselect the original backup before reading fan totals.")
         identity = capture["identity"]
         points, saved, image = retained(
-            files, identity, include_occupancy=options.include_occupancy
+            files,
+            identity,
+            include_occupancy=options.include_occupancy,
+            command_only=options.command_only,
         )
         missed = []
         async with native.path._path(options) as session:

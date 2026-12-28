@@ -3,12 +3,16 @@
 from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, Unsigned
 
 
-async def fan_at_rest(native, session, points):
+async def fan_at_rest(native, session, points, *, command_only=False):
     """Require a quiet relay, matching independent proof, and an unoverridden output."""
+    if command_only and "fan_status" in points:
+        raise ValueError("An installed fan contact cannot be ignored.")
     for key, name, terminal, pin, number in (
         ("fan_status", "SF-S", "UI IN2", 519, 2),
         ("fan_command", "SF-C", "BO OUT1", 990, 1),
     ):
+        if key == "fan_status" and command_only:
+            continue
         obj = points[key]
         for pid, kind, expected in (
             (77, CharacterString, name),
@@ -38,4 +42,4 @@ async def fan_at_rest(native, session, points):
         or int(slots[-1].enumerated) != 0
     ):
         raise ValueError("The parallel fan needs an inactive automatic output with no override.")
-    return {"fan_command": 0, "fan_status": 0}
+    return {"fan_command": 0} if command_only else {"fan_command": 0, "fan_status": 0}

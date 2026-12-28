@@ -82,7 +82,7 @@ class NativeSnapshotRestoreOperations:
                     from . import native_parallel_history as history
 
                     capture, source_files = history.original(self.storage, request)
-                    with_occupancy = history.includes_occupancy(
+                    with_occupancy, command_only = history.return_scope(
                         self.storage, options.fan_monitor_receipt_id
                     )
                     measured, misses = await history.measure(
@@ -92,6 +92,7 @@ class NativeSnapshotRestoreOperations:
                         source_files,
                         options.fan_history_binding_sha256,
                         include_occupancy=with_occupancy,
+                        command_only=command_only,
                     )
                     fan_return = (options.fan_monitor_receipt_id, measured)
             output, reloaded, compilation = compile_restore(

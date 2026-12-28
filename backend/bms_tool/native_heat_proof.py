@@ -182,9 +182,10 @@ def validate_selection(options):
             raise ValueError("Select an explicit interlock for the zone-state drawing.")
         return
     if (
-        mode not in ("fan-status", "inline-flow")
-        or options.parallel_fan is not (mode == "fan-status")
-        or (zone and mode != "fan-status")
+        mode not in ("fan-status", "fan-command", "inline-flow")
+        or options.parallel_fan is not (mode in ("fan-status", "fan-command"))
+        or (zone and mode == "inline-flow")
+        or (mode == "fan-command" and not zone)
         or options.sampling != "alternating-pulses"
         or getattr(options, "early_taper", False)
         or getattr(options, "parallel_archive_sha256", None)

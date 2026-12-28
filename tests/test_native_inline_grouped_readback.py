@@ -312,6 +312,12 @@ async def check_receipt(
                     )
                     if getattr(tick, "connected_valve", False):
                         current["actual_valve"] = 0.0
+                elif intent["compilation"].get("heat_proof") == "fan-command":
+                    current.update(
+                        fan_command=False, fan_requested=False, permit=False, proposed_valve=0.0
+                    )
+                    if getattr(tick, "connected_valve", False):
+                        current["actual_valve"] = 0.0
                 elif "fan_command" in lookups:
                     current.update(
                         fan_command=False, fan_contact=False, fan_requested=False, fan_proven=False
