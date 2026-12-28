@@ -127,7 +127,7 @@ BROWSER = [
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
 BACKEND_CASES = 2063
-BROWSER_CASES = 569
+BROWSER_CASES = 570
 PREFILL_CASES = 6
 
 
