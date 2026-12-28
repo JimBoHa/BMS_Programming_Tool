@@ -1422,9 +1422,14 @@ profile with a separate fan contact.
 The standard transfer path still rejects a fan output held by a higher
 priority. Do not clear an existing override to obtain a passing review.
 
-### Relay-only heat on firmware 6.2.0.1054
+### Relay-only heat on FX firmware 6.2
 
-Select this profile only for an FX-PCV1630-0 with zone-state fan logic,
+This profile supports FX-PCV1630-0 backups in native format 62/62 on
+firmware 6.2.0.1054 and 6.2.2.6. If the firmware changes after review,
+capture the new application and review it again. The previous review
+expires even when both releases are supported.
+
+Select this profile only for zone-state fan logic with
 a fixed-speed relay on OUT1, discharge sensor on IN1 and proportional
 heat on OUT4. The retained drawing must have no current switch, SF-S
 or competing input on IN2. A missing trend or an offline switch is
@@ -1451,8 +1456,14 @@ insufficient evidence. Check the installed wiring independently.
    airflow alone cannot permit heat. The controller has no way to
    confirm that the fan motor actually ran.
 
-The observation, connection and return have been exercised with an
-authored protocol peer. Field qualification remains separate.
+For grouped parallel reheat on 6.2.2.6, a schedule input that falls back
+to Not Set requires the saved local Unoccupied module, its exact wiring
+and a matching live effective state. A second Auto reissue is excluded
+from this path. Verify the schedule priority again after each restart.
+
+The isolated tests cover both firmware versions, including return to the
+original program and refusal of a held relay. Field operation and
+physical motor response need independent evidence.
 
 ## FX release 60 floating valve drafts
 

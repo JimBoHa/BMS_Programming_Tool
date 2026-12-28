@@ -20,6 +20,15 @@ OCCUPANCY = "temporary_occupancy"
 COMMAND_COUNTERS = {"fan_command": 239, OCCUPANCY: 168}
 
 
+def supports_command_zone(identity):
+    """Only these FX versions share the reviewed zone relay and counter layout."""
+    return (
+        identity.get("vendor-identifier") == 5
+        and identity.get("model-name") == "FX-PCV1630-0"
+        and identity.get("firmware-revision") in (FIRMWARE, "6.2.2.6")
+    )
+
+
 def relay_only(points):
     return set(points) == COMMAND_COUNTERS.keys()
 
@@ -62,8 +71,7 @@ def retained(files, identity, *, include_occupancy=False, command_only=False):
         and include_occupancy
         and not legacy
         and summary["format_versions"] == {"acs": 62, "dmcs": 62}
-        and identity["model-name"] == "FX-PCV1630-0"
-        and identity["firmware-revision"] == FIRMWARE
+        and supports_command_zone(identity)
     ):
         raise ValueError(
             "A relay-only fan requires a release-62 zone and temporary occupancy totals."

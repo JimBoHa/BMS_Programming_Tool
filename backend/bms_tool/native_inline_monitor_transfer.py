@@ -326,6 +326,7 @@ async def guard_network_commands(
     native, session, identity, files, root, options=None, *, grouped_observation=False
 ):
     """A program restart can clear a supervisory command even when its fallback matches."""
+    from .native_parallel_totals import supports_command_zone
     from .native_reheat_60_pilot import identity_matches
 
     window = grouped_observation or getattr(options, "window_probe", "off") != "off"
@@ -336,9 +337,18 @@ async def guard_network_commands(
     )
     reissue = getattr(options, "scheduled_reissue_object", None)
     local = getattr(options, "local_unoccupied_module", None)
+    # Require the same explicit binding and re-read the live effective output
+    # on both stages. A Not Set network value alone cannot establish the fallback.
+    fx_grouped_fallback = (
+        grouped_observation
+        and getattr(options, "parallel_fan", False) is True
+        and identity["firmware-revision"] == "6.2.2.6"
+        and supports_command_zone(identity)
+        and not getattr(options, "auto_reissue_object", None)
+    )
     if local and (
         not reissue
-        or (identity["firmware-revision"] != FIRMWARE and not fx_fan)
+        or (identity["firmware-revision"] != FIRMWARE and not fx_fan and not fx_grouped_fallback)
         or not (
             grouped_observation
             or getattr(options, "window_probe", "off") in ("airflow-30", "clock-30")
