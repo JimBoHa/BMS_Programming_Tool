@@ -724,9 +724,11 @@ Confirm valve behavior separately with live measurements.
 Grouped observation and proportional valve reviews can check many proposed
 identifiers before inspecting the network inputs. If the route misses a
 priority, status or device identity reply, the tool can repeat that read at
-the same station. This includes the application software version. A
-different identity still stops the transfer. Each review and each final
-check has its own retry budget.
+the same station. This includes the application software version and the
+status flags on the relay, current switch and temporary occupancy input.
+The reader checks the new reply. Any unhealthy fan flag or changed
+identity still stops the transfer. Each review and each final check has
+its own retry budget.
 
 The reader waits up to four seconds for selected station metadata. It can
 make up to two more attempts for an unanswered read, with pauses of 250
