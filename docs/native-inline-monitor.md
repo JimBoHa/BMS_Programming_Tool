@@ -1504,6 +1504,10 @@ results remains inspection-only.
    permit heat. Check the discharge limit, active command and feedback after
    restart. Save the final backup separately.
 
+If the installed occupancy timer runs at its original positive value
+but the saved value reads zero, follow the [FX timer review](native-application-transfer.md#fx-floating-fan-on-firmware-6000165).
+Keep the receipt pending until a fresh read verifies the saved time.
+
 The loopback controller exercises observation installation, activation, readback
 and recovery. Physical valve direction, heat response, field persistence and
 counter retention after a power cycle require separate measurements.

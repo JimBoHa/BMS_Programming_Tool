@@ -15,6 +15,7 @@ from bacpypes3.primitivedata import Boolean, CharacterString, Enumerated, Object
 from pydantic import Field, StrictBool, model_validator
 
 from . import native_monitor_return as recovery
+from . import native_reheat_60_pilot as fx60
 from . import native_runtime_calibration as calibration
 from .application_preservation import runtime_parameter_changes
 from .application_store import utc
@@ -49,7 +50,7 @@ class CheckpointApply(StrictModel):
 class InstalledReview(CheckpointReview):
     """Separate, explicit workflow for the image the application writer just installed."""
 
-    expected_firmware: Literal["6.2.2.6", "6.2.0.1054"] = "6.2.2.6"
+    expected_firmware: Literal["6.2.2.6", "6.2.0.1054", "6.0.0.0165"] = "6.2.2.6"
     recover_missing_file_reply: StrictBool = False
     max_extra_file_reads: int = Field(
         default=1, strict=True, ge=1, le=3, exclude_if=lambda v: v == 1
@@ -104,7 +105,7 @@ def installed_source(native, options, record):
         or intent["target"] != native.target(options)
         or identity["device"] != options.device
         or identity["model-name"] not in CHECKPOINT_MODELS
-        or options.expected_firmware not in ("6.2.2.6", "6.2.0.1054")
+        or options.expected_firmware not in ("6.2.2.6", "6.2.0.1054", fx60.FIRMWARE)
         or identity["firmware-revision"] != options.expected_firmware
         or native.bacnet.config != intent["connector_config"]
         or intent.get("application_transfer_confirmed") is not True
@@ -138,6 +139,8 @@ def installed_source(native, options, record):
     native.instances._endpoint(options, native.bacnet.require())
     kind = intent["change_kind"]
     operation = INLINE_OPERATIONS.get(kind)
+    if options.expected_firmware == fx60.FIRMWARE:
+        fx60.require_installed_timer(native.storage, intent, outcome.get("counter_readback") or {})
     if (
         kind == "application-restore"
         and intent["operation_profile"] == restore.PROFILE
@@ -175,6 +178,12 @@ def installed_source(native, options, record):
 def source(native, options):
     record = native.storage.receipt(options.receipt_id)
     if isinstance(options, InstalledReview):
+        if options.expected_firmware == fx60.FIRMWARE and (
+            options.verify_returned_valve
+            or options.verify_recovered_restore
+            or options.measured_history_sha256
+        ):
+            raise ValueError("Release 60 requires the installed program with unchanged counters.")
         if options.verify_returned_valve:
             from .native_valve_return import counter_source
 

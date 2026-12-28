@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The FX floating fan pilot can check [saved occupancy time](docs/native-application-transfer.md#fx-floating-fan-on-firmware-6000165)
+on an installed observation or its valve connection. The firmware pin,
+original positive time and all six counters must agree before review.
+Keep isolated protocol results separate from live restart evidence.
+
 Parallel valve review can retain current adaptive tuning from the selected
 controller and account for a fan cycle whose two transitions straddle a
 saved counter update. [Review the installation and fan evidence](docs/native-inline-monitor.md#saved-tuning-and-fan-cycles)

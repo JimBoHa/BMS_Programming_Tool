@@ -102,6 +102,34 @@ def test_grouped_fx60_preserves_counter_history_and_floating_output():
     assert image == output and change["fan_history"]["profile"] == history.UNCHANGED
     assert len(reading["samples"][0]) == 3
 
+    timer = change["fan_history"]["measurement"]["points"]["temporary_occupancy"]
+    counter = dict(
+        object=timer["object"],
+        property=33,
+        saved_seconds=0,
+        application_seconds=223,
+        live_seconds=223,
+    )
+    intent = dict(identity=identity, compilation=change, change_kind=group.KIND)
+    pilot.require_installed_timer(None, intent, counter)
+    for key, value in (
+        ("property", 15),
+        ("object", points["fan_command"]),
+        ("saved_seconds", 1),
+        ("live_seconds", 222),
+        ("application_seconds", 224),
+    ):
+        with pytest.raises(ValueError, match="isolated zero"):
+            pilot.require_installed_timer(None, intent, {**counter, key: value})
+    for different in (
+        dict(change_kind="application-restore"),
+        dict(identity={**identity, "model-name": "MS-VMA1630-0"}),
+        dict(compilation={**change, "heat_proof": "fan-command"}),
+        dict(compilation={**change, "fan_history": {}}),
+    ):
+        with pytest.raises(ValueError):
+            pilot.require_installed_timer(None, {**intent, **different}, counter)
+
 
 @pytest.mark.parametrize(
     "field,bad",
@@ -141,34 +169,7 @@ def test_unproven_fx60_selection_is_rejected(field, bad):
 @pytest.mark.parametrize("activate", [False, True], ids=["observation", "control"])
 async def test_retain_install_then_recover_floating_observation(native_link, monkeypatch, activate):
     peer, _, _, service, _ = native_link
-    terminals = {
-        31: CharacterString("BO OUT2,BO OUT3"),
-        990: Unsigned(2),
-        991: Unsigned(3),
-        3478: Real(77),
-    }
-    monkeypatch.setattr(
-        relay,
-        "observation_peer",
-        partial(relay.observation_peer, floating=terminals, firmware=pilot.FIRMWARE),
-    )
-    monkeypatch.setattr(counters, "files", lambda omit, model: backup())
-    setup = counters.target_with_counter
-
-    async def originals(link):
-        result = await setup(link, release=pilot.FIRMWARE)
-        for key in result[3]:
-            result[3][key] = [6 if key[1] == 15 else 75]
-        return result
-
-    monkeypatch.setattr(counters, "target_with_counter", originals)
-    req, plan, image, _ = await occupancy.exercise(
-        native_link,
-        monkeypatch,
-        combined=True,
-        unchanged=True,
-        interlock={"heat_proof": "fan-status", "zone_state": True},
-    )
+    req, plan, image, _ = await prepare_fx60(native_link, monkeypatch)
     before = dict(peer.files)
     assert plan["compilation"]["fan_history"]["profile"] == history.UNCHANGED
     assert not plan["compilation"]["controls_outputs"]
@@ -188,7 +189,7 @@ async def test_retain_install_then_recover_floating_observation(native_link, mon
     assert service.storage.load(req.capture_id)[1] == before
 
 
-async def connect_valve(link, monkeypatch, req, applied):
+async def connect_valve(link, monkeypatch, req, applied, *, recover=None):
     peer, _, _, service, target = link
     current = applied["intent"]["compilation"]
     peer.grouped_settings = {ref["object"]: key for key, ref in current["new_avs"].items()}
@@ -240,8 +241,11 @@ async def connect_valve(link, monkeypatch, req, applied):
             fan_history_confirmed=True,
         )
         result = await service.apply_reviewed(request, default_edit=False, inline_kind=valve.KIND)
-        assert result["result"]["status"] == "verified" and not result["pending"], result["result"]
-        assert result["result"]["fan_history_readback"]["matched"]
+        if recover:
+            result = await recover(result)
+        proof = result["latest_readback"] if recover else result["result"]
+        assert proof["status"] == "verified" and not result["pending"], proof
+        assert proof["fan_history_readback"]["matched"]
         assert valve.reconstruct(service, result["intent"]) == peer.files[3] == desired
         results.append(result)
         tick.connected_valve = True
@@ -259,3 +263,86 @@ async def connect_valve(link, monkeypatch, req, applied):
     )
     (result,) = results
     return result
+
+
+async def prepare_fx60(native_link, monkeypatch):
+    terminals = {
+        31: CharacterString("BO OUT2,BO OUT3"),
+        990: Unsigned(2),
+        991: Unsigned(3),
+        3478: Real(77),
+    }
+    monkeypatch.setattr(
+        relay,
+        "observation_peer",
+        partial(relay.observation_peer, floating=terminals, firmware=pilot.FIRMWARE),
+    )
+    monkeypatch.setattr(counters, "files", lambda omit, model: backup())
+    setup = counters.target_with_counter
+
+    async def originals(link):
+        result = await setup(link, release=pilot.FIRMWARE)
+        for key in result[3]:
+            result[3][key] = [6 if key[1] == 15 else 75]
+        return result
+
+    monkeypatch.setattr(counters, "target_with_counter", originals)
+    return await occupancy.exercise(
+        native_link,
+        monkeypatch,
+        combined=True,
+        unchanged=True,
+        interlock={"heat_proof": "fan-status", "zone_state": True},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("activate", [False, True], ids=["observation", "control"])
+async def test_installed_fx60_saved_time(native_link, monkeypatch, activate):
+    from bms_tool import native_elapsed_checkpoint as timer
+
+    from .test_native_elapsed_checkpoint import confirm
+    from .test_native_measured_elapsed import missing_seconds
+
+    peer, _, _, service, target = native_link
+    req, plan, _, _ = await prepare_fx60(native_link, monkeypatch)
+    if activate:
+        observation = await occupancy.group.install(service, plan, True)
+        assert observation["result"]["status"] == "verified" and not observation["pending"]
+    sent = missing_seconds(peer, released=False, changes=6, seconds=223)
+
+    async def recover(installed):
+        assert (
+            installed["pending"] and installed["result"]["counter_readback"]["saved_seconds"] == 0
+        )
+        rid = installed["intent"]["id"]
+        again = await service.reconcile(receipt_id=rid, operation_id="read-fx60-unchanged-time")
+        assert (
+            again["pending"] and again["latest_readback"]["counter_readback"]["saved_seconds"] == 0
+        )
+        args = timer.InstalledReview(
+            **target,
+            operation_id="review-fx60-time",
+            receipt_id=rid,
+            expected_firmware=pilot.FIRMWARE,
+            verify_inactive_priority_16=True,
+        )
+        before = dict(peer.files)
+        with pytest.raises(ValueError, match="pending installation"):
+            await timer.review(service, args.model_copy(update={"expected_firmware": "6.2.0.1054"}))
+        review = await timer.review(service, args)
+        assert review["expected_firmware"] == pilot.FIRMWARE and not sent
+        assert review["counter"]["seconds"] == 223 and review["history"]["change_count"] == 6
+        final = await timer.apply(service, confirm(review), installed=True)
+        assert final["latest_readback"]["status"] == "verified" and not final["pending"]
+        assert final["latest_readback"]["fan_history_readback"]["matched"]
+        assert peer.files == {**before, 12: before[12][:-5] + slot(223)}
+        with pytest.raises(ValueError):
+            await timer.review(service, args)
+        assert sent == [("binary-value,974", 33, None, None, 223)]
+        return final
+
+    if activate:
+        await connect_valve(native_link, monkeypatch, req, observation, recover=recover)
+    else:
+        await recover(await occupancy.group.install(service, plan, True))
