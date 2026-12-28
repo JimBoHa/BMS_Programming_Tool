@@ -1667,6 +1667,24 @@ class NativeApplications(
             return result
         if not result.get("operational"):
             result["error"] = "The new identity responds, but the controller is not operational."
+            if inline_operation is not None and result.get("system_status") == 2:
+                from .native_application_start_failure import inspect_failed_start, retained_fx
+
+                if retained_fx(intent, identity):
+                    proof = await inspect_failed_start(
+                        self, session, intent, identity, inline_image
+                    )
+                    if proof is not None:
+                        result.update(
+                            application_start=proof,
+                            read_only=True,
+                            backup_effects={
+                                **backup_effects(),
+                                "scope": "FX disabled application image comparison",
+                                "possible_state_commands": [],
+                                "file_reads": [3],
+                            },
+                        )
             return result
         options = DeviceDetailsRequest(**intent["target"], device=identity["device"])
         try:

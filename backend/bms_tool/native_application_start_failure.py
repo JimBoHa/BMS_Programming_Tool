@@ -5,10 +5,33 @@ from bacpypes3.basetypes import (
     AtomicReadFileRequestAccessMethodChoice,
     AtomicReadFileRequestAccessMethodChoiceStreamAccess,
 )
+from bacpypes3.primitivedata import Boolean
 
 from .application_files import MAX_FILE_BYTES
 from .moi_identity import sha
 from .native_snapshot_restore import require_restore_source
+
+
+def retained_fx(intent, identity):
+    """Only the retained-identity, output-free FX floating pilot can use this path."""
+    from . import native_inline_grouped as grouped
+    from . import native_reheat_60_pilot as fx
+
+    return (
+        identity == intent["identity"]
+        and intent.get("change_kind") == grouped.KIND
+        and intent.get("operation_profile") == grouped.PROFILE
+        and intent.get(grouped.CONFIRMATION) is True
+        and intent.get("application_transfer_confirmed") is True
+        and fx.observation(identity, intent.get("compilation", {}))
+    )
+
+
+async def check_disabled_fx(native, session, intent):
+    if await native.input_atomic(session, "575,1", 673, Boolean):
+        raise ValueError("The FX application is enabled. Do not return a failed drawing.")
+    if int(await native.path._read(session, intent["identity"]["device"], "system-status")) != 2:
+        raise ValueError("The FX controller no longer reports Download Required.")
 
 
 async def inspect_failed_start(native, session, intent, identity, candidate):
@@ -19,7 +42,8 @@ async def inspect_failed_start(native, session, intent, identity, candidate):
         "object-name": "No Application",
         "application-software-version": "",
     }
-    if identity != empty:
+    retained = retained_fx(intent, identity)
+    if identity != empty and not retained:
         return None
     receipt = native.storage.receipt(intent["id"])
     result = receipt.get("result") or {}
@@ -51,6 +75,10 @@ async def inspect_failed_start(native, session, intent, identity, candidate):
         kind = str(await native.path._read(session, "file,3", "file-type")).lower()
         if mode != 2 or kind != ".moi" or not 0 < len(candidate) <= size <= MAX_FILE_BYTES:
             raise ValueError("Current controller state or application archive bounds differ.")
+        if retained:
+            if size != len(candidate) or result.get("system_status") != 2:
+                raise ValueError("The retained FX failure or acknowledged length differs.")
+            await check_disabled_fx(native, session, intent)
         stamp = await native.path._read(session, dev, "last-restore-time")
         restored_at = getattr(stamp, "dateTime", None)
         if restored_at is None or restored_at.is_special:
@@ -94,6 +122,9 @@ async def inspect_failed_start(native, session, intent, identity, candidate):
             raise ValueError(
                 "Controller identity or startup state changed during the archive read."
             )
+        if retained:
+            await check_disabled_fx(native, session, intent)
+            proof["retained_disabled_fx"] = True
         before, _ = native.storage.load(intent["backup_id"])
         if (
             before["identity"] != intent["identity"]

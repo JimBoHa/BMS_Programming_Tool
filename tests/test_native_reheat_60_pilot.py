@@ -346,3 +346,81 @@ async def test_installed_fx60_saved_time(native_link, monkeypatch, activate):
         await connect_valve(native_link, monkeypatch, req, observation, recover=recover)
     else:
         await recover(await occupancy.group.install(service, plan, True))
+
+
+async def test_failed_fx_observation_retaining_its_identity(native_link, monkeypatch):
+    from bacpypes3.apdu import ReadPropertyACK
+    from bacpypes3.basetypes import DateTime, TimeStamp
+    from bacpypes3.constructeddata import Any
+    from bacpypes3.primitivedata import Date, ObjectIdentifier, Time
+    from bms_tool import native_failed_start_return as recovery
+
+    from .test_native_default_transfer import mutations
+    from .test_native_failed_start_return import action
+
+    peer, _, _, service, target = native_link
+    req, plan, trial, _ = await prepare_fx60(native_link, monkeypatch)
+    original = merged(dict(peer.files))[0]
+    peer.decode_image(original)
+    peer.mode = "not-operational"
+    sent = await occupancy.group.install(service, plan, True)
+    assert sent["pending"] and sent["result"]["protocol_accepted"]
+    assert sent["result"]["system_status"] == 2
+    assert peer.files[3] == trial
+    rid = sent["intent"]["id"]
+    previous = peer.do_ReadPropertyRequest
+    enabled = True
+
+    async def read(request):
+        prop = str(request.propertyIdentifier)
+        if (
+            request.objectIdentifier == ObjectIdentifier((575, 1))
+            and int(request.propertyIdentifier) == 673
+        ):
+            value = Boolean(enabled)
+        elif prop == "last-restore-time":
+            value = TimeStamp(dateTime=DateTime(date=Date("2020-01-03"), time=Time("03:04:05")))
+        elif prop == "file-size":
+            value = Unsigned(len(peer.files[3]))
+        else:
+            return await previous(request)
+        await peer.response(
+            ReadPropertyACK(
+                context=request,
+                objectIdentifier=request.objectIdentifier,
+                propertyIdentifier=request.propertyIdentifier,
+                propertyValue=Any(value),
+            )
+        )
+
+    peer.do_ReadPropertyRequest = read
+    before = list(mutations(peer))
+    options = recovery.Review(**target, receipt_id=rid, operation_id="review-disabled-fx")
+    denied = await service.reconcile(receipt_id=rid, operation_id="reject-enabled-fx")
+    assert denied["latest_readback"]["application_start"]["status"] == "unconfirmed"
+    with pytest.raises(ValueError):
+        await recovery.review(service, options)
+    enabled = False
+    mark = await service.reconcile(receipt_id=rid, operation_id="inspect-disabled-fx")
+    proof = mark["latest_readback"]["application_start"]
+    assert proof["retained_disabled_fx"] and proof["compared_bytes"] == len(trial)
+    plan = await recovery.review(service, options)
+    enabled = True
+    with pytest.raises(ValueError):
+        await recovery.apply(service, action(plan))
+    assert list(mutations(peer)) == before
+    enabled = False
+    peer.mode = ""
+    previous_init = peer.do_ReinitializeDeviceRequest
+
+    async def restart(request):
+        await previous_init(request)
+        if str(request.reinitializedStateOfDevice) == "end-restore" and peer.files[3] == original:
+            peer.metadata["system-status"] = 0
+
+    peer.do_ReinitializeDeviceRequest = restart
+    plan = await recovery.review(service, options)
+    done = await recovery.apply(service, action(plan))
+    assert not done["pending"] and done["latest_readback"]["status"] == "recovered_original"
+    assert peer.files[3] == original
+    assert service.storage.load(req.capture_id)[1][3] != trial

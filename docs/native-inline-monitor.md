@@ -1479,6 +1479,13 @@ separate verification. The release 62 transfer path remains separate.
 
 ## FX floating fan pilot
 
+**Field qualification on hold.** One observed transfer on 6.0.0.0165
+completed at the protocol level but the application stayed disabled.
+Do not repeat that installation on operating equipment. See the
+[original return procedure](native-application-transfer.md) for the
+retained-identity case. A successful return only verifies the original
+application. The new calculation still needs startup and execution tests.
+
 The grouped application API accepts an FX-PCV1630-0 running 6.0.0.0165
 when its retained program has both format versions set to 60, a zone-state
 fan relay on OUT1, independent current proof on IN2, a discharge probe on
