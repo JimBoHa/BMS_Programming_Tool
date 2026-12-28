@@ -902,71 +902,92 @@ test("switching archives invalidates an outstanding fan review", async ({
   ).toHaveCount(0);
 });
 
-test("tie an effective fan output check to the reviewed local copy", async ({
-  page,
-  nativeScheduleWriteServer,
-}, info) => {
-  const { panel } = await inspectFan(
-    page,
-    nativeScheduleWriteServer.directory,
-    "relay",
-  );
+async function reviewFanOutput(
+  page: Page,
+  directory: string,
+  purpose: "observe" | "control",
+) {
+  const { panel } = await inspectFan(page, directory, "relay");
   const option = panel.getByLabel("Fan command check", { exact: true });
   const review = panel.getByRole("button", { name: "Review local program" });
   const save = panel.getByRole("button", {
     name: "Save reviewed program file",
   });
-  await expect(option).toHaveValue("request");
-  await expect(
-    panel.getByText(/A higher-priority override can change/),
-  ).toBeVisible();
-  await review.click();
-  await expect(save).toBeEnabled();
-  await option.focus();
-  await expect(option).toBeFocused();
+  if (purpose === "observe") {
+    await expect(option).toHaveValue("request");
+    await expect(
+      panel.getByText(/A higher-priority override can change/),
+    ).toBeVisible();
+    await review.click();
+    await expect(save).toBeEnabled();
+    await option.focus();
+    await expect(option).toBeFocused();
+  }
   await option.selectOption("effective");
   await expect(save).toHaveCount(0);
   await expect(panel.getByText(/If all three are off/)).toBeVisible();
-  for (const purpose of ["observe", "control"]) {
-    await panel.getByLabel("Program purpose").selectOption(purpose);
-    const result = page.waitForResponse((r) =>
-      r.url().endsWith("/inline-sequence/draft/review"),
-    );
-    await review.click();
-    const reply = await result;
-    expect(reply.status()).toBe(200);
-    expect(reply.request().postDataJSON().check_fan_output).toBe(true);
-    const data = await reply.json();
-    expect(data.effective_fan_output.object).toBe(
-      data.parallel_archive.points.fan_command.object,
-    );
-    expect(data.effective_fan_output.property).toBe(85);
-    expect(data.effective_fan_output.field_verified).toBe(false);
-    expect(data.compilation.shadow).toBe(purpose === "observe");
-    const status = panel.getByText(/The local drawing reads the present value/);
-    await expect(status).toContainText(data.effective_fan_output.reader);
-    await expect(save).toBeEnabled();
-    if (purpose === "observe") continue;
-    const file = page.waitForEvent("download");
-    await save.click();
+  await panel.getByLabel("Program purpose").selectOption(purpose);
+  const result = page.waitForResponse((r) =>
+    r.url().endsWith("/inline-sequence/draft/review"),
+  );
+  await review.click();
+  const reply = await result;
+  expect(reply.status()).toBe(200);
+  expect(reply.request().postDataJSON().check_fan_output).toBe(true);
+  const data = await reply.json();
+  expect(data.effective_fan_output.object).toBe(
+    data.parallel_archive.points.fan_command.object,
+  );
+  expect(data.effective_fan_output.property).toBe(85);
+  expect(data.effective_fan_output.field_verified).toBe(false);
+  expect(data.compilation.shadow).toBe(purpose === "observe");
+  const status = panel.getByText(/The local drawing reads the present value/);
+  await expect(status).toContainText(data.effective_fan_output.reader);
+  await expect(save).toBeEnabled();
+  return { panel, option, save, data };
+}
+
+test("changing fan proof and program purpose invalidates the observation review", async ({
+  page,
+  nativeScheduleWriteServer,
+}) => {
+  const { panel, save } = await reviewFanOutput(
+    page,
+    nativeScheduleWriteServer.directory,
+    "observe",
+  );
+  await panel.getByLabel("Program purpose").selectOption("control");
+  await expect(save).toHaveCount(0);
+});
+
+test("tie an effective fan output check to the reviewed local copy", async ({
+  page,
+  nativeScheduleWriteServer,
+}, info) => {
+  const { panel, option, save, data } = await reviewFanOutput(
+    page,
+    nativeScheduleWriteServer.directory,
+    "control",
+  );
+  const file = page.waitForEvent("download");
+  await save.click();
+  expect(
+    createHash("sha256")
+      .update(await readFile((await (await file).path())!))
+      .digest("hex"),
+  ).toBe(data.compilation.candidate_sha256);
+  for (const width of [1260, 390]) {
+    await page.setViewportSize({ width, height: 850 });
+    await option.evaluate((e) => e.scrollIntoView({ block: "center" }));
+    await page.screenshot({
+      path: info.outputPath("fan-output-" + width + ".png"),
+    });
+    await expect(option).toBeInViewport();
     expect(
-      createHash("sha256")
-        .update(await readFile((await (await file).path())!))
-        .digest("hex"),
-    ).toBe(data.compilation.candidate_sha256);
-    for (const width of [1260, 390]) {
-      await page.setViewportSize({ width, height: 850 });
-      await option.evaluate((e) => e.scrollIntoView({ block: "center" }));
-      await page.screenshot({
-        path: info.outputPath("fan-output-" + width + ".png"),
-      });
-      await expect(option).toBeInViewport();
-      expect(
-        await option.evaluate(
-          (e) => e.getBoundingClientRect().right <= window.innerWidth,
-        ),
-      ).toBe(true);
-    }
+      await option.evaluate(
+        (e) => e.getBoundingClientRect().right <= window.innerWidth,
+      ),
+    ).toBe(true);
   }
   await option.selectOption("request");
   await expect(save).toHaveCount(0);

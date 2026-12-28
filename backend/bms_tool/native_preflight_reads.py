@@ -4,14 +4,13 @@ import asyncio
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from .instance_method import IDENTITY_FIELDS
+
 KEY = "grouped_preflight_reads"
 FIELDS = frozenset(
     (
         "object-identifier",
-        "object-name",
-        "model-name",
-        "firmware-revision",
-        "vendor-identifier",
+        *IDENTITY_FIELDS,
         "system-status",
         "last-restore-time",
         "device-type",
