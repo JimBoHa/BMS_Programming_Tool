@@ -18,8 +18,8 @@ from bms_tool.native_parallel_sequence import ZoneStateSequence, compare_pair, c
 from .test_native_parallel_reheat import FIRST, fan_permit, sample
 
 
-def zone_source(*, sensor=614, relay_first=False, fault=None):
-    files = sample(miswire=fault == "sensor")
+def zone_source(*, model="MS-VMA1630-0", sensor=614, relay_first=False, fault=None):
+    files = sample(model, miswire=fault == "sensor")
     app = MoiIdentity(files[3])
     read = app.reader.scalar
     (root,) = (r for r in app.records if r["class_id"] == 575)

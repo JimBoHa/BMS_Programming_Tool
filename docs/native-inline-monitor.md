@@ -1417,10 +1417,42 @@ parameters, timer durations, fan and discharge signals and recovery image.
 Confirm the connected drawing separately, then verify the restarted
 application, command priorities, physical outputs and final backup.
 
-The command-only drawings remain local. The [FX floating fan pilot](#fx-floating-fan-pilot)
-supports one release-60 profile with a separate fan contact.
+The [FX floating fan pilot](#fx-floating-fan-pilot) supports one release-60
+profile with a separate fan contact.
 The standard transfer path still rejects a fan output held by a higher
 priority. Do not clear an existing override to obtain a passing review.
+
+### Relay-only heat on firmware 6.2.0.1054
+
+Select this profile only for an FX-PCV1630-0 with zone-state fan logic,
+a fixed-speed relay on OUT1, discharge sensor on IN1 and proportional
+heat on OUT4. The retained drawing must have no current switch, SF-S
+or competing input on IN2. A missing trend or an offline switch is
+insufficient evidence. Check the installed wiring independently.
+
+1. Capture and review the original application and recovery image. Set
+   `command_only` and `include_occupancy` to true for
+   `inline-monitor/fan-totals/review`. The transition count and elapsed
+   time for both the fan relay and ZN-TOCC must each match the capture
+   on two reads. A mismatch requires investigation.
+2. Select `heat_proof=fan-command`, `parallel_fan` and `zone_state` for
+   the retained draft and combined observation. Use ordered activities,
+   alternating pulses and the built-in source. Bind the observation to
+   `unchanged_binding_sha256` with occupancy history included.
+3. Confirm all external commands can survive the transfer and the relay,
+   valve and damper are at rest. Higher-priority fan commands block
+   transfer even if the winning command is OFF. The observation keeps
+   the current valve wire. Verify the installed file, timers, priorities,
+   counters, signal and valve calculations before connecting the output.
+4. Review the valve connection separately. Recheck the installed file
+   and all four counters after restart. Retain the final backup and
+   use independent field evidence for motor operation. A relay ON command
+   permits heat subject to demand and the discharge limit. Primary
+   airflow alone cannot permit heat. The controller has no way to
+   confirm that the fan motor actually ran.
+
+The observation, connection and return have been exercised with an
+authored protocol peer. Field qualification remains separate.
 
 ## FX release 60 floating valve drafts
 

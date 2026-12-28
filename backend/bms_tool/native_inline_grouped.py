@@ -34,7 +34,7 @@ EXTRA_PREFLIGHT_SECONDS = 10 * 60
 
 
 class GroupedReview(monitor.MonitorReview):
-    heat_proof: Literal["fan-status", "inline-flow"] | None = Field(
+    heat_proof: Literal["fan-status", "fan-command", "inline-flow"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
     zone_state: StrictBool = Field(default=False, exclude_if=lambda v: not v)
@@ -204,12 +204,24 @@ def compile_grouped(identity, files, options, trials):
     count = len(points)
     if parallel:
         converters = graph.get("fan_converters", [])
-        expected_count = 2 if graph.get("heat_proof") == "fan-status" else 6
+        mode = graph.get("heat_proof")
+        relay = mode == "fan-command"
+        if relay and not (
+            joint
+            and identity["model-name"] == "FX-PCV1630-0"
+            and identity["firmware-revision"] == "6.2.0.1054"
+            and options.zone_state
+            and options.include_occupancy
+            and options.fan_history_binding_sha256
+        ):
+            raise ValueError("Relay-only heat requires a measured release-62 FX zone observation.")
+        expected_count = 2 if mode in ("fan-status", "fan-command") else 6
         if (
             len(converters) != expected_count
             or len(set(converters)) != expected_count
             or not set(converters).issubset(points)
-            or not {"fan_status", "fan_command"}.issubset(graph["points"])
+            or "fan_command" not in graph["points"]
+            or ("fan_status" in graph["points"]) == relay
         ):
             raise ValueError("Missing fan signals in the parallel fan drawing.")
     identifiers = draft.compare_identifiers(files[3], payload)
@@ -391,6 +403,7 @@ async def review(native, options):
                     files,
                     binding,
                     include_occupancy=options.include_occupancy,
+                    command_only=options.heat_proof == "fan-command",
                 )
                 output, compilation = measured.grouped_copy(
                     capture, files, sample, output, compilation
@@ -443,7 +456,10 @@ async def review(native, options):
             can_apply=True,
             scope=(
                 (
-                    "Preserve the six fan and temporary occupancy totals and verify them after restart. "
+                    "Verify all four relay and temporary occupancy totals after restart. "
+                    "The effective relay command cannot confirm motor operation. "
+                    if options.heat_proof == "fan-command"
+                    else "Preserve the six fan and temporary occupancy totals and verify them after restart. "
                     if options.include_occupancy
                     else "Carry the four reviewed fan totals and verify them after restart. "
                     if binding

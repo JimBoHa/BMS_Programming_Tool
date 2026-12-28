@@ -703,7 +703,10 @@ async def review(native, options):
                         else ""
                     )
                     + (
-                        "Connect the parallel fan proof and discharge temperature limit to the "
+                        "Use the effective relay command as the heat interlock. Motor status is unverified. "
+                        "Connect the interlock and discharge temperature limit to the "
+                        if graph.get("heat_proof") == "fan-command"
+                        else "Connect the parallel fan proof and discharge temperature limit to the "
                         if options.parallel_fan
                         else "Connect the observed airflow interlock and discharge temperature limit to the "
                     )
