@@ -1,6 +1,7 @@
 """Zone-state fan relay, no independent current switch. Authored controller files only."""
 
 import struct
+from functools import partial
 
 import pytest
 from bacpypes3.basetypes import PriorityArray, PriorityValue
@@ -55,8 +56,16 @@ def source():
     return files, identity
 
 
-def test_requires_explicit_command_and_rejects_real_contact():
+@pytest.fixture(params=["6.2.0.1054", "6.2.2.6"])
+def release(request, monkeypatch):
+    original = counters.target_with_counter
+    monkeypatch.setattr(counters, "target_with_counter", partial(original, release=request.param))
+    return request.param
+
+
+def test_requires_explicit_command_and_rejects_real_contact(release):
     files, identity = source()
+    identity["firmware-revision"] = release
     points, saved, _ = totals.retained(files, identity, include_occupancy=True, command_only=True)
     assert points == {"fan_command": "binary-output,813", "temporary_occupancy": "binary-value,974"}
     assert saved["fan_command"] == dict(changes=12, seconds=470)
@@ -64,6 +73,8 @@ def test_requires_explicit_command_and_rejects_real_contact():
         (files, identity, True, False),
         (files, identity, False, True),
         (files, {**identity, "firmware-revision": "6.0.0.0165"}, True, True),
+        (files, {**identity, "firmware-revision": "6.2.2.7"}, True, True),
+        (files, {**identity, "vendor-identifier": 18}, True, True),
         (with_occupancy(zone_source(model="FX-PCV1630-0")), identity, True, True),
     ]:
         with pytest.raises(ValueError):
@@ -77,10 +88,11 @@ def test_requires_explicit_command_and_rejects_real_contact():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("activate", [False, True])
-async def test_retain_install_verify_and_return(native_link, monkeypatch, activate):
+async def test_retain_install_verify_and_return(native_link, monkeypatch, activate, release):
     peer, _, _, service, _ = native_link
     req, plan, image, _ = await prepare(native_link, monkeypatch)
     before = dict(peer.files)
+    assert plan["identity"]["firmware-revision"] == release
     graph = plan["compilation"]
     assert (
         not graph["controls_outputs"]
@@ -119,9 +131,28 @@ async def prepare(native_link, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_relay_off_at_higher_priority_prevents_installation(native_link, monkeypatch):
+async def test_supported_firmware_change_still_invalidates_review(
+    native_link, monkeypatch, release
+):
     peer, _, _, service, _ = native_link
     _, plan, _, _ = await prepare(native_link, monkeypatch)
+    assert plan["identity"]["firmware-revision"] == release
+    old = dict(peer.files)
+    peer.metadata["firmware-revision"] = "6.2.2.6" if release == "6.2.0.1054" else "6.2.0.1054"
+    before = len(peer.events)
+    outcome = await occupancy.group.install(service, plan, True)
+    assert outcome["result"]["status"] == "not_sent" and not outcome["pending"]
+    assert not outcome["result"]["may_have_applied"]
+    assert peer.files == old and ("state", "start-restore") not in peer.events[before:]
+
+
+@pytest.mark.asyncio
+async def test_relay_off_at_higher_priority_prevents_installation(
+    native_link, monkeypatch, release
+):
+    peer, _, _, service, _ = native_link
+    _, plan, _, _ = await prepare(native_link, monkeypatch)
+    assert plan["identity"]["firmware-revision"] == release
     old = dict(peer.files)
     slots = [PriorityValue(null=()) for _ in range(15)] + [PriorityValue(enumerated=0)]
     slots[7] = PriorityValue(enumerated=0)
@@ -136,7 +167,7 @@ async def test_relay_off_at_higher_priority_prevents_installation(native_link, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("activate", [False, True])
-async def test_retain_saved_occupancy_seconds(native_link, monkeypatch, activate):
+async def test_retain_saved_occupancy_seconds(native_link, monkeypatch, activate, release):
     peer, _, _, service, target = native_link
     req, plan, _, _ = await prepare(native_link, monkeypatch)
     if activate:
@@ -155,7 +186,7 @@ async def test_retain_saved_occupancy_seconds(native_link, monkeypatch, activate
             **target,
             operation_id="review-zone-elapsed",
             receipt_id=rid,
-            expected_firmware="6.2.0.1054",
+            expected_firmware=release,
             verify_inactive_priority_16=True,
         )
         before = dict(peer.files)
@@ -176,3 +207,54 @@ async def test_retain_saved_occupancy_seconds(native_link, monkeypatch, activate
         await connect_valve(native_link, monkeypatch, req, observation, recover=recover)
     else:
         await recover(await occupancy.group.install(service, plan, True))
+
+
+@pytest.mark.asyncio
+async def test_grouped_fx_network_fallback_requires_a_proven_unoccupied_path():
+    from . import test_native_inline_local_occupancy as occupancy_inputs
+
+    points, attrs, native, identity, request = occupancy_inputs.peer()
+    request.window_probe = "off"
+    request.parallel_fan = True
+    identity.update(
+        {"vendor-identifier": 5, "model-name": "FX-PCV1630-0", "firmware-revision": "6.2.2.6"}
+    )
+    files = occupancy_inputs.drawing()
+
+    async def review():
+        return await group.guard_network_commands(
+            native, None, identity, files, occupancy_inputs.ROOT, request
+        )
+
+    actual = await review()
+    assert actual["status"] == "present"
+    assert actual["effective"] == actual["local_default"] == "Unoccupied"
+    for key, value in [
+        ("vendor-identifier", 18),
+        ("model-name", "MS-VMA1630-0"),
+        ("firmware-revision", "6.2.2.7"),
+    ]:
+        old = identity[key]
+        identity[key] = value
+        with pytest.raises(ValueError):
+            await review()
+        identity[key] = old
+    request.auto_reissue_object = occupancy_inputs.MODE
+    with pytest.raises(ValueError):
+        await review()
+    request.auto_reissue_object = None
+    request.parallel_fan = False
+    with pytest.raises(ValueError):
+        await review()
+    request.parallel_fan = True
+    with pytest.raises(ValueError):
+        await occupancy_inputs.guard_network_commands(
+            native, None, identity, files, occupancy_inputs.ROOT, request
+        )
+    attrs[3111] = 0
+    with pytest.raises(ValueError):
+        await review()
+    attrs[3111] = 1
+    points[occupancy_inputs.OUT]["present-value"] = 1
+    with pytest.raises(ValueError):
+        await review()

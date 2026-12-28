@@ -177,6 +177,7 @@ def local_review(native, options):
 
 def compile_grouped(identity, files, options, trials):
     from .native_combined_observation import combined, plan
+    from .native_parallel_totals import supports_command_zone
     from .native_reheat_60_pilot import grouped
 
     if not grouped(identity, files, options) and not primitives.supports(identity):
@@ -208,8 +209,7 @@ def compile_grouped(identity, files, options, trials):
         relay = mode == "fan-command"
         if relay and not (
             joint
-            and identity["model-name"] == "FX-PCV1630-0"
-            and identity["firmware-revision"] == "6.2.0.1054"
+            and supports_command_zone(identity)
             and options.zone_state
             and options.include_occupancy
             and options.fan_history_binding_sha256

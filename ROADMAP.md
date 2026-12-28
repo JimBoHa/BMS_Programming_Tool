@@ -5,8 +5,8 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
-The [relay-only zone fan profile](docs/native-inline-monitor.md#relay-only-heat-on-firmware-6201054)
-on FX-PCV1630-0 firmware 6.2.0.1054 binds the relay and temporary
+The [relay-only zone fan profile](docs/native-inline-monitor.md#relay-only-heat-on-fx-firmware-62)
+on FX-PCV1630-0 firmware 6.2.0.1054 and 6.2.2.6 binds the relay and temporary
 occupancy counters to observation, valve connection and return.
 Keep independent current proof where it exists. Record live field
 results separately from isolated transfer tests.
