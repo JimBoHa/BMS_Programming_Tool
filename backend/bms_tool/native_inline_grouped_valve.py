@@ -59,6 +59,7 @@ class ValveReview(DeviceDetailsRequest):
     routed_valve_reads: StrictBool = False
     verify_missing_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     deliver_absent_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    verify_first_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     check_prefix_progress: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
@@ -74,6 +75,7 @@ class ValveApply(StrictModel):
     recover_missing_file_reply: StrictBool = False
     block_readback_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     absent_block_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    first_block_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     prefix_progress_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
 
@@ -401,6 +403,8 @@ def binding(native, options, identity, *, history=None):
 
 
 def compile_valve(native, options, identity, files, *, history=None):
+    if options.verify_first_block and not options.check_prefix_progress:
+        raise ValueError("First block checks require the reviewed progress checks.")
     if options.check_prefix_progress and not options.deliver_absent_block:
         raise ValueError("Prefix progress checks require reviewed absent block handling.")
     if options.deliver_absent_block and not (
@@ -524,7 +528,9 @@ def compile_valve(native, options, identity, files, *, history=None):
         **(
             {
                 "block_readback_policy": prefix.policy(
-                    options.deliver_absent_block, options.check_prefix_progress
+                    options.deliver_absent_block,
+                    options.check_prefix_progress,
+                    options.verify_first_block,
                 )
             }
             if options.verify_missing_block
@@ -720,6 +726,12 @@ async def review(native, options):
                         else ""
                     )
                     + (
+                        " If the first reply is missing, continue only after two exact reads "
+                        "of that block during this restore. Never resend the first block."
+                        if options.verify_first_block
+                        else ""
+                    )
+                    + (
                         " Allow up to five minutes for both reads together. Each interval "
                         "requires fresh controller, restore state and file size checks."
                         if options.check_prefix_progress
@@ -757,6 +769,7 @@ def validate_review(plan):
         plan["options"].verify_missing_block,
         plan["options"].deliver_absent_block,
         plan["options"].check_prefix_progress,
+        plan["options"].verify_first_block,
     )
 
 
@@ -786,6 +799,7 @@ def reconstruct(native, intent):
         intent.get("block_readback_confirmed", False),
         intent.get("absent_block_confirmed", False),
         intent.get("prefix_progress_confirmed", False),
+        intent.get("first_block_confirmed", False),
     )
     grouped.confirm_spacing(intent, intent.get("slow_routed_confirmed", False))
     options = ValveReview(**intent["valve_request"], operation_id="reopen-grouped-control")

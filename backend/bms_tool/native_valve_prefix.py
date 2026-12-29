@@ -1,4 +1,4 @@
-"""Confirm an unanswered interior File 3 block in a single ongoing valve transfer.
+"""Confirm one unanswered File 3 block in a single ongoing valve transfer.
 
 The original policy only accepts a proven delivery. A separate explicit policy
 also allows one new request for a proven gap in the same active transfer.
@@ -16,6 +16,7 @@ from .property_evidence import PropertyEvidence
 PROFILE = "routed-valve-prefix/1"
 DELIVERY_PROFILE = "routed-valve-prefix/2"
 PROGRESS_PROFILE = "routed-valve-prefix/3"
+FIRST_PROFILE = "routed-valve-prefix/4"
 PROBE_SECONDS = 45
 DELIVERY_SECONDS = 85
 MAX_PROGRESS_SECONDS = 300
@@ -23,7 +24,18 @@ CHECK_BYTES = 12 * 1024
 MIN_RESTORE_TIMEOUT = 120
 
 
-def policy(deliver=False, progress=False):
+def policy(deliver=False, progress=False, first=False):
+    if first:
+        if not progress:
+            raise ValueError("The first block check requires bounded progress reads.")
+        return {
+            **policy(deliver, progress),
+            "profile": FIRST_PROFILE,
+            "first_and_final_ack_required": False,
+            "final_ack_required": True,
+            "first_block_present_only": True,
+            "first_block_probe_seconds": DELIVERY_SECONDS,
+        }
     if progress:
         if not deliver:
             raise ValueError("Progress checks require reviewed absent block handling.")
@@ -56,7 +68,7 @@ def policy(deliver=False, progress=False):
     }
 
 
-def confirm_option(body, confirmed, deliver=False, progress=False):
+def confirm_option(body, confirmed, deliver=False, progress=False, first=False):
     request = body.get("valve_request", {})
     flag = request.get("verify_missing_block", False)
     chosen = body["compilation"].get("block_readback_policy")
@@ -64,12 +76,15 @@ def confirm_option(body, confirmed, deliver=False, progress=False):
         type(confirmed) is not bool
         or type(deliver) is not bool
         or type(progress) is not bool
+        or type(first) is not bool
+        or (first and not progress)
+        or request.get("verify_first_block", False) is not first
         or (progress and not deliver)
         or request.get("check_prefix_progress", False) is not progress
         or flag is not confirmed
         or request.get("deliver_absent_block", False) is not deliver
         or (deliver and (not flag or request.get("slow_routed_transfer") is not True))
-        or chosen != (policy(deliver, progress) if flag else None)
+        or chosen != (policy(deliver, progress, first) if flag else None)
     ):
         raise ValueError("Confirm the exact block readback policy from the reviewed transfer.")
 
@@ -116,10 +131,15 @@ class PrefixProbe:
         self.used = False
         self.deliver = intent.get("absent_block_confirmed", False)
         self.progress = intent.get("prefix_progress_confirmed", False)
+        self.first = intent.get("first_block_confirmed", False)
         confirm_option(
-            intent, intent.get("block_readback_confirmed", False), self.deliver, self.progress
+            intent,
+            intent.get("block_readback_confirmed", False),
+            self.deliver,
+            self.progress,
+            self.first,
         )
-        self.profile = policy(self.deliver, self.progress)["profile"]
+        self.profile = policy(self.deliver, self.progress, self.first)["profile"]
         graph = intent["compilation"]
         from .native_inline_grouped import confirm_spacing
 
@@ -223,18 +243,30 @@ class PrefixProbe:
             record["intent"] != intent
             or not record["pending"]
             or record["result"] is not None
-            or not 0 < offset < length < len(data)
+            or not 0 <= offset < length < len(data)
+            or (offset == 0 and (not self.first or len(events) != 5))
             or type(invoke_id) is not int
             or not 0 <= invoke_id <= 255
             or not events
             or events[-1]["detail"].get("invoke_id") != invoke_id
             or any("previous_block_readback" in event["detail"] for event in events)
-            or prefix_layout(self.native, intent, events, data) != (chunk, {offset, length})
+            or prefix_layout(self.native, intent, events, data) != (chunk, {offset, length} - {0})
         ):
             raise ValueError("Unanswered block does not match the active dispatch journal.")
         # No fresh operation timer and no independent write authority. A missing
         # read, disagreement, cancellation or deadline ends the current transfer.
-        if self.progress:
+        if offset == 0:
+            # Empty File 3 is ambiguous during initialization. Only a completely
+            # staged first block can be proved, with one deadline from dispatch.
+            self.deadline = started + DELIVERY_SECONDS
+            async with asyncio.timeout_at(self.deadline):
+                await self.state(session, (length,))
+                for _ in range(2):
+                    seen = await self.native.files.read(session, 3, chunk=chunk)
+                    if seen != data[:length]:
+                        raise ValueError("The staged first block differs from the reviewed bytes.")
+                    await self.state(session, (length,))
+        elif self.progress:
             length, seen, self.deadline = await self.checked_reads(
                 session, data, offset, chunk, started, record
             )

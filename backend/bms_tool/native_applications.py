@@ -2251,6 +2251,7 @@ class NativeApplications(
         read_block = False
         deliver_absent = False
         prefix_progress = False
+        first_block = False
         slow_routed = False
         if inline_operation in (inline_grouped, grouped_valve):
             slow_routed = request.slow_routed_confirmed
@@ -2261,7 +2262,12 @@ class NativeApplications(
             read_block = request.block_readback_confirmed
             deliver_absent = request.absent_block_confirmed
             prefix_progress = request.prefix_progress_confirmed
-            valve_prefix.confirm_option(plan["body"], read_block, deliver_absent, prefix_progress)
+            first_block = request.first_block_confirmed
+            valve_prefix.confirm_option(
+                plan["body"], read_block, deliver_absent, prefix_progress, first_block
+            )
+            if plan["options"].verify_first_block is not first_block:
+                raise ValueError("Confirm exactly the reviewed first block check.")
             if plan["options"].check_prefix_progress is not prefix_progress:
                 raise ValueError("Confirm exactly the reviewed File 3 progress checks.")
             if plan["options"].deliver_absent_block is not deliver_absent:
@@ -2746,6 +2752,7 @@ class NativeApplications(
                             **({"block_readback_confirmed": True} if read_block else {}),
                             **({"absent_block_confirmed": True} if deliver_absent else {}),
                             **({"prefix_progress_confirmed": True} if prefix_progress else {}),
+                            **({"first_block_confirmed": True} if first_block else {}),
                             **({"slow_routed_confirmed": True} if slow_routed else {}),
                             **({"recover_missing_file_reply": True} if recover_reply else {}),
                             **recovery,

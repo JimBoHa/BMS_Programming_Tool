@@ -90,6 +90,7 @@ async def combined_trial(
     slow=False,
     deliver=False,
     progress=False,
+    check_first=False,
     selection=None,
 ):
     peer, _, _, native, target = native_link
@@ -203,6 +204,7 @@ async def combined_trial(
             verify_missing_block=stage_peer is not None,
             deliver_absent_block=deliver,
             check_prefix_progress=progress,
+            verify_first_block=check_first,
             slow_routed_transfer=slow,
             control_draft_sha256=review["review_sha256"],
             observation_sha256=proof["evidence_sha256"],
@@ -238,6 +240,7 @@ async def combined_trial(
                     "block_readback_confirmed": True,
                     "absent_block_confirmed": deliver,
                     "prefix_progress_confirmed": progress,
+                    "first_block_confirmed": check_first,
                 }
             )
             lost = stage_peer(peer, monkeypatch)
@@ -255,19 +258,42 @@ async def combined_trial(
                 assert end["intent"]["absent_block_confirmed"]
                 if progress:
                     assert end["intent"]["prefix_progress_confirmed"]
-                    assert end["result"]["block_readback"]["profile"] == "routed-valve-prefix/3"
+                    version = 4 if check_first else 3
+                    assert (
+                        end["result"]["block_readback"]["profile"]
+                        == f"routed-valve-prefix/{version}"
+                    )
                     with pytest.raises(ValueError, match="block readback policy"):
                         valve.reconstruct(
                             native, {**end["intent"], "prefix_progress_confirmed": False}
                         )
-                assert end["result"]["block_readback"]["absent"]
-                affected = [
-                    e["detail"]
-                    for e in end["events"]
-                    if e["stage"] == "dispatch-application-block" and e["detail"]["offset"] == 384
-                ]
-                assert len(affected) == 2 and affected[0]["invoke_id"] != affected[1]["invoke_id"]
-                assert affected[1]["absent_block_readback"] == end["result"]["block_readback"]
+                if check_first:
+                    assert end["intent"]["first_block_confirmed"]
+                    with pytest.raises(ValueError, match="block readback policy"):
+                        valve.reconstruct(native, {**end["intent"], "first_block_confirmed": False})
+                    first_proof = end["result"]["block_readback"]
+                    assert first_proof["offset"] == 0 and not first_proof["absent"]
+                    blocks = [
+                        e["detail"]
+                        for e in end["events"]
+                        if e["stage"] == "dispatch-application-block"
+                    ]
+                    assert [block["offset"] for block in blocks] == list(
+                        range(0, len(control), 384)
+                    )
+                    assert blocks[1]["previous_block_readback"] == first_proof
+                else:
+                    assert end["result"]["block_readback"]["absent"]
+                    affected = [
+                        e["detail"]
+                        for e in end["events"]
+                        if e["stage"] == "dispatch-application-block"
+                        and e["detail"]["offset"] == 384
+                    ]
+                    assert (
+                        len(affected) == 2 and affected[0]["invoke_id"] != affected[1]["invoke_id"]
+                    )
+                    assert affected[1]["absent_block_readback"] == end["result"]["block_readback"]
                 with pytest.raises(ValueError, match="block readback policy"):
                     valve.reconstruct(native, {**end["intent"], "absent_block_confirmed": False})
             with pytest.raises(ValueError, match="block readback policy"):

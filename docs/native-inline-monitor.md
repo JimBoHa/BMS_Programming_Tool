@@ -2127,6 +2127,30 @@ controller state or expired interval stops the operation. Use the
 pending receipt to reconcile the outcome before any further write.
 This mode never changes the device timeout or starts a second restore.
 
+### Verify a missing first block reply
+
+For a routed parallel valve connection, select `verify_first_block` with
+the progress checks above. Review `routed-valve-prefix/4` and confirm
+`first_block_confirmed` on Apply. Earlier policies still require the
+first write acknowledgement. This option applies only to the current
+valve transfer.
+
+If the first reply never arrives, BMS Studio checks that the controller
+is still in the same restore and File 3 contains exactly one complete
+block. It reads that block twice, checking identity, route, restore time,
+status, timeout and file size before and after each read. Both reads
+must match the reviewed bytes. The tool checks the journal again and
+records the proof with the next offset before sending that block. The
+85-second limit starts with the original first write and includes the
+decision to continue. An empty or different file stops the transfer.
+The tool never sends the first block again.
+
+This uses the one missing reply allowed for the transfer. Every remaining
+block must acknowledge, including the last. The receipt records
+`all_block_acks_received` as false and `block_readback.offset` as zero.
+Verify the whole application and saved settings after restart. A simulated
+transfer can establish software behavior only.
+
 ### Allow more space between routed program blocks
 
 For a routed parallel application, select `slow_routed_transfer` during the

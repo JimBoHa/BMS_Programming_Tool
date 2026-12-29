@@ -428,6 +428,8 @@ class ApplicationFiles:
                 )
 
             def dispatch(packet, offset=offset, payload=payload, proof=proof, gap=None):
+                if proof and proof["offset"] == 0 and offset == chunk:
+                    prefix_probe.before_delivery(session, proof["invoke_id"], packet)
                 before_send(
                     {
                         "file": file_id,
@@ -444,9 +446,14 @@ class ApplicationFiles:
                     packet,
                 )
 
-            # Retain the original ACK requirement for the first and final
-            # blocks. After one readback every remaining block must reply.
-            eligible = prefix_probe is not None and proof is None and 0 < offset < len(data) - chunk
+            # The final block and all blocks following a probe require an ACK.
+            # A first-block probe can confirm delivery, never authorize a retry.
+            eligible = (
+                prefix_probe is not None
+                and proof is None
+                and offset < len(data) - chunk
+                and (offset > 0 or prefix_probe.first)
+            )
             request = block_request()
             started = (
                 asyncio.get_running_loop().time() if eligible and prefix_probe.deliver else None
@@ -468,7 +475,7 @@ class ApplicationFiles:
                 absent = proof.get("absent") is True
                 length = offset if absent else offset + chunk
                 if (
-                    (absent and not prefix_probe.deliver)
+                    (absent and (offset == 0 or not prefix_probe.deliver))
                     or proof["length"] != length
                     or proof["sha256"] != hashlib.sha256(data[:length]).hexdigest()
                 ):
