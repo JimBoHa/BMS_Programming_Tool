@@ -77,10 +77,25 @@ def reviewed(native, options, identity, stamp, data):
         "progress-gap-ack-lost",
         "progress-gap-second-loss",
         "progress-gap-deadline",
+        "initial-verified",
+        "initial-empty",
+        "initial-short",
+        "initial-moved",
+        "initial-stopped",
+        "initial-late-difference",
+        "initial-restarted",
+        "initial-journal",
+        "initial-second",
+        "initial-wrong-ack",
+        "initial-short-timeout",
+        "initial-final",
+        "initial-deadline",
     ],
 )
 async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, case):
-    progress = case.startswith("progress-")
+    initial = case.startswith("initial-")
+    case = case.removeprefix("initial-")
+    progress = initial or case.startswith("progress-")
     case = case.removeprefix("progress-")
     peer, _, _, native, _ = native_link
     data = bytes(range(143))
@@ -117,6 +132,8 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
     async def staging(request):
         pos = int(request.accessMethod.streamAccess.fileStartPosition)
         requests.append((pos, request.apduInvokeID))
+        if initial and case == "empty" and pos == 0:
+            return
         if (deliver and case != "gap-accepted") or case == "no-gap-policy":
             if pos == 32 and (not dropped or case == "gap-lost-again"):
                 dropped.append(pos)
@@ -139,6 +156,8 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
         if isinstance(ack, AtomicWriteFileACK):
             position = int(ack.fileStartPosition)
             drop = {"first": [0], "final": [128], "second": [32, 64]}.get(case, [32])
+            if initial:
+                drop = {"final": [128], "second": [0, 32]}.get(case, [0])
             if deliver and case != "gap-accepted":
                 if case == "gap-ack-lost" and position == 32:
                     return
@@ -147,7 +166,7 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
                 return await send(ack)
             if position in drop:
                 if case == "wrong-ack":
-                    ack.fileStartPosition = 0
+                    ack.fileStartPosition = 32 if initial else 0
                 else:
                     dropped.append(position)
                     return
@@ -177,6 +196,21 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
                 body["prefix_progress_confirmed"] = True
                 body["valve_request"]["check_prefix_progress"] = True
                 body["compilation"]["block_readback_policy"] = prefix.policy(True, True)
+            if initial:
+                if case == "deadline":
+                    monkeypatch.setattr(prefix, "DELIVERY_SECONDS", 0.01)
+                body.update(
+                    absent_block_confirmed=True,
+                    slow_routed_confirmed=True,
+                    first_block_confirmed=True,
+                )
+                body["valve_request"].update(
+                    deliver_absent_block=True, slow_routed_transfer=True, verify_first_block=True
+                )
+                body["compilation"].update(
+                    routed_block_pause_seconds=1.25,
+                    block_readback_policy=prefix.policy(True, True, True),
+                )
             intent = native.storage.intent(body)
             folder = native.storage.directory / intent["backup_id"]
             folder.mkdir(mode=0o700)
@@ -226,9 +260,40 @@ async def test_one_lost_reply_never_repeats_a_write(native_link, monkeypatch, ca
                     before_send=before,
                     paced=True,
                     prefix_probe=probe,
-                    slow_routed=deliver,
+                    slow_routed=deliver or initial,
                 )
 
+            if initial:
+                if case == "verified":
+                    result = await run()
+                    assert bytes(peer.stage) == data and rounds == [data[:32]] * 2
+                    evidence = result["block_readback"]
+                    assert not result["all_block_acks_received"]
+                    assert evidence["profile"] == prefix.FIRST_PROFILE
+                    assert evidence["offset"] == 0 and evidence["length"] == 32
+                    assert evidence["sha256"] == sha(data[:32]) and not evidence["absent"]
+                    events = native.storage.receipt(rid)["events"]
+                    assert events[5]["detail"]["previous_block_readback"] == evidence
+                    assert evidence["last_dispatch_sha256"] == seal(events[4])
+                else:
+                    with pytest.raises((ValueError, TimeoutError)):
+                        await run()
+                assert [pos for pos, _ in requests] == {
+                    "verified": [0, 32, 64, 96, 128],
+                    "final": [0, 32, 64, 96, 128],
+                    "second": [0, 32],
+                }.get(case, [0])
+                if case in (
+                    "empty",
+                    "wrong-ack",
+                    "final",
+                    "short",
+                    "moved",
+                    "stopped",
+                    "restarted",
+                ):
+                    assert rounds == []
+                return
             if deliver or case == "no-gap-policy":
                 from bms_tool.native_interrupted_restore import prefix_layout
 
@@ -431,7 +496,7 @@ def test_absent_block_requires_both_choices_and_independent_confirmation():
         prefix.confirm_option(body, True, True)
 
 
-def stage_peer(peer, monkeypatch, *, absent=False):
+def stage_peer(peer, monkeypatch, *, absent=False, first=False):
     """Expose only the received prefix during this authored restore."""
     original = peer.do_ReadPropertyRequest
     read_file = peer.do_AtomicReadFileRequest
@@ -477,7 +542,11 @@ def stage_peer(peer, monkeypatch, *, absent=False):
             peer.files[3] = live
 
     async def lost_second(reply):
-        if isinstance(reply, AtomicWriteFileACK) and reply.fileStartPosition == 384 and not drops:
+        if (
+            isinstance(reply, AtomicWriteFileACK)
+            and reply.fileStartPosition == (0 if first else 384)
+            and not drops
+        ):
             drops.append(reply.apduInvokeID)
             return
         await send(reply)
@@ -490,12 +559,18 @@ def stage_peer(peer, monkeypatch, *, absent=False):
 
 
 @pytest.mark.parametrize(
-    ("slow", "deliver", "progress"),
-    [(False, False, False), (True, False, False), (True, True, False), (True, True, True)],
-    ids=["False-False", "True-False", "True-True", "checked-progress"],
+    ("slow", "deliver", "progress", "check_first"),
+    [
+        (False, False, False, False),
+        (True, False, False, False),
+        (True, True, False, False),
+        (True, True, True, False),
+        (True, True, True, True),
+    ],
+    ids=["False-False", "True-False", "True-True", "checked-progress", "first-block"],
 )
 async def test_review_to_verified_valve_with_one_missing_ack(
-    native_link, monkeypatch, slow, deliver, progress
+    native_link, monkeypatch, slow, deliver, progress, check_first
 ):
     import asyncio
     from types import SimpleNamespace
@@ -527,7 +602,8 @@ async def test_review_to_verified_valve_with_one_missing_ack(
             (*native_link[:4], target),
             monkeypatch,
             True,
-            lambda p, m: stage_peer(p, m, absent=deliver),
+            lambda p, m: stage_peer(p, m, absent=deliver and not check_first, first=check_first),
+            check_first=check_first,
             slow=slow,
             deliver=deliver,
             progress=progress,
@@ -539,3 +615,27 @@ async def test_review_to_verified_valve_with_one_missing_ack(
         first, valve, baseline = [i for i, e in enumerate(written) if e[2] == 0]
         assert first == 0 < valve < baseline < len(written)
         assert pauses == [*range(1, valve), *range(valve + 1, baseline)]
+
+
+def test_first_block_is_a_separate_review_and_confirmation():
+    body = {
+        "valve_request": dict(
+            verify_missing_block=True,
+            slow_routed_transfer=True,
+            deliver_absent_block=True,
+            check_prefix_progress=True,
+            verify_first_block=True,
+        ),
+        "compilation": {"block_readback_policy": prefix.policy(True, True, True)},
+    }
+    prefix.confirm_option(body, True, True, True, True)
+    for args in ((True, True, True, False), (True, True, True, 1), (True, True, False, True)):
+        with pytest.raises(ValueError):
+            prefix.confirm_option(body, *args)
+    for key in prefix.policy(True, True, True):
+        changed = deepcopy(body)
+        del changed["compilation"]["block_readback_policy"][key]
+        with pytest.raises(ValueError):
+            prefix.confirm_option(changed, True, True, True, True)
+    with pytest.raises(ValueError):
+        prefix.policy(True, False, True)

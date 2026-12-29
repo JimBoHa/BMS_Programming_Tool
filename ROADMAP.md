@@ -5,6 +5,11 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+A routed parallel valve connection can [verify a missing first block reply](docs/native-inline-monitor.md#verify-a-missing-first-block-reply)
+by reading the staged block twice in the same restore. This requires a
+separate review choice and confirmation. No first block is resent. The
+final acknowledgement and independent verification remain required.
+
 The [relay-only zone fan profile](docs/native-inline-monitor.md#relay-only-heat-on-fx-firmware-62)
 on FX-PCV1630-0 firmware 6.2.0.1054 and 6.2.2.6 binds the relay and temporary
 occupancy counters to observation, valve connection and return.
