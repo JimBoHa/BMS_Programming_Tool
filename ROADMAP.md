@@ -5,6 +5,12 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+[Inline heat with retained fan objects](docs/native-inline-monitor.md#inline-equipment-with-unused-fan-objects)
+adds explicit primary-air proof for a confirmed single-duct installation
+with an older proportional fan drawing. Local drafts, observation,
+connection and recovery have isolated test coverage. Field qualification
+remains separate.
+
 A routed parallel valve connection can [verify a missing first block reply](docs/native-inline-monitor.md#verify-a-missing-first-block-reply)
 by reading the staged block twice in the same restore. This requires a
 separate review choice and confirmation. No first block is resent. The

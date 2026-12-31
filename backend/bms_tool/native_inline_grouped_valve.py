@@ -484,6 +484,7 @@ def compile_valve(native, options, identity, files, *, history=None):
         raise ValueError("The observed and connected discharge responses differ.")
     if (
         base.get("heat_proof") != graph.get("heat_proof")
+        or base.get("retained_fan_objects") != graph.get("retained_fan_objects")
         or base.get("zone_state") != graph.get("zone_state")
         or report["identity"] != identity
         or req["capture_id"] != source["review_capture_id"]
@@ -521,6 +522,7 @@ def compile_valve(native, options, identity, files, *, history=None):
         raise ValueError("Activation must preserve identifiers and add only the reviewed ports.")
     return payload, {
         **summary,
+        **({"retained_fan_objects": True} if graph.get("retained_fan_objects") is True else {}),
         **({k: graph[k] for k in ("heat_proof", "zone_state")} if graph.get("heat_proof") else {}),
         **response_for(graph).fields(),
         **(
@@ -732,6 +734,8 @@ async def review(native, options):
                         "Use the effective relay command as the heat interlock. Motor status is unverified. "
                         "Connect the interlock and discharge temperature limit to the "
                         if graph.get("heat_proof") == "fan-command"
+                        else "Only for a confirmed inline coil without a fan. Connect primary airflow proof and the temperature limit to the "
+                        if graph.get("heat_proof") == "inline-unused-fan"
                         else "Connect the parallel fan proof and discharge temperature limit to the "
                         if options.parallel_fan
                         else "Connect the observed airflow interlock and discharge temperature limit to the "

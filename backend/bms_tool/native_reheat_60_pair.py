@@ -35,7 +35,16 @@ def verify_heat_pair(observation, control, graph):
     mode = graph.get("heat_proof")
     valve = graph["valve_wiring"]["output_type"]
     if (
-        mode not in ("fan-command", "fan-status", "inline-flow")
+        mode not in ("fan-command", "fan-status", "inline-flow", "inline-unused-fan")
+        or (
+            mode == "inline-unused-fan"
+            and (
+                version != 62
+                or valve != "analog"
+                or old.summary()["model"] != "MS-VMA1630-0"
+                or "fan_converters" in graph
+            )
+        )
         or version not in (60, 62)
         or valve not in ("floating", "analog")
         or graph["parallel_fan"] is not (mode != "inline-flow")

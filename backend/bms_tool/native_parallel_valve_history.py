@@ -35,6 +35,11 @@ def bind(capture, files, options, output, graph, samples):
         graph["points"].get(k) != points[k] for k in points if k != totals.OCCUPANCY
     ) or graph.get("occupancy_history_object") != points.get(totals.OCCUPANCY):
         raise ValueError("The valve drawing has different fan terminals.")
+    history.require_unused_fan(graph, samples)
+    if graph.get("heat_proof") == "inline-unused-fan" and samples != [saved, saved]:
+        raise ValueError(
+            "The saved fan or occupancy counters changed. Recheck the installed drawing."
+        )
     binding = options.fan_history_binding_sha256
     if binding:
         observed = history.checked_history(capture, files, samples, binding)

@@ -915,7 +915,7 @@ class InlineSequenceCompiler:
         lock = self.select("Inline valid lockout value or zero", lock_ok, lock)
         high_ok = self.block("reliable", "Inline discharge setting reliable", (513, high))
         high = self.select("Inline valid ceiling or zero", high_ok, high)
-        if getattr(self, "heat_proof", None) == "inline-flow":
+        if getattr(self, "heat_proof", None) in ("inline-flow", "inline-unused-fan"):
             above = q("gt", "Inline mean above lockout setting", mean, lock)
         else:
             above = q("ge", "Inline mean at lockout setting", mean, lock)
@@ -1145,6 +1145,8 @@ class InlineSequenceCompiler:
             ],
             effective_native_sha256=sha(self.application.data),
         )
+        if getattr(self, "heat_proof", None) == "inline-unused-fan":
+            report["retained_fan_objects"] = True
         if self.root_converters:
             report["fan_converters"] = list(self.root_converters)
         if self.separate_root_layout:

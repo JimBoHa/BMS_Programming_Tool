@@ -30,7 +30,13 @@ def drawing_changes(observed, controlled, graph, proof):
         or len(after) > 2550
         or not 0 < graph["added_records"] <= 1300
         or len(set(graph.get("fan_converters", [])))
-        != (2 if graph.get("heat_proof") in ("fan-status", "fan-command") else 6)
+        != (
+            0
+            if graph.get("heat_proof") == "inline-unused-fan"
+            else 2
+            if graph.get("heat_proof") in ("fan-status", "fan-command")
+            else 6
+        )
         or list(before) != list(after)
         or len(changed) != 1
         or len(controlled.data) - len(observed.data)

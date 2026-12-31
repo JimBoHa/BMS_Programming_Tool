@@ -161,7 +161,7 @@ def permission_evidence(rows, settled, pending, heat_proof=None):
         )
         measured = (
             readback.selected_proof(row, heat_proof)
-            if heat_proof == "inline-flow"
+            if heat_proof in ("inline-flow", "inline-unused-fan")
             else row["ready"] and row["mean"] >= row["threshold"]
         )
         if (

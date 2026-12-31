@@ -92,8 +92,8 @@ def main():
     )
     parallel.add_argument(
         "--heat-proof",
-        choices=("fan-status", "fan-command"),
-        help="Use only the installed contact or, for a verified contact-free drawing, the effective relay.",
+        choices=("fan-status", "fan-command", "inline-unused-fan"),
+        help="Use contact proof, a verified relay-only zone, or primary airflow only for a confirmed inline unit with unused fan objects.",
     )
     parallel.add_argument("--purpose", choices=("observe", "control"))
     parallel.add_argument(

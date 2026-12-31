@@ -204,8 +204,8 @@ def reviewed_draft(files, options, purpose, *, prototype=None):
 
 
 class RetainedDraft(MonitorReview):
-    heat_proof: Literal["fan-status", "fan-command", "inline-flow"] | None = Field(
-        default=None, exclude_if=lambda v: v is None
+    heat_proof: Literal["fan-status", "fan-command", "inline-flow", "inline-unused-fan"] | None = (
+        Field(default=None, exclude_if=lambda v: v is None)
     )
     zone_state: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     early_taper: StrictBool = False
