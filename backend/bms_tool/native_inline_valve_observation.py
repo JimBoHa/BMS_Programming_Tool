@@ -87,7 +87,16 @@ def reviewed(native, options):
     # I/O definitions and signal locations come from the earlier observed program.
     image = valve.reconstruct(native, intent)
     graph = intent["compilation"]
-    source = native.storage.receipt(graph["observation"]["receipt_id"])["intent"]
+    if "prior_parallel" in graph:
+        # Reconstructed from this unit's pre-change capture. This is a selector
+        # model, not a claim that the paired shadow was installed on the unit.
+        source = {
+            "identity": intent["identity"],
+            "target": intent["target"],
+            "compilation": graph["paired_observation"],
+        }
+    else:
+        source = native.storage.receipt(graph["observation"]["receipt_id"])["intent"]
     # Canonical JSON sorts receipt keys. Rebuild the wire order so the two
     # countdown reads still bracket the measured signals on a reopened receipt.
     ordered = readback.selection(image, source["compilation"])["control"]

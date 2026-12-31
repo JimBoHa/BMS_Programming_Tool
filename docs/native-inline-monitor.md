@@ -2202,6 +2202,38 @@ latest observation receipt and evidence hash, the new backup and the
 reviewed control draft digest. Review the command owners before applying.
 The tool checks the idle terminals again before transferring the file.
 
+#### Revise an earlier parallel fan program
+
+For an MS-VMA1630-0 running 6.2.0.1054, the grouped valve review can
+also recognize a prior low-gain parallel program. This operation requires
+both the original controller backup from before the grouped program and a
+current backup. Keep both available for recovery and future verification.
+
+Select `prior_parallel` in place of `observation_receipt_id`. Supply the
+original `capture_id` and `snapshot_sha256`, its first allocated instance
+(`first_instance`), the prior valve connection state (`connected`) and
+the live `last_restore_time`. Keep the current capture at the top level.
+For this operation `observation_sha256` binds the installed uncompressed
+File 3, and `control_draft_sha256` binds the new file from the independent
+fan-status compiler before applying the measured totals. Include the
+six-counter binding, routed valve reads, slow pacing, staged readback and
+first-block checks. The standard review and apply confirmations still apply.
+
+The tool reconstructs the old drawing with current saved values and the
+original pressure input's current calibration. An exact comparison with
+the effective running application is mandatory. A different diagram,
+changed public limits, an occupied identifier, a new restore time or a
+non-idle live trace stops review. The new drawing requires independent
+fan proof even when there is primary airflow. It keeps the proportional
+output and uses the same adjustable discharge limit. Its paired observation
+supplies signal locations for verification. It is generated offline and
+is never reported as a separate installation.
+
+After the controller restarts, verify its identity, active drawing, retained
+settings, counters and command priorities. Use the connected valve observation
+to compare the actual command against the limit and proof. An idle observation
+cannot establish valve travel or discharge response under heating load.
+
 #### Preserve fan totals when connecting the valve
 
 If the observation carried measured fan totals, the valve review first
