@@ -6,13 +6,14 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_validator
 
 from . import native_inline_draft as draft
 from . import native_inline_grouped as grouped
 from . import native_inline_grouped_readback as readback
 from . import native_inline_monitor_transfer as monitor
 from . import native_inline_shadow as shadow
+from . import native_parallel_revision as revision
 from . import native_parallel_valve_history as measured
 from . import native_preflight_reads as preflight
 from . import native_snapshot_restore as restore
@@ -48,7 +49,12 @@ class ValveReview(DeviceDetailsRequest):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")
     capture_id: restore.Identifier
     snapshot_sha256: restore.Hash
-    observation_receipt_id: restore.Identifier
+    observation_receipt_id: restore.Identifier | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    prior_parallel: revision.PriorParallel | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     recovered_valve_receipt_id: restore.Identifier | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
@@ -61,6 +67,12 @@ class ValveReview(DeviceDetailsRequest):
     deliver_absent_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     verify_first_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     check_prefix_progress: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def single_source(self):
+        if (self.prior_parallel is None) == (self.observation_receipt_id is None):
+            raise ValueError("Select one observed drawing or one prior parallel revision.")
+        return self
 
 
 class ValveApply(StrictModel):
@@ -419,6 +431,8 @@ def compile_valve(native, options, identity, files, *, history=None):
         or not options.router
     ):
         raise ValueError("Block readback is limited to a routed parallel valve connection.")
+    if options.prior_parallel is not None:
+        return revision.compile_revision(native, options, identity, files)
     if options.previous_valve is not None:
         if options.recovered_valve_receipt_id:
             raise ValueError("A response change cannot use a returned calculation.")
@@ -548,6 +562,8 @@ def compile_valve(native, options, identity, files, *, history=None):
 
 
 async def guard(native, session, identity, compilation):
+    if "prior_parallel" in compilation:
+        return await revision.guard(native, session, identity, compilation)
     if "response_change" in compilation:
         return await response_change.guard(native, session, identity, compilation)
     evidence = compilation["observation"]
@@ -695,7 +711,11 @@ async def review(native, options):
             backup_effects=backup_effects(),
             can_apply=True,
             scope=(
-                "Replace only four response constants and three block labels on the installed "
+                "Replace the prior parallel drawing with independent fan proof and the modulating "
+                "discharge limit. This restarts the controller and may clear supervisory commands. "
+                "Verify the current switch, actuator, priorities and totals after restart."
+                if options.prior_parallel is not None
+                else "Replace only four response constants and three block labels on the installed "
                 "inline valve. Preserve the airflow interlock, I/O and both adjustable limits. "
                 "The controller restarts and supervisory commands may clear. Check command "
                 "ownership, airflow, valve command, peak discharge and room recovery afterwards."
