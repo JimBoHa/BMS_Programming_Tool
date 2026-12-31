@@ -128,6 +128,7 @@ def plan_activities(original, candidate, report):
         ):
             raise ValueError("Invalid root fan conversion members.")
         protected.update(nodes)
+    if converters or report.get("retained_fan_objects") is True:
         # This final selector has no internal feedback wire. Keeping it at
         # the root lets a parallel observation become a control draft by
         # changing only the source at the physical valve input.

@@ -34,8 +34,8 @@ EXTRA_PREFLIGHT_SECONDS = 10 * 60
 
 
 class GroupedReview(monitor.MonitorReview):
-    heat_proof: Literal["fan-status", "fan-command", "inline-flow"] | None = Field(
-        default=None, exclude_if=lambda v: v is None
+    heat_proof: Literal["fan-status", "fan-command", "inline-flow", "inline-unused-fan"] | None = (
+        Field(default=None, exclude_if=lambda v: v is None)
     )
     zone_state: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     slow_routed_transfer: StrictBool = Field(default=False, exclude_if=lambda v: not v)
@@ -216,6 +216,20 @@ def compile_grouped(identity, files, options, trials):
         ):
             raise ValueError("Relay-only heat requires a measured release-62 FX zone observation.")
         expected_count = 2 if mode in ("fan-status", "fan-command") else 6
+        if mode == "inline-unused-fan":
+            if not (
+                joint
+                and identity["model-name"] == "MS-VMA1630-0"
+                and identity["firmware-revision"] == "6.2.0.1054"
+                and options.include_occupancy
+                and options.fan_history_binding_sha256
+                and not options.zone_state
+                and "fan_converters" not in graph
+            ):
+                raise ValueError(
+                    "Confirm a single-duct installation and retain all original counters."
+                )
+            expected_count = 0
         if (
             len(converters) != expected_count
             or len(set(converters)) != expected_count
@@ -466,7 +480,9 @@ async def review(native, options):
                     else ""
                 )
                 + (
-                    "Install the parallel fan observation with the existing control connections. "
+                    "Only for a confirmed inline coil. Retain the unused fan objects and observe primary airflow without changing the valve. "
+                    if options.heat_proof == "inline-unused-fan"
+                    else "Install the parallel fan observation with the existing control connections. "
                     if options.parallel_fan
                     else "Install the grouped inline observation with the existing control connections. "
                 )

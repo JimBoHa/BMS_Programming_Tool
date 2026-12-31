@@ -150,6 +150,15 @@ def selection(image, graph):
         physical.add(addr)
         control["fan_contact" if status else "fan_command"] = [addr, 85]
         control["fan_proven" if status else "fan_requested"] = [matches[0], 85]
+    elif mode == "inline-unused-fan":
+        if (
+            graph.get("parallel_fan") is not True
+            or "fan_converters" in graph
+            or not {"fan_status", "fan_command"}.issubset(graph["points"])
+        ):
+            raise ValueError(
+                "Expected the retained fan points without fan logic in the airflow interlock."
+            )
     elif graph.get("parallel_fan") or "fan_converters" in graph:
         converters = graph.get("fan_converters", [])
         if (
@@ -293,7 +302,7 @@ def same_countdown(row, *, connected):
 
 
 def selected_proof(row, mode):
-    if mode == "inline-flow":
+    if mode in ("inline-flow", "inline-unused-fan"):
         return row["ready"] and row["mean"] > row["threshold"] > 0
     actual, converted = fan_pair(mode)
     return row["ready"] and row[actual] and row[converted]
@@ -384,7 +393,11 @@ def compare_control(
     gaps = reads.gaps(rows, missed, 160)
     fan = {"fan_command", "fan_contact", "fan_requested", "fan_proven"}
     if heat_proof is not None:
-        expected = set() if heat_proof == "inline-flow" else set(fan_pair(heat_proof))
+        expected = (
+            set()
+            if heat_proof in ("inline-flow", "inline-unused-fan")
+            else set(fan_pair(heat_proof))
+        )
         if fan.intersection(selectors) != expected:
             raise ValueError(
                 "The physical and converted signals must match the selected interlock."

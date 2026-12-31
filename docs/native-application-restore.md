@@ -110,9 +110,9 @@ another edit/recovery family or authorize a replay.
 
 ## Reproducible software qualification and remaining scope
 
-`scripts/qualify_native_order.py` declares 696 backend cases for each of the
-source and installed builds. Each of the four browser jobs declares 542 browser
-and contract cases plus six connection cases, for 3,584 executions overall.
+`scripts/qualify_native_order.py` declares 2,113 backend cases for each of the
+source and installed builds. Each of the four browser jobs declares 570 browser
+and contract cases plus six connection cases, for 6,530 executions overall.
 The backend suite also exercises inline reheat transfer, graph layout, diagnostic
 execution and the return to the original application between sampling trials.
 

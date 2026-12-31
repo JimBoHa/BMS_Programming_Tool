@@ -12,6 +12,17 @@ from .native_reheat_60 import Inline60, _Capture60
 from .native_snapshot_restore import records, value_bytes
 
 
+class InlineWithFanObjects(ParallelSequence):
+    """Single duct coil with the original controller's unused fan objects.
+
+    Verify and retain the entire fan layout. Only the valve wire changes.
+    The fan points cannot participate in the new heat permission.
+    """
+
+    def coil_airflow(self, primary, ready):
+        return primary
+
+
 class _Zone(ZoneStateSequence):
     allow_floating = True
 
@@ -42,6 +53,13 @@ def _compile(files, first, mode, zone, low_gain, shadow):
         family = Inline60 if version == 60 else AlternatingPulseInlineCompiler
     elif zone and mode in ("fan-status", "fan-command"):
         family = _Zone60 if version == 60 else _Zone
+    elif (
+        not zone
+        and mode == "inline-unused-fan"
+        and version == 62
+        and source.summary()["model"] == "MS-VMA1630-0"
+    ):
+        family = InlineWithFanObjects
     elif not zone and mode == "fan-status" and version == 62:
         family = ParallelSequence
     else:
@@ -146,7 +164,9 @@ def local_review(files, options, layout, prototype):
     if (
         options.purpose not in ("observe", "control")
         or options.heat_proof
-        not in (("fan-command", "fan-status") if parallel else ("inline-flow",))
+        not in (
+            ("fan-command", "fan-status", "inline-unused-fan") if parallel else ("inline-flow",)
+        )
         or layout != "ordered-activities"
         or prototype is not None
         or getattr(options, "sampling", "alternating-pulses") != "alternating-pulses"
@@ -182,9 +202,9 @@ def validate_selection(options):
             raise ValueError("Select an explicit interlock for the zone-state drawing.")
         return
     if (
-        mode not in ("fan-status", "fan-command", "inline-flow")
-        or options.parallel_fan is not (mode in ("fan-status", "fan-command"))
-        or (zone and mode == "inline-flow")
+        mode not in ("fan-status", "fan-command", "inline-flow", "inline-unused-fan")
+        or options.parallel_fan is not (mode in ("fan-status", "fan-command", "inline-unused-fan"))
+        or (zone and mode in ("inline-flow", "inline-unused-fan"))
         or (mode == "fan-command" and not zone)
         or options.sampling != "alternating-pulses"
         or getattr(options, "early_taper", False)

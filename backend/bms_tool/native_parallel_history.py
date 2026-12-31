@@ -293,6 +293,25 @@ def monitor(body, capture, files, out, compilation):
     return result, report
 
 
+def require_unused_fan(graph, samples):
+    """Recorded proof contradicts the explicitly selected single-duct installation.
+
+    Missing or zero counts cannot select a profile. The installer must identify
+    the equipment independently before choosing the inline option.
+    """
+    if graph.get("heat_proof") != "inline-unused-fan":
+        return
+    if (
+        graph.get("retained_fan_objects") is not True
+        or len(samples) != 2
+        or samples[0] != samples[1]
+        or any(row.get("fan_status") != {"changes": 0, "seconds": 0} for row in samples)
+    ):
+        raise ValueError(
+            "Verify the installation. A fan with recorded proof cannot use the unused-fan profile."
+        )
+
+
 def grouped_copy(capture, files, sample, out, graph):
     """Add measured counters after reproducing the complete output-free drawing."""
     if (
@@ -309,6 +328,10 @@ def grouped_copy(capture, files, sample, out, graph):
         )
     ):
         raise ValueError("Expected the confirmed output-free parallel observation.")
+    if graph.get("heat_proof") == "inline-unused-fan":
+        if not unchanged(sample):
+            raise ValueError("Confirm all retained totals before selecting unused fan objects.")
+        require_unused_fan(graph, sample["samples"])
     changed, evidence = build(capture, files, sample, out)
     return changed, {
         **graph,

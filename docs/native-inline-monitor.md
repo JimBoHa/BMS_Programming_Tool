@@ -908,12 +908,42 @@ capacity even during a cold start. Check that the occupied space reaches
 its setpoint. The coil can continue heating the air after a close command.
 Check peak discharge and verify actual shutoff in the field.
 
-All three responses use the same proof conditions. On an inline
-box the measured airflow average must meet the lockout threshold. On a
-parallel box a requested fan requires independent current proof even if
-primary airflow is high. When both fan signals are off, primary airflow
-can permit heat. The running fan path also requires a valid history.
-Mismatched fan signals inhibit heat.
+Choose the interlock separately from the discharge response. Explicit
+`fan-status` uses the current switch. Explicit `fan-command` uses the
+effective relay command on supported contact-free zone layouts. Neither
+uses primary airflow as a substitute for its required fan input.
+`inline-flow` requires a complete airflow average strictly above the
+adjustable threshold. Older parallel applications without an explicit
+selection can allow primary airflow to permit heat when both fan signals
+are off. Verify the actual wire to the valve before classifying a program.
+
+#### Inline equipment with unused fan objects
+
+Some single-duct terminals have a controller drawing that still includes
+a fan relay and a current switch. Verify the installed equipment and
+heating airflow requirement independently. An unmapped or failed switch,
+or a zero runtime count, cannot establish that a box is fanless.
+
+For a confirmed inline installation with a retained release-62
+MS-VMA1630-0 proportional fan drawing, use the source layout command
+`parallel-reheat-draft` with `--heat-proof inline-unused-fan` for both
+drafts. This explicit selection keeps the old relay wiring and input
+assignments. The valve requires a full history with average airflow
+strictly greater than the adjustable lockout. Neither fan signal can
+enable it. Heating demand, sensor quality and the adjustable discharge
+temperature limit still govern the valve. Verify the existing application
+can establish primary airflow during a call for heat.
+
+For the grouped API, use `parallel_fan=true` to identify the retained
+drawing, `heat_proof="inline-unused-fan"`, alternating pulses, combined
+observation and the measured unchanged history including temporary
+occupancy. The supported transfer is limited to firmware 6.2.0.1054.
+A nonzero current-switch count or runtime blocks the transfer.
+Review the calculation-only drawing, verify its live trace, then review
+the separate connection. Only one existing input wire to HTG-O changes.
+Verify saved counters, priorities, the installed drawing, airflow proof
+and the valve response after restart. Retain the original capture for
+recovery.
 
 For a new installation choose at most one of `--early-taper` and
 `--low-gain` for local CLI drafts. In the API set `early_taper: true` or
