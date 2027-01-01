@@ -7,6 +7,7 @@ from typing import Literal
 from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
 from pydantic import Field, StrictBool, model_validator
 
+from . import native_heating_flow_handoff as flow_hold
 from . import native_inline_draft as draft
 from . import native_inline_monitor_transfer as monitor
 from . import native_inline_primitives as primitives
@@ -58,10 +59,14 @@ class GroupedReview(monitor.MonitorReview):
     flow_receipt: restore.Identifier | None = Field(default=None, exclude_if=lambda v: v is None)
     draft_review_sha256: restore.Hash
     scheduled_reissue_object: str | None = Field(default=None, pattern=INPUT)
+    heating_flow_hold: flow_hold.HeatingFlowHold | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     auto_reissue_object: str | None = Field(default=None, pattern=INPUT)
 
     @model_validator(mode="after")
     def selected_evidence(self):
+        flow_hold.selection(self)
         from .native_combined_observation import validate
 
         validate(self)
@@ -78,6 +83,7 @@ class GroupedReview(monitor.MonitorReview):
 
 
 class GroupedApply(StrictModel):
+    heating_flow_owner_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     slow_routed_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     combined_observation_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     fan_history_confirmed: StrictBool = False
@@ -454,7 +460,8 @@ async def review(native, options):
             recovery_source_sha256=source["evidence_sha256"],
             backup_effects=backup_effects(),
             can_apply=True,
-            scope=(
+            scope=flow_hold.warning(options)
+            + (
                 (
                     "Verify all four relay and temporary occupancy totals after restart. "
                     "The effective relay command cannot confirm motor operation. "
@@ -586,6 +593,7 @@ def reconstruct_stored(storage, intent, *, target=None):
     ):
         raise ValueError("The receipt has no confirmed grouped observation.")
     options = GroupedReview(**intent["grouped_request"], operation_id="reopen-grouped-observation")
+    flow_hold.confirm(options, intent.get("heating_flow_owner_confirmed", False))
     confirm_spacing(intent, intent.get("slow_routed_confirmed", False))
     if intent.get("combined_observation_confirmed", False) is not options.combined_observation:
         raise ValueError("Missing or inconsistent combined observation confirmation.")

@@ -80,6 +80,7 @@ BACKEND = [
     "native_inline_sequence",
     "inline_builtin_primitives",
     "native_inline_activity_drawing",
+    "native_heating_flow_handoff",
     "native_inline_grouped",
     "native_inline_grouped_readback",
     "native_inline_grouped_valve",
@@ -127,7 +128,7 @@ BROWSER = [
     "native-inline-draft",
 ]
 PREFILL = ["connections-prefill-queue", "connections-hydration"]
-BACKEND_CASES = 2104
+BACKEND_CASES = 2124
 BROWSER_CASES = 570
 PREFILL_CASES = 6
 
