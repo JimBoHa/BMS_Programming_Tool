@@ -8,6 +8,7 @@ from functools import partial
 from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
 from pydantic import Field, StrictBool, model_validator
 
+from . import native_heating_flow_handoff as flow_hold
 from . import native_inline_draft as draft
 from . import native_inline_grouped as grouped
 from . import native_inline_grouped_readback as readback
@@ -61,6 +62,9 @@ class ValveReview(DeviceDetailsRequest):
     observation_sha256: restore.Hash
     control_draft_sha256: restore.Hash
     scheduled_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
+    heating_flow_hold: flow_hold.HeatingFlowHold | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     auto_reissue_object: str | None = Field(default=None, pattern=grouped.INPUT)
     routed_valve_reads: StrictBool = False
     verify_missing_block: StrictBool = Field(default=False, exclude_if=lambda v: not v)
@@ -70,12 +74,14 @@ class ValveReview(DeviceDetailsRequest):
 
     @model_validator(mode="after")
     def single_source(self):
+        flow_hold.selection(self)
         if (self.prior_parallel is None) == (self.observation_receipt_id is None):
             raise ValueError("Select one observed drawing or one prior parallel revision.")
         return self
 
 
 class ValveApply(StrictModel):
+    heating_flow_owner_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     slow_routed_confirmed: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     response_change_confirmed: StrictBool = False
     fan_history_confirmed: StrictBool = False
@@ -442,6 +448,7 @@ def compile_valve(native, options, identity, files, *, history=None):
     if restored and restored["control_draft_sha256"] != options.control_draft_sha256:
         raise ValueError("Use the same control drawing as the interrupted connection.")
     req = source["grouped_request"]
+    flow_hold.match_observation(options, req, source["compilation"])
     paced = (
         bool(restored or req.get("combined_observation"))
         and source["target"].get("dnet") is not None
@@ -710,7 +717,8 @@ async def review(native, options):
             recovery_source_sha256=source["evidence_sha256"],
             backup_effects=backup_effects(),
             can_apply=True,
-            scope=(
+            scope=flow_hold.warning(options)
+            + (
                 "Replace the prior parallel drawing with independent fan proof and the modulating "
                 "discharge limit. This restarts the controller and may clear supervisory commands. "
                 "Verify the current switch, actuator, priorities and totals after restart."
@@ -823,6 +831,7 @@ def reconstruct(native, intent):
     )
     grouped.confirm_spacing(intent, intent.get("slow_routed_confirmed", False))
     options = ValveReview(**intent["valve_request"], operation_id="reopen-grouped-control")
+    flow_hold.confirm(options, intent.get("heating_flow_owner_confirmed", False))
     if intent.get("response_change_confirmed", False) is not (options.previous_valve is not None):
         raise ValueError("The response change was not confirmed by this valve receipt.")
     original, files = native.storage.load(intent["backup_id"])

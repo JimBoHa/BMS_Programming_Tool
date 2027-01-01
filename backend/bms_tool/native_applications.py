@@ -14,6 +14,7 @@ from bacpypes3.primitivedata import ObjectIdentifier, Unsigned
 from fastapi import APIRouter, Response
 from pydantic import Field, SecretStr, StrictBool, field_validator, model_validator
 
+from . import native_heating_flow_handoff as flow_hold
 from . import native_inline_activation as inline_activation
 from . import native_inline_draft as inline_draft
 from . import native_inline_grouped as inline_grouped
@@ -2254,6 +2255,7 @@ class NativeApplications(
         first_block = False
         slow_routed = False
         if inline_operation in (inline_grouped, grouped_valve):
+            flow_hold.confirm(plan["options"], request.heating_flow_owner_confirmed)
             slow_routed = request.slow_routed_confirmed
             inline_grouped.confirm_spacing(plan["body"], slow_routed)
             if plan["options"].slow_routed_transfer is not slow_routed:
@@ -2753,6 +2755,12 @@ class NativeApplications(
                             **({"absent_block_confirmed": True} if deliver_absent else {}),
                             **({"prefix_progress_confirmed": True} if prefix_progress else {}),
                             **({"first_block_confirmed": True} if first_block else {}),
+                            **(
+                                {"heating_flow_owner_confirmed": True}
+                                if inline_operation in (inline_grouped, grouped_valve)
+                                and request.heating_flow_owner_confirmed
+                                else {}
+                            ),
                             **({"slow_routed_confirmed": True} if slow_routed else {}),
                             **({"recover_missing_file_reply": True} if recover_reply else {}),
                             **recovery,

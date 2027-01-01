@@ -1,5 +1,6 @@
 """Verify explicitly coordinated network inputs independently of a clock transfer."""
 
+from . import native_heating_flow_handoff as flow_hold
 from .native_inline_window import check_unoccupied
 
 
@@ -13,7 +14,10 @@ async def observe_grouped_inputs(native, session, intent, request_key):
     schedule = request.get("scheduled_reissue_object")
     auto = request.get("auto_reissue_object")
     local = request.get("local_unoccupied_module")
-    if (auto or local) and (not schedule or auto == schedule):
+    flow = request.get("heating_flow_hold")
+    if (flow is not None) is not intent.get("heating_flow_owner_confirmed", False):
+        raise ValueError("The heating flow handoff confirmation is inconsistent.")
+    if (auto or local or flow is not None) and (not schedule or auto == schedule):
         raise ValueError("The receipt must identify distinct coordinated inputs.")
     if not schedule:
         return {"read_only": True, "status": "not-coordinated", "inputs": [], "missed_reads": []}
@@ -21,6 +25,7 @@ async def observe_grouped_inputs(native, session, intent, request_key):
         **intent,
         "scheduled_reissue_object": schedule,
         "auto_reissue_object": auto,
+        "heating_flow_hold": flow,
         "local_unoccupied_module": local,
     }
     properties = (
@@ -31,12 +36,16 @@ async def observe_grouped_inputs(native, session, intent, request_key):
         "reliability",
         "out-of-service",
         "state-text",
+        "units",
     )
     missed = []
     identity = intent["identity"]
     with identity_budget(session, intent, "controller-time", missed=missed):
         session["slow_identity_properties"] |= frozenset(
-            (obj, key) for obj in (schedule, auto) if obj for key in properties
+            (obj, key)
+            for obj in (schedule, auto, flow.get("object") if flow else None)
+            if obj
+            for key in properties
         )
         try:
             if (await native.identity(session, identity["device"]))[0] != identity:
@@ -144,6 +153,9 @@ async def observe_coordinated_inputs(native, session, intent):
                 mode = key == "auto_reissue_object"
                 row = await _observe_one(native, session, oid, mode, local=None if mode else local)
                 result["inputs"].append(row)
+        if flow := intent.get("heating_flow_hold"):
+            hold = flow_hold.HeatingFlowHold.model_validate(flow)
+            result["inputs"].append(await flow_hold.inspect(native, session, hold))
         if (await native.identity(session, identity["device"]))[0] != identity:
             result["inputs"] = []
             raise ValueError("The controller identity changed during command verification.")

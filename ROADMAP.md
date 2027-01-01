@@ -5,6 +5,12 @@ Updated: 2026-11-08. Implementation baseline: GitHub `main` at
 
 ## Baseline and purpose
 
+The grouped API supports a [coordinated heating flow hold](docs/native-inline-monitor.md#coordinating-a-heating-flow-hold)
+on routed MS-VMA1630-0 fan-status upgrades running 6.2.0.1054. Both
+stages check the same priority 8 reduction. The command owner remains
+responsible for restoring any lost override. Live restart behavior under
+an operator hold still requires field verification.
+
 A routed parallel valve connection can [verify a missing first block reply](docs/native-inline-monitor.md#verify-a-missing-first-block-reply)
 by reading the staged block twice in the same restore. This requires a
 separate review choice and confirmation. No first block is resent. The

@@ -780,6 +780,35 @@ test. Studio checks the controller identity, operating conditions, restore
 time and complete running application before and after the observations.
 It reads no addresses supplied by the caller beyond the selected route.
 
+#### Coordinating a heating flow hold
+
+For a routed MS-VMA1630-0 on 6.2.0.1054, the grouped API can check an
+existing priority 8 reduction of `HTG-MAXFLOW`. Use this only for a parallel
+fan-status program with a measured history, slow transfer and a priority 15
+Unoccupied schedule. Coordinate with the operator who owns the command.
+Record its duration, the engine command and the controller's effective and
+fallback values. Arrange how the owner will restore a cleared command before
+taking the controller out of service. A restart can return the flow setting
+to the higher fallback value.
+
+1. In both grouped reviews, supply the same `heating_flow_hold` with the
+   controller input identifier in `object`, the active value in `operator_cfm`
+   and the fallback in `default_cfm`. Use the same schedule in both. Studio
+   checks the native input, units, all 16 priority slots, reliability,
+   present value and fallback. An unselected command still blocks transfer.
+2. Confirm `heating_flow_owner_confirmed` on each corresponding apply
+   request only after arranging the handoff. Both stages recheck the input.
+   A different owner slot, value or fallback invalidates the review.
+3. After each restart, request `include_network_inputs` and compare the
+   controller with the engine independently. Check whether the command has
+   expired. Stop before connecting the valve if either side has changed.
+   The owner must resolve missing or changed commands. These checks do
+   not release, renew or write any command.
+
+The option excludes Auto handoffs, local occupancy modules, clock-only
+trials, replacements of prior parallel drawings and changes to an
+existing response curve. Omit both fields for ordinary transfers.
+
 #### Checking the schedule and mode after restart
 
 Set `include_network_inputs` to true in either grouped observation request

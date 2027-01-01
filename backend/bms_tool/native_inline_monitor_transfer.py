@@ -11,6 +11,7 @@ from bacpypes3.object import Object
 from bacpypes3.primitivedata import Boolean, Enumerated, ObjectIdentifier, Real, Unsigned
 from pydantic import Field, StrictBool
 
+from . import native_heating_flow_handoff as flow_hold
 from . import native_parallel_history as history
 from .application_preservation import runtime_parameter_changes
 from .application_store import PROFILE as APPLICATION_PROFILE
@@ -373,6 +374,9 @@ async def guard_network_commands(
         and not local
         and not getattr(options, "sample_register", False)
     )
+    hold = flow_hold.selection(options)
+    if hold and (not parallel_handoff or identity.get("model-name") != "MS-VMA1630-0"):
+        raise ValueError("This controller cannot coordinate a heating flow restart.")
     if auto and (not (second_clock or parallel_handoff) or not reissue or auto == reissue):
         raise ValueError(
             "Select separate schedule and Auto inputs on a supported clock or parallel program."
@@ -428,6 +432,13 @@ async def guard_network_commands(
             else:
                 await check_unoccupied(native, session, oid, name, slots)
             continue
+        if hold and oid == hold.object:
+            if kind != 526 or name != flow_hold.NAME or read(record, 117) != 84:
+                raise ValueError("Select the captured heating flow input in CFM.")
+            state = await flow_hold.inspect(native, session, hold, slots)
+            if state["status"] != "present":
+                raise ValueError("The coordinated priority 8 heating flow changed.")
+            continue
         if oid == auto:
             from .native_inline_handoff import check_auto
 
@@ -435,6 +446,8 @@ async def guard_network_commands(
             continue
         if occupied:
             active.append(f"{name} (priority {', '.join(occupied)})")
+    if hold and hold.object not in seen:
+        raise ValueError("The heating flow hold is absent from the captured network inputs.")
     if reissue and reissue not in seen:
         raise ValueError("The scheduled reissue point is absent from the captured network inputs.")
     if auto and auto not in seen:
